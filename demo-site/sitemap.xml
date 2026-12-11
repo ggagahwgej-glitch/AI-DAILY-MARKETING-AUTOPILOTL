@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>http://localhost:8090/</loc></url>
+  <url><loc>http://localhost:8090/products/ceramic-vase.html</loc></url>
+  <url><loc>http://localhost:8090/products/leather-tote.html</loc></url>
+  <url><loc>http://localhost:8090/products/steel-watch.html</loc></url>
+  <url><loc>http://localhost:8090/products/candle-set.html</loc></url>
+</urlset>

@@ -1,0 +1,24 @@
+# dependencies / build
+node_modules/
+.next/
+out/
+build/
+
+# runtime data & generated artifacts (not source)
+data/
+bin/
+
+# env & secrets
+.env
+.env.local
+.env*.local
+data/secrets.json
+
+# misc
+.DS_Store
+*.pem
+*.log
+npm-debug.log*
+.vercel
+tsconfig.tsbuildinfo
+next-env.d.ts

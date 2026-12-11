@@ -1,0 +1,389 @@
+import fs from 'fs/promises';
+import fsSync from 'fs';
+import os from 'os';
+import path from 'path';
+import crypto from 'crypto';
+import type { Database, LogEntry } from './types';
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Persistent JSON store (server-side only).
+// Swappable adapter pattern: replace writeDB/readDB with Supabase/Postgres
+// later without touching route handlers or domain logic.
+// On read-only filesystems (serverless) we fall back to a tmp dir and mark
+// the app as running in Ephemeral Mode — never silently pretending durability.
+// ─────────────────────────────────────────────────────────────────────────────
+
+function resolveDataRoot(): string {
+  for (const candidate of [path.join(process.cwd(), 'data'), path.join(os.tmpdir(), 'ai-marketing-data')]) {
+    try {
+      fsSync.mkdirSync(candidate, { recursive: true });
+      const probe = path.join(candidate, '.write-probe');
+      fsSync.writeFileSync(probe, 'ok');
+      fsSync.unlinkSync(probe);
+      return candidate;
+    } catch {
+      /* try next candidate */
+    }
+  }
+  return path.join(os.tmpdir(), 'ai-marketing-data');
+}
+
+export const DATA_DIR = resolveDataRoot();
+/** True when persistence is not durable (e.g. Vercel serverless /tmp). */
+export const EPHEMERAL_MODE = !DATA_DIR.startsWith(process.cwd());
+export const CACHE_DIR = path.join(DATA_DIR, 'cache');
+export const POSTER_DIR = path.join(DATA_DIR, 'posters');
+export const VIDEO_DIR = path.join(DATA_DIR, 'videos');
+export const AUDIO_DIR = path.join(DATA_DIR, 'audio');
+export const EXPORT_DIR = path.join(DATA_DIR, 'exports');
+const DB_PATH = path.join(DATA_DIR, 'db.json');
+const SECRETS_PATH = path.join(DATA_DIR, 'secrets.json');
+
+export function emptyContent(): Database['promotions'][number]['content'] {
+  return {
+    posterGenerated: false,
+    posterFiles: [],
+    captionsGenerated: false,
+    videoScriptGenerated: false,
+    videoGenerated: false,
+    videoFile: null,
+    videoProvider: null,
+    voiceoverGenerated: false,
+    voiceoverFile: null,
+    voiceProvider: null,
+    finalVideoAssembled: false,
+    finalVideoFile: null,
+    downloaded: false,
+  };
+}
+
+function defaultDB(): Database {
+  return {
+    website: {
+      url: '',
+      ctaUrl: '',
+      name: '',
+      autoDetectName: true,
+      scanFrequency: 'daily',
+      categoryFilters: [],
+      selectionPreferences: {
+        preferCategories: [],
+        avoidCategories: [],
+        minImages: 1,
+        preferComplete: true,
+      },
+      maxPagesPerScan: 40,
+      lastScan: null,
+      totalProducts: 0,
+      robotsRespected: true,
+    },
+    products: [],
+    promotions: [],
+    providers: {},
+    settings: {
+      noRepeatDays: 30,
+      automation: {
+        websiteScan: true,
+        productSelection: true,
+        autoCaption: true,
+        autoPoster: true,
+        autoVideoBlueprint: true,
+        autoContent: false,
+      },
+      automationSecret: crypto.randomBytes(16).toString('hex'),
+      video: {
+        style: 'slideshow',
+        durationSec: 20,
+        subtitles: true,
+        backgroundMusic: false,
+        musicFile: null,
+        sourceMode: 'mixed',
+      },
+      voice: {
+        language: 'en',
+        voiceStyle: 'professional',
+        voiceId: null,
+        provider: null,
+      },
+      defaultPosterStyle: 'modern',
+      platforms: ['instagram', 'facebook', 'youtube-shorts', 'pinterest', 'x'],
+      captionTone: 'confident, warm, concise',
+      lastAutomationRun: null,
+      strictFreeMode: true,
+      watermarkPolicy: 'avoid-watermarked',
+      brain: {
+        modelOrder: ['gemini-2.0-flash', 'groq-llama-3.3-70b', 'cerebras-llama-3.3-70b', 'openrouter-llama-free', 'hf-llama-free'],
+        autoSwitch: true,
+        maxRetriesPerStep: 2,
+        enabled: true,
+      },
+    },
+    checklist: {
+      promotionId: null,
+      date: '',
+      items: {},
+    },
+    analytics: { ga4PropertyId: '', gscSiteUrl: '' },
+    campaigns: [],
+    shortLinks: [],
+    events: [],
+    logs: [],
+    secrets: {},
+    captions: {},
+    blueprints: {},
+    briefs: {},
+    qcReports: {},
+    brainLog: [],
+    memory: { conceptsUsed: [], hooksUsed: [], stylesUsed: [], providersUsed: [], learnings: [] },
+    usage: {},
+  };
+}
+
+let writeChain: Promise<unknown> = Promise.resolve();
+
+// ── Fast in-memory cache ─────────────────────────────────────────────────────
+// The old implementation re-read and pretty-printed the WHOLE JSON file on
+// every readDB / updateDB / log() call — the cause of the app "crawling".
+// Now: one cached copy in memory, compact single-line writes, and telemetry
+// (logs / usage / decisions) coalesced into debounced flushes.
+let dbCache: Database | null = null;
+let dbLoad: Promise<Database> | null = null;
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+let dirsReady: Promise<void> | null = null;
+async function ensureDirs() {
+  if (!dirsReady) {
+    dirsReady = (async () => {
+      for (const d of [DATA_DIR, CACHE_DIR, POSTER_DIR, VIDEO_DIR, AUDIO_DIR, EXPORT_DIR]) {
+        await fs.mkdir(d, { recursive: true });
+      }
+    })();
+  }
+  return dirsReady;
+}
+
+/** Merge a parsed db file over the defaults — nested for settings so newly added fields (e.g. video.sourceMode) always get defaults on old databases. */
+function mergeDB(parsed: Partial<Database>): Database {
+  const base = defaultDB();
+  const s = (parsed.settings ?? {}) as Partial<Database['settings']>;
+  return {
+    ...base,
+    ...parsed,
+    settings: {
+      ...base.settings,
+      ...s,
+      automation: { ...base.settings.automation, ...(s.automation ?? {}) },
+      video: { ...base.settings.video, ...(s.video ?? {}) },
+      voice: { ...base.settings.voice, ...(s.voice ?? {}) },
+      brain: { ...base.settings.brain, ...(s.brain ?? {}) },
+      // Keep the automation secret stable across calls (defaultDB() generates a
+      // fresh random one each time — it must never win over a persisted value).
+      automationSecret: s.automationSecret || base.settings.automationSecret,
+    },
+    providers: parsed.providers ?? {},
+  };
+}
+
+async function loadDBFromDisk(): Promise<Database> {
+  try {
+    const raw = await fs.readFile(DB_PATH, 'utf-8');
+    return mergeDB(JSON.parse(raw) as Partial<Database>);
+  } catch {
+    const fresh = defaultDB();
+    // Persist once so the automation secret and defaults stay stable.
+    try {
+      await fs.writeFile(DB_PATH, JSON.stringify(fresh));
+    } catch {
+      /* read-only fs — ephemeral mode */
+    }
+    return fresh;
+  }
+}
+
+async function getDB(): Promise<Database> {
+  if (dbCache) return dbCache;
+  if (!dbLoad) {
+    dbLoad = loadDBFromDisk()
+      .then((db) => {
+        dbCache = db;
+        dbLoad = null;
+        return db;
+      })
+      .catch((err) => {
+        dbLoad = null;
+        throw err;
+      });
+  }
+  return dbLoad;
+}
+
+/** Write the current cache to disk (serialized behind pending mutations). */
+function persistNow(): Promise<void> {
+  const run = writeChain.then(async () => {
+    if (!dbCache) return;
+    await ensureDirs();
+    await fs.writeFile(DB_PATH, JSON.stringify(dbCache)); // compact — much faster than pretty-printing
+  });
+  writeChain = run.catch(() => undefined);
+  return run;
+}
+
+/** Coalesce bursts of telemetry writes into one disk write (~250ms window). */
+function scheduleFlush() {
+  if (flushTimer) return;
+  flushTimer = setTimeout(() => {
+    flushTimer = null;
+    void persistNow();
+  }, 250);
+}
+
+/** Read the full database (served from the in-memory cache). */
+export async function readDB(): Promise<Database> {
+  await ensureDirs();
+  const db = await getDB();
+  return structuredClone(db);
+}
+
+/** Serialized read-modify-write to avoid lost updates. */
+export async function updateDB<T>(fn: (db: Database) => Promise<T> | T): Promise<T> {
+  const run = writeChain.then(async () => {
+    await ensureDirs();
+    const db = structuredClone(await getDB());
+    const result = await fn(db);
+    dbCache = db;
+    await fs.writeFile(DB_PATH, JSON.stringify(db)); // compact write
+    return result;
+  });
+  writeChain = run.catch(() => undefined);
+  return run;
+}
+
+/**
+ * Telemetry-grade mutation (logs, usage counters, decision log, provider
+ * status ticks). Applies immediately to the in-memory cache and coalesces the
+ * disk write into a debounced flush — safe to lose the last ~250ms of pure
+ * telemetry on a hard crash, never content.
+ */
+export async function updateDBTelemetry<T>(fn: (db: Database) => Promise<T> | T): Promise<T> {
+  const run = writeChain.then(async () => {
+    await ensureDirs();
+    const db = structuredClone(await getDB());
+    const result = await fn(db);
+    dbCache = db;
+    scheduleFlush();
+    return result;
+  });
+  writeChain = run.catch(() => undefined);
+  return run;
+}
+
+/** Flush pending telemetry writes immediately (e.g. before tests / shutdown). */
+export async function flushStore(): Promise<void> {
+  if (flushTimer) {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+  }
+  await persistNow();
+}
+
+export async function log(scope: string, message: string, level: LogEntry['level'] = 'info') {
+  await updateDBTelemetry((db) => {
+    db.logs.push({ ts: new Date().toISOString(), level, scope, message });
+    if (db.logs.length > 400) db.logs = db.logs.slice(-400);
+  });
+}
+
+// ── Secrets (server-side only; never returned in full to the client) ─────────
+
+// Secrets are read on every provider key check — cache them with an mtime
+// guard so chains don't hit the disk per attempt.
+let secretsCache: { mtimeMs: number; data: Record<string, string> } | null = null;
+
+export async function getSecrets(): Promise<Record<string, string>> {
+  try {
+    const st = await fs.stat(SECRETS_PATH);
+    if (secretsCache && secretsCache.mtimeMs === st.mtimeMs) return secretsCache.data;
+    const raw = await fs.readFile(SECRETS_PATH, 'utf-8');
+    const data = JSON.parse(raw) as Record<string, string>;
+    secretsCache = { mtimeMs: st.mtimeMs, data };
+    return data;
+  } catch {
+    return secretsCache?.data ?? {};
+  }
+}
+
+export async function setSecret(key: string, value: string) {
+  await ensureDirs();
+  const secrets = await getSecrets();
+  if (value.trim() === '') delete secrets[key];
+  else secrets[key] = value.trim();
+  await fs.writeFile(SECRETS_PATH, JSON.stringify(secrets), { encoding: 'utf-8', mode: 0o600 });
+  await fs.chmod(SECRETS_PATH, 0o600).catch(() => undefined);
+  try {
+    const st = await fs.stat(SECRETS_PATH);
+    secretsCache = { mtimeMs: st.mtimeMs, data: secrets };
+  } catch {
+    secretsCache = { mtimeMs: -1, data: secrets };
+  }
+}
+
+export function maskKey(key: string | undefined | null): string | null {
+  if (!key) return null;
+  if (key.length <= 8) return '••••';
+  return `${key.slice(0, 3)}••••••${key.slice(-4)}`;
+}
+
+/** Resolve a secret: process.env first, then the local secrets file. */
+export async function resolveSecret(envName: string): Promise<string | null> {
+  const fromEnv = process.env[envName];
+  if (fromEnv && fromEnv.trim()) return fromEnv.trim();
+  const secrets = await getSecrets();
+  return secrets[envName]?.trim() || null;
+}
+
+// ── Helpers ──────────────────────────────────────────────────────────────────
+
+export function hashId(input: string): string {
+  return crypto.createHash('sha1').update(input).digest('hex').slice(0, 12);
+}
+
+export function todayStr(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function monthStr(): string {
+  return new Date().toISOString().slice(0, 7);
+}
+
+/** Record one generation call against a provider (for the AI Resource Manager). */
+export async function recordUsage(providerId: string): Promise<void> {
+  await updateDBTelemetry((db) => {
+    const u = db.usage[providerId] ?? { daily: {}, monthly: {} };
+    u.daily[todayStr()] = (u.daily[todayStr()] ?? 0) + 1;
+    u.monthly[monthStr()] = (u.monthly[monthStr()] ?? 0) + 1;
+    db.usage[providerId] = u;
+    return undefined;
+  });
+}
+
+/** Record a brain/agent decision in the persistent decision log. */
+export async function recordDecision(d: Omit<import('./types').BrainDecision, 'id' | 'ts'>): Promise<void> {
+  await updateDBTelemetry((db) => {
+    db.brainLog.push({ ...d, id: hashId(`${d.agent}:${Date.now()}:${Math.random()}`), ts: new Date().toISOString() });
+    if (db.brainLog.length > 300) db.brainLog = db.brainLog.slice(-300);
+    return undefined;
+  });
+}
+
+export async function fileExists(p: string): Promise<boolean> {
+  try {
+    await fs.access(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function ensureDataDirs() {
+  await ensureDirs();
+}
