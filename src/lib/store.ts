@@ -108,6 +108,14 @@ function defaultDB(): Database {
       platforms: ['instagram', 'facebook', 'youtube-shorts', 'pinterest', 'x'],
       captionTone: 'confident, warm, concise',
       lastAutomationRun: null,
+      strictFreeMode: true,
+      watermarkPolicy: 'avoid-watermarked',
+      brain: {
+        modelOrder: ['gemini-2.0-flash', 'groq-llama-3.3-70b', 'cerebras-llama-3.3-70b', 'openrouter-llama-free', 'hf-llama-free'],
+        autoSwitch: true,
+        maxRetriesPerStep: 2,
+        enabled: true,
+      },
     },
     checklist: {
       promotionId: null,
@@ -122,6 +130,11 @@ function defaultDB(): Database {
     secrets: {},
     captions: {},
     blueprints: {},
+    briefs: {},
+    qcReports: {},
+    brainLog: [],
+    memory: { conceptsUsed: [], hooksUsed: [], stylesUsed: [], providersUsed: [], learnings: [] },
+    usage: {},
   };
 }
 
@@ -214,6 +227,30 @@ export function hashId(input: string): string {
 
 export function todayStr(): string {
   return new Date().toISOString().slice(0, 10);
+}
+
+export function monthStr(): string {
+  return new Date().toISOString().slice(0, 7);
+}
+
+/** Record one generation call against a provider (for the AI Resource Manager). */
+export async function recordUsage(providerId: string): Promise<void> {
+  await updateDB((db) => {
+    const u = db.usage[providerId] ?? { daily: {}, monthly: {} };
+    u.daily[todayStr()] = (u.daily[todayStr()] ?? 0) + 1;
+    u.monthly[monthStr()] = (u.monthly[monthStr()] ?? 0) + 1;
+    db.usage[providerId] = u;
+    return undefined;
+  });
+}
+
+/** Record a brain/agent decision in the persistent decision log. */
+export async function recordDecision(d: Omit<import('./types').BrainDecision, 'id' | 'ts'>): Promise<void> {
+  await updateDB((db) => {
+    db.brainLog.push({ ...d, id: hashId(`${d.agent}:${Date.now()}:${Math.random()}`), ts: new Date().toISOString() });
+    if (db.brainLog.length > 300) db.brainLog = db.brainLog.slice(-300);
+    return undefined;
+  });
 }
 
 export async function fileExists(p: string): Promise<boolean> {

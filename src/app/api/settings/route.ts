@@ -24,6 +24,9 @@ export async function PUT(req: Request) {
       if (body.defaultPosterStyle) db.settings.defaultPosterStyle = body.defaultPosterStyle;
       if (body.platforms) db.settings.platforms = body.platforms;
       if (body.captionTone) db.settings.captionTone = body.captionTone;
+      if (body.strictFreeMode !== undefined) db.settings.strictFreeMode = Boolean(body.strictFreeMode);
+      if (body.watermarkPolicy !== undefined) db.settings.watermarkPolicy = body.watermarkPolicy;
+      if (body.brain) Object.assign(db.settings.brain, body.brain);
       return undefined;
     });
     await log('settings', 'Settings updated', 'success');

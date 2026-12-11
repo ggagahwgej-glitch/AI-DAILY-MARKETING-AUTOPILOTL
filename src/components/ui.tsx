@@ -31,7 +31,7 @@ export function useAppState() {
   return { state, loading, error, refresh, setState };
 }
 
-export async function api(path: string, method: 'GET' | 'POST' | 'PUT' | 'DELETE' = 'GET', body?: unknown) {
+export async function api(path: string, method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' = 'GET', body?: unknown) {
   const res = await fetch(path, {
     method,
     headers: { 'Content-Type': 'application/json' },

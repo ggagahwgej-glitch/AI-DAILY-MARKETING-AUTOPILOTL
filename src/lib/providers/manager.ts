@@ -1,10 +1,11 @@
-import type { ProviderCategory, ProviderInfo, ProviderRuntimeState } from '../types';
+import type { ProviderCategory, ProviderInfo, ProviderRuntimeState, AppSettings } from '../types';
 import { PROVIDERS } from './registry';
-import { maskKey, resolveSecret, updateDB } from '../store';
+import { maskKey, readDB, recordUsage, resolveSecret, updateDB } from '../store';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Provider Manager: priority-ordered fallback chains per category.
 //   Provider A → B → C → always-available local/manual fallback.
+// STRICT FREE MODE blocks every 'paid' provider at the chain level.
 // Secrets are resolved server-side only; only masked versions leave the server.
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -54,20 +55,42 @@ export async function refreshProviderStatus(): Promise<Record<string, ProviderRu
   return states;
 }
 
-export async function getChain(category: ProviderCategory): Promise<{ info: ProviderInfo; state: ProviderRuntimeState }[]> {
-  const states = await refreshProviderStatus();
+/** STRICT FREE MODE: is this provider allowed under the current settings? */
+export function isProviderAllowed(info: ProviderInfo, settings: Pick<AppSettings, 'strictFreeMode' | 'watermarkPolicy'>): boolean {
+  if (settings.strictFreeMode && info.cost === 'paid') return false;
+  return true;
+}
+
+export async function getChain(
+  category: ProviderCategory,
+): Promise<{ info: ProviderInfo; state: ProviderRuntimeState }[]> {
+  const [states, db] = await Promise.all([refreshProviderStatus(), readDB()]);
+  const settings = db.settings;
+  const watermarkPref = settings.watermarkPolicy;
   return PROVIDERS.filter((p) => p.category === category)
+    .filter((p) => isProviderAllowed(p, settings))
     .map((info) => ({ info, state: states[info.id] }))
     .filter((x) => x.state.enabled)
-    .sort((a, b) => a.state.order - b.state.order);
+    .sort((a, b) => {
+      // In 'avoid-watermarked' mode, watermark-free providers sort first within
+      // the same cost class (user order is respected first for paid/free choice).
+      if (watermarkPref === 'avoid-watermarked') {
+        const aW = /no watermark/i.test(a.info.watermark) ? 0 : 1;
+        const bW = /no watermark/i.test(b.info.watermark) ? 0 : 1;
+        if (aW !== bW && a.info.cost === b.info.cost) return aW - bW;
+      }
+      return a.state.order - b.state.order;
+    });
 }
 
 export interface ChainResult<T> {
   ok: boolean;
   provider: string | null;
+  providerId: string | null;
   value: T | null;
   attempts: { provider: string; ok: boolean; message: string }[];
   manualFallback: { provider: string; website: string; message: string } | null;
+  strictFreeMode: boolean;
 }
 
 export interface ProviderCall<T> {
@@ -77,10 +100,13 @@ export interface ProviderCall<T> {
 
 /**
  * Execute providers in priority order until one succeeds.
- * The final entry of each chain should be the always-available local/manual
- * engine, so `ok` is achievable offline whenever possible.
+ * Honors STRICT FREE MODE (paid providers are excluded from the chain),
+ * skips disabled/unconfigured providers without wasting retries, records
+ * usage + errors, and surfaces the manual fallback when nothing succeeds.
  */
 export async function executeWithFallback<T>(category: ProviderCategory, calls: ProviderCall<T>[]): Promise<ChainResult<T>> {
+  const db = await readDB();
+  const strictFreeMode = db.settings.strictFreeMode;
   const chain = await getChain(category);
   const attempts: ChainResult<T>['attempts'] = [];
   const callById = new Map(calls.map((c) => [c.info.id, c]));
@@ -88,6 +114,10 @@ export async function executeWithFallback<T>(category: ProviderCategory, calls: 
   for (const { info, state } of chain) {
     const call = callById.get(info.id);
     if (!call) continue;
+    if (info.manualOnly) {
+      attempts.push({ provider: info.name, ok: false, message: 'Manual-only provider — use the upload path' });
+      continue;
+    }
     if (info.requiresKey && !state.keyConfigured) {
       attempts.push({ provider: info.name, ok: false, message: 'Skipped — API key not configured' });
       continue;
@@ -107,8 +137,9 @@ export async function executeWithFallback<T>(category: ProviderCategory, calls: 
         }
         return undefined;
       });
+      await recordUsage(info.id);
       attempts.push({ provider: info.name, ok: true, message: 'Succeeded' });
-      return { ok: true, provider: info.name, value, attempts, manualFallback: null };
+      return { ok: true, provider: info.name, providerId: info.id, value, attempts, manualFallback: null, strictFreeMode };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       attempts.push({ provider: info.name, ok: false, message });
@@ -125,10 +156,11 @@ export async function executeWithFallback<T>(category: ProviderCategory, calls: 
   }
 
   // Nothing succeeded — surface the first provider with a website for manual upload
-  const manual = chain.find((c) => c.info.website && c.info.requiresKey);
+  const manual = chain.find((c) => c.info.website && (c.info.requiresKey || c.info.manualOnly));
   return {
     ok: false,
     provider: null,
+    providerId: null,
     value: null,
     attempts,
     manualFallback: manual
@@ -138,6 +170,7 @@ export async function executeWithFallback<T>(category: ProviderCategory, calls: 
           message: `Open ${manual.info.name} and generate manually, then upload the result here.`,
         }
       : null,
+    strictFreeMode,
   };
 }
 

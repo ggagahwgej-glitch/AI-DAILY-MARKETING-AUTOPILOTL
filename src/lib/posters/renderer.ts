@@ -134,6 +134,16 @@ function headlineSize(ctx: SKRSContext2D, text: string, font: string, maxW: numb
   return { size, lines: wrapText(ctx, text, maxW, maxLines) };
 }
 
+export interface RenderPosterOptions {
+  styleId: string;
+  formatId: string;
+  outDir: string;
+  /** Creative Director headline override (must stay faithful to product data) */
+  headline?: string;
+  /** Creative Director highlight selection (verbatim product facts) */
+  highlights?: string[];
+}
+
 export interface RenderedPoster {
   format: string;
   style: string;
@@ -146,7 +156,7 @@ export interface RenderedPoster {
 export async function renderPoster(
   product: Product,
   config: WebsiteConfig,
-  opts: { styleId: string; formatId: string; outDir: string },
+  opts: RenderPosterOptions,
 ): Promise<RenderedPoster> {
   registerFonts();
   const style = styleById(opts.styleId);
@@ -216,8 +226,9 @@ export async function renderPoster(
   cursorY = imgTop + imgAreaH + W * 0.055;
 
   // ── Headline ───────────────────────────────────────────────────────────────
+  const headlineText = (opts.headline ?? product.name).slice(0, 120);
   const headStart = isStory ? 88 : 72;
-  const { size: headSize, lines: headLines } = headlineSize(ctx, product.name, style.headlineFont, W - margin * 2, 3, headStart);
+  const { size: headSize, lines: headLines } = headlineSize(ctx, headlineText, style.headlineFont, W - margin * 2, 3, headStart);
   ctx.fillStyle = style.ink;
   ctx.font = `700 ${headSize}px ${style.headlineFont}`;
   for (const line of headLines) {
@@ -241,7 +252,7 @@ export async function renderPoster(
   }
 
   // ── Highlights (verbatim from the website) ─────────────────────────────────
-  const highlights = product.highlights.slice(0, 3);
+  const highlights = (opts.highlights ?? product.highlights).slice(0, 3);
   if (highlights.length > 0) {
     ctx.font = `500 ${Math.round(W * 0.032)}px ${style.bodyFont}`;
     for (const h of highlights) {
@@ -293,12 +304,20 @@ export async function renderPoster(
 export async function renderPosterSet(
   product: Product,
   config: WebsiteConfig,
-  opts: { styleId: string; outDir: string; formats?: string[] },
+  opts: { styleId: string; outDir: string; formats?: string[]; headline?: string; highlights?: string[] },
 ): Promise<RenderedPoster[]> {
   const formats = opts.formats ?? POSTER_FORMATS.map((f) => f.id);
   const out: RenderedPoster[] = [];
   for (const formatId of formats) {
-    out.push(await renderPoster(product, config, { styleId: opts.styleId, formatId, outDir: opts.outDir }));
+    out.push(
+      await renderPoster(product, config, {
+        styleId: opts.styleId,
+        formatId,
+        outDir: opts.outDir,
+        headline: opts.headline,
+        highlights: opts.highlights,
+      }),
+    );
   }
   return out;
 }

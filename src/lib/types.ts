@@ -103,6 +103,8 @@ export type ProviderCategory = 'text' | 'image' | 'video' | 'voice';
 
 export type ProviderStatus = 'ready' | 'needs-key' | 'disabled' | 'error' | 'unknown';
 
+export type ProviderCost = 'free' | 'free-tier' | 'paid';
+
 export interface ProviderInfo {
   id: string;
   name: string;
@@ -113,6 +115,20 @@ export interface ProviderInfo {
   keyEnv: string[];
   /** Honest description of free tier / commercial-use situation */
   accessNotes: string;
+  /** Cost classification — STRICT FREE MODE blocks 'paid' entirely */
+  cost: ProviderCost;
+  /** Does free-tier output carry a watermark? (never bypassed — only reported) */
+  watermark: string;
+  /** Known resolution/format limitations */
+  resolutionLimits: string;
+  /** Commercial usage rights as published by the provider */
+  commercialUse: string;
+  /** Known rate limits / quotas */
+  rateLimits: string;
+  /** No API available — manual generation + upload path only */
+  manualOnly?: boolean;
+  /** Task strengths used by the brain to pick models per task kind */
+  strengths?: string[];
 }
 
 export interface ProviderRuntimeState {
@@ -155,6 +171,17 @@ export interface AutomationSettings {
   autoContent: boolean;
 }
 
+export interface BrainSettings {
+  /** Priority-ordered model ids for the Chief Marketing Intelligence Agent */
+  modelOrder: string[];
+  /** Automatically switch to backup brain on failure */
+  autoSwitch: boolean;
+  /** Max regeneration retries per pipeline step */
+  maxRetriesPerStep: number;
+  /** Allow the brain to plan tasks with LLM reasoning (falls back to local planner) */
+  enabled: boolean;
+}
+
 export interface AppSettings {
   noRepeatDays: number;
   automation: AutomationSettings;
@@ -165,6 +192,106 @@ export interface AppSettings {
   platforms: string[];
   captionTone: string;
   lastAutomationRun: string | null;
+  /** STRICT FREE MODE: never call paid APIs — only free/free-tier resources + local engines */
+  strictFreeMode: boolean;
+  /** 'avoid-watermarked' prefers providers whose free output is watermark-free */
+  watermarkPolicy: 'avoid-watermarked' | 'allow-watermarked';
+  brain: BrainSettings;
+}
+
+// ── AI Brain / Agents ────────────────────────────────────────────────────────
+
+export type AgentId =
+  | 'cmia'
+  | 'research-analyst'
+  | 'creative-director'
+  | 'copywriter'
+  | 'image-designer'
+  | 'video-director'
+  | 'video-producer'
+  | 'voice-artist'
+  | 'quality-controller';
+
+export interface BrainDecision {
+  id: string;
+  ts: string;
+  agent: AgentId;
+  agentName: string;
+  task: string;
+  decision: string;
+  provider: string | null;
+  model: string | null;
+  source: 'brain' | 'local' | 'engine';
+  ok: boolean;
+  detail: string;
+  promotionId: string | null;
+}
+
+export interface CreativeBrief {
+  id: string;
+  promotionId: string;
+  productId: string;
+  concept: string;
+  angle: string;
+  audience: string;
+  hook: string;
+  tone: string;
+  headline: string;
+  poster: {
+    styleId: string;
+    layoutNotes: string;
+    typography: string;
+    composition: string;
+    highlights: string[];
+  };
+  video: {
+    opening: string;
+    pacing: string;
+    ctaPlacement: string;
+    style: VideoSettings['style'];
+    sceneNotes: string[];
+  };
+  caption: {
+    curiositySlant: string;
+    productSlant: string;
+    lifestyleSlant: string;
+  };
+  hashtags: string[];
+  whyThisConcept: string;
+  alternativeConcepts: string[];
+  source: 'brain' | 'local';
+  createdAt: string;
+}
+
+export interface QcIssue {
+  severity: 'error' | 'warning';
+  area: 'captions' | 'posters' | 'video' | 'voiceover' | 'links' | 'data' | 'watermark';
+  message: string;
+  /** Which agent should regenerate to fix this */
+  regenAgent: AgentId | null;
+}
+
+export interface QcReport {
+  id: string;
+  promotionId: string;
+  ts: string;
+  passed: boolean;
+  issues: QcIssue[];
+  checksRun: string[];
+  reviewedBy: 'quality-controller (local rules)' | 'quality-controller (brain+rules)';
+}
+
+export interface MarketingMemory {
+  conceptsUsed: { concept: string; category: string | null; productId: string; date: string }[];
+  hooksUsed: { hook: string; productId: string; date: string }[];
+  stylesUsed: { posterStyle: string; videoStyle: string; concept: string; productId: string; date: string }[];
+  providersUsed: { provider: string; category: string; date: string; ok: boolean }[];
+  learnings: { at: string; kind: string; summary: string }[];
+}
+
+export interface ProviderUsage {
+  daily: Record<string, number>; // YYYY-MM-DD -> count
+  monthly: Record<string, number>; // YYYY-MM -> count
 }
 
 export interface ChecklistState {
@@ -279,4 +406,9 @@ export interface Database {
   secrets: Record<string, string>;
   captions: Record<string, CaptionVariant[]>; // promotionId -> variants
   blueprints: Record<string, VideoBlueprint>; // promotionId -> blueprint
+  briefs: Record<string, CreativeBrief>; // promotionId -> creative brief
+  qcReports: Record<string, QcReport>; // promotionId -> latest QC report
+  brainLog: BrainDecision[];
+  memory: MarketingMemory;
+  usage: Record<string, ProviderUsage>; // providerId -> usage counters
 }

@@ -1,4 +1,4 @@
-import type { Product, VideoBlueprint, VideoScene, VideoSettings, WebsiteConfig } from '../types';
+import type { CreativeBrief, Product, VideoBlueprint, VideoScene, VideoSettings, WebsiteConfig } from '../types';
 import { hashId } from '../store';
 import { domainOf } from '../scanner/fetcher';
 
@@ -158,8 +158,9 @@ export function buildBlueprint(
   config: WebsiteConfig,
   style: VideoSettings['style'],
   durationSec: number,
+  brief?: CreativeBrief,
 ): VideoBlueprint {
-  const plan = STYLE_PLANS[style];
+  const plan = STYLE_PLANS[brief?.video.style ?? style];
   const scenes: VideoScene[] = [];
   let idx = 0;
 
@@ -167,7 +168,20 @@ export function buildBlueprint(
 
   plan.scenes.forEach((entry, i) => {
     const highlight = entry.key === 'highlights' ? highlightPool[idx % highlightPool.length] : null;
-    const filled = ARCHETYPES[entry.key].fill(product, config, { style, highlight, idx, total: plan.scenes.length });
+    const filled = ARCHETYPES[entry.key].fill(product, config, { style: brief?.video.style ?? style, highlight, idx, total: plan.scenes.length });
+    // Creative Director direction — concept/angle woven into every scene
+    if (brief) {
+      const conceptLine = `Creative concept: "${brief.concept}" — ${brief.angle}. Audience: ${brief.audience}. Pacing: ${brief.video.pacing}.`;
+      filled.imagePrompt = `${filled.imagePrompt} ${conceptLine}`;
+      filled.videoPrompt = `${filled.videoPrompt} ${conceptLine}`;
+      if (i === 0) {
+        filled.textOverlay = brief.hook.slice(0, 90) || filled.textOverlay;
+        filled.visualDescription = `${brief.video.opening} ${filled.visualDescription}`;
+      }
+      if (entry.key === 'cta') {
+        filled.visualDescription = `${filled.visualDescription} CTA placement: ${brief.video.ctaPlacement}.`;
+      }
+    }
     scenes.push({
       id: ++idx,
       durationSec: Math.max(3, Math.round(durationSec * entry.share * 2) / 2),

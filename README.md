@@ -15,11 +15,18 @@ An AI-powered **daily marketing automation platform** for product listing websit
    Schema.org → listing pages → HTML, always respecting robots.txt).
 3. **Selects one product per day** with a transparent scoring model and a
    persistent **30-day no-repeat memory** (configurable).
-4. **Generates marketing creatives** — posters, captions, video blueprints,
+4. **Thinks before it creates** — the CMIA central brain (with specialised
+   agents A–H) evaluates multiple marketing concepts, picks one, and directs
+   every asset from a single coherent creative brief. Multi-provider AI
+   (Gemini/Groq/Cerebras/OpenRouter/HF + image/video/voice providers) with
+   automatic backup switching, strict free mode, watermark intelligence and a
+   permanent local FFmpeg/Canvas fallback — one complete package per day
+   without paid credits.
+5. **Generates marketing creatives** — posters, captions, video blueprints,
    voiceovers and a final vertical video — using the **real product image and
    real product data only**. Nothing is ever invented: missing fields are marked
    *unavailable*, never faked.
-5. **Prepares publishing** — platform-optimized captions, tracked UTM/short
+6. **Prepares publishing** — platform-optimized captions, tracked UTM/short
    links, a daily checklist and one-click asset bundles. Publishing is always
    manual and explicit.
 
@@ -72,7 +79,8 @@ cd demo-site && python3 -m http.server 8090
 | Creative Studio | Posters (preview/regenerate/download/6 styles/4 formats) + 3 caption variations + platform adaptations |
 | Video Studio | Scene-by-scene blueprint (10 fields/scene), provider-chain generation, FFmpeg assembly, MP4 export |
 | Voice Studio | Script editing, languages (EN/HI/BN/AS), voice styles, TTS providers, browser preview, manual upload |
-| AI Providers | Provider cards, masked API keys, fallback ordering, honest access notes, manual fallbacks |
+| AI Brain & Agents | CMIA control center: brain settings, model registry, agent team, autonomous workflow runner, AI Resource Manager, decision log, marketing memory |
+| AI Providers | Provider cards, masked API keys, fallback ordering, honest access notes, manual fallbacks, watermark & commercial-use info |
 | Publishing Checklist | Daily checklist, asset downloads, ZIP bundle, tracked links, mark-as-published |
 | Analytics | UTM builder, short-link click tracking, manual metrics, GA4/GSC config, AI insights |
 | Settings | Automation toggles, no-repeat window, generation defaults, cron endpoint |
@@ -81,18 +89,76 @@ cd demo-site && python3 -m http.server 8090
 
 Every asset type runs through a **priority-ordered fallback chain** ending in an
 always-available local/manual engine. Providers without keys are skipped with an
-explicit status — the app **never fakes successful generation**.
+explicit status — the app **never fakes successful generation**. Every provider
+carries honest metadata: cost class (free / free-tier / paid), watermark policy,
+resolution limits, commercial-use terms and rate limits.
 
 | Chain | Providers |
 |---|---|
-| Text | Gemini → OpenAI-compatible → **Local Template Composer (offline)** |
-| Image | Google Imagen → Ideogram → Adobe Firefly → **Built-in Poster Renderer (offline)** |
-| Video | Google Veo → PixVerse → Kling → Vidu → **FFmpeg Slideshow (offline)** |
-| Voice | ElevenLabs → TTSMaker → Azure Speech → **Script + manual recording upload** |
+| Text / brain | Gemini (primary) → Groq → Cerebras → OpenRouter → Hugging Face → OpenAI-compatible → **Local Template Composer (offline)** |
+| Image | Google Imagen → Ideogram → Adobe Firefly → Bing Image Creator (manual) → **Built-in Poster Renderer (offline)** |
+| Video | Google Veo → PixVerse → Kling → Vidu → Runway (manual) → **FFmpeg Slideshow (offline)** |
+| Voice | ElevenLabs → TTSMaker → Azure Speech → Piper/open-source TTS (manual) → **Script + manual recording upload** |
 
 Configure keys in **AI Providers** (stored server-side only, shown masked) or in
 `.env.local` (see `.env.example`). If a service has no accessible API, the UI
 offers a button to open its official website and upload the generated result.
+
+## AI Brain & Agents (CMIA)
+
+The **Chief Marketing Intelligence Agent** is a task-orchestration system with
+persistent memory and decision-making — not a chatbot. It plans the daily
+campaign, assigns work to specialised agents, chooses the AI model per task,
+reviews outputs, requests regeneration when quality checks fail, and switches
+providers on failure. Every decision is recorded in a persistent decision log.
+
+**Agents (structured inputs/outputs under one shared task context):**
+
+| Agent | Responsibility |
+|---|---|
+| A · Product Research Analyst | Website-catalogue analysis (data completeness, visuals, category mix, marketing potential) → daily product pick with 30-day no-repeat memory |
+| B · Creative Director | Develops competing concepts (e.g. everyday style / minimalist / gift / lifestyle / personal expression), selects ONE, writes the creative brief — poster look, video message, hook, CTA placement |
+| C · Copywriter | Hooks, captions, headlines, hashtags, highlights, video script — all aligned with the brief, never inventing product facts |
+| D · Image Designer | Posters from the product's ORIGINAL images using the brief's layout/typography direction |
+| E · Video Director | Scene-by-scene direction: camera, lighting, transitions, visual prompts, text overlays |
+| F · Video Production | Production-tool selection (generative API or local FFmpeg engine) + assembly |
+| G · Voice Artist | Natural voiceovers (EN/HI/BN/AS) via the provider chain + honest manual fallback |
+| H · Quality Controller | Accuracy, quality, readability, product consistency, watermark status, correct website links — requests regeneration when output is wrong |
+
+**Creative decision-making:** all assets in one campaign follow ONE coherent
+concept chosen from evaluated alternatives (the brief records what was
+considered and why). Recently used concepts are avoided per category.
+
+**Self-improving memory:** promoted products, concepts, hooks, poster/video
+styles and real campaign results are persisted. Learnings (preferred categories,
+styles, hooks) are computed from **recorded clicks/visits only** — performance
+data is never invented.
+
+**Configurable model registry:** the brain's model chain (Gemini primary;
+Groq / Cerebras / OpenRouter / Hugging Face backups) is user-configurable with
+documented real free-tier limits — unlimited free access is never assumed.
+
+**STRICT FREE MODE (on by default):** when enabled, paid APIs are blocked at
+the chain level — only free/free-tier resources and local engines are used.
+Paid providers can be disabled completely; free-resource usage is shown on the
+AI Resource Manager dashboard. The app never falsely advertises unlimited free
+usage.
+
+**Watermark intelligence:** each provider records whether free output carries a
+watermark, its resolution limits and commercial-use terms. Watermark status is
+shown before download. Watermarks are **never removed or bypassed**.
+
+**Autonomous daily workflow** (`POST /api/agents/run`, or the button on the
+AI Brain & Agents page):
+
+```
+Product Research → Selection → Creative Concept → Copy → Poster Design
+→ Video Direction → Production-Tool Selection → Voiceover → Assembly
+→ Quality Checks (with regeneration requests) → Package for Approval
+```
+
+The brain **never publishes** — the complete package always waits for explicit
+user approval.
 
 ## Automation
 
@@ -143,16 +209,19 @@ cached product images, generated posters/videos/audio and export bundles.
 
 ```
 src/
-├── app/                  # 11 dashboard pages + API routes + /r/ redirect
+├── app/                  # 12 dashboard pages + API routes + /r/ redirect
 ├── components/           # Sidebar, shared UI atoms, state hook
 └── lib/
-    ├── store.ts          # persistent JSON store + secrets + logging
+    ├── store.ts          # persistent JSON store + secrets + logging + usage tracking
     ├── scanner/          # robots.txt, sitemap, JSON-LD, HTML extraction
     ├── selection/        # daily selection agent + no-repeat memory
     ├── captions/         # 3-style caption composer + platform adaptation
     ├── posters/          # canvas poster renderer + 6 design styles
     ├── video/            # blueprint generator + FFmpeg assembly engine
     ├── providers/        # registry + fallback manager + text/image/video/voice
+    ├── brain/            # CMIA reasoning core + configurable model registry
+    ├── agents/           # CMIA orchestrator + agents A–H
+    ├── memory/           # persistent marketing memory + real-data learnings
     ├── analytics/        # UTM, short links, click tracking, insights
     ├── automation/       # daily workflow runner
     └── zip.ts            # dependency-free ZIP builder for asset bundles
