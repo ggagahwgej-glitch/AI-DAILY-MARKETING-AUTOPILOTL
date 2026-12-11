@@ -1,13 +1,77 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ClientState } from '@/lib/api';
+
+// Browser-side disaster recovery. On serverless hosts (Vercel) the /tmp data
+// dir is ephemeral: an instance can boot with an empty DB while the browser
+// still shows the last-known state. Every successful refresh is snapshotted to
+// localStorage; when a later load shows the server has lost data, the snapshot
+// is posted to /api/state/restore (non-destructive — server data always wins).
+const BACKUP_KEY = 'ama-state-backup-v1';
+
+type Backup = Record<string, unknown> & { savedAt: number };
+
+function snapshotOf(s: ClientState): Backup {
+  return {
+    savedAt: Date.now(),
+    website: s.website,
+    products: s.products,
+    settings: s.settings,
+    promotions: s.promotions,
+    checklist: s.checklist,
+    campaigns: s.campaigns,
+    shortLinks: s.shortLinks,
+    todayPromoId: s.todayPromo?.id ?? null,
+    todayCaptions: s.captions ?? null,
+    todayBlueprint: s.blueprint ?? null,
+  };
+}
+
+function saveBackup(s: ClientState) {
+  try {
+    if (!s?.website?.url && (s?.products?.length ?? 0) === 0) return; // nothing worth keeping
+    localStorage.setItem(BACKUP_KEY, JSON.stringify(snapshotOf(s)));
+  } catch {
+    /* quota / private mode — backup is best-effort */
+  }
+}
+
+function loadBackup(): Backup | null {
+  try {
+    const raw = localStorage.getItem(BACKUP_KEY);
+    if (!raw) return null;
+    const b = JSON.parse(raw) as Backup;
+    return b && typeof b === 'object' && Array.isArray(b.products) ? b : null;
+  } catch {
+    return null;
+  }
+}
+
+// The server looks like it lost data if the backup holds a catalogue,
+// history, or website customizations that the server no longer has.
+function serverLooksEmpty(s: ClientState, b: Backup): boolean {
+  const bp = b.products as unknown[] | undefined;
+  const bPromo = (b.promotions as unknown[] | undefined) ?? [];
+  const bw = b.website as { url?: string; ctaUrl?: string; name?: string } | undefined;
+  const freshish = (s.promotions?.length ?? 0) === 0;
+  const bwUrl = bw?.url ?? '';
+  const bNoRepeat = (b.settings as { noRepeatDays?: number } | undefined)?.noRepeatDays;
+  return (
+    (!s.website?.url && Boolean(bwUrl)) ||
+    (s.products?.length ?? 0) < (bp?.length ?? 0) ||
+    ((s.promotions?.length ?? 0) === 0 && bPromo.length > 0) ||
+    (freshish && bwUrl !== '' && bwUrl === s.website?.url && (bw?.ctaUrl !== s.website?.ctaUrl || bw?.name !== s.website?.name)) ||
+    (freshish && bNoRepeat !== undefined && bNoRepeat !== s.settings.noRepeatDays)
+  );
+}
 
 // Shared client-side state hook backed by /api/state.
 export function useAppState() {
   const [state, setState] = useState<ClientState | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const restoredRef = useRef(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -16,6 +80,30 @@ export function useAppState() {
       if (data.ok) {
         setState(data.state);
         setError(null);
+        saveBackup(data.state);
+        // One restore attempt per page load, only when the server clearly
+        // lost data versus the browser backup.
+        if (!restoredRef.current) {
+          const backup = loadBackup();
+          if (backup && serverLooksEmpty(data.state, backup)) {
+            restoredRef.current = true;
+            try {
+              await fetch('/api/state/restore', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(backup),
+              });
+              const again = await fetch('/api/state', { cache: 'no-store' });
+              const data2 = (await again.json()) as { ok: boolean; state: ClientState };
+              if (data2.ok) {
+                setState(data2.state);
+                saveBackup(data2.state);
+              }
+            } catch {
+              /* restore is best-effort; the dashboard still works */
+            }
+          }
+        }
       } else setError('Failed to load state');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

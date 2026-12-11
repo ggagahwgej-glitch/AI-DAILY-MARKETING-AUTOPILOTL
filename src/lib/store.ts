@@ -4,6 +4,7 @@ import os from 'os';
 import path from 'path';
 import crypto from 'crypto';
 import type { Database, LogEntry } from './types';
+import { SEED_WEBSITE, SEED_PRODUCTS } from './seed';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Persistent JSON store (server-side only).
@@ -59,25 +60,12 @@ export function emptyContent(): Database['promotions'][number]['content'] {
 
 function defaultDB(): Database {
   return {
-    website: {
-      url: '',
-      ctaUrl: '',
-      name: '',
-      autoDetectName: true,
-      scanFrequency: 'daily',
-      categoryFilters: [],
-      selectionPreferences: {
-        preferCategories: [],
-        avoidCategories: [],
-        minImages: 1,
-        preferComplete: true,
-      },
-      maxPagesPerScan: 40,
-      lastScan: null,
-      totalProducts: 0,
-      robotsRespected: true,
-    },
-    products: [],
+    // DIRECT CONNECTION: fresh boot is pre-connected to the owner's website
+    // (machiavelli-in.vercel.app) with its real 35-product catalogue seeded
+    // verbatim. Scans/manual edits merge over this and always win; a
+    // persisted DB is never overwritten by this seed.
+    website: structuredClone(SEED_WEBSITE),
+    products: structuredClone(SEED_PRODUCTS),
     promotions: [],
     providers: {},
     settings: {
@@ -162,6 +150,12 @@ async function ensureDirs() {
   return dirsReady;
 }
 
+/** Compact atomic-ish write; re-creates the data dir if it vanished (ephemeral storage resets). */
+async function writeDBFile(db: Database) {
+  await fs.mkdir(DATA_DIR, { recursive: true });
+  await fs.writeFile(DB_PATH, JSON.stringify(db)); // compact write
+}
+
 /** Merge a parsed db file over the defaults — nested for settings so newly added fields (e.g. video.sourceMode) always get defaults on old databases. */
 function mergeDB(parsed: Partial<Database>): Database {
   const base = defaultDB();
@@ -192,7 +186,7 @@ async function loadDBFromDisk(): Promise<Database> {
     const fresh = defaultDB();
     // Persist once so the automation secret and defaults stay stable.
     try {
-      await fs.writeFile(DB_PATH, JSON.stringify(fresh));
+      await writeDBFile(fresh);
     } catch {
       /* read-only fs — ephemeral mode */
     }
@@ -222,7 +216,7 @@ function persistNow(): Promise<void> {
   const run = writeChain.then(async () => {
     if (!dbCache) return;
     await ensureDirs();
-    await fs.writeFile(DB_PATH, JSON.stringify(dbCache)); // compact — much faster than pretty-printing
+    await writeDBFile(dbCache);
   });
   writeChain = run.catch(() => undefined);
   return run;
@@ -251,7 +245,7 @@ export async function updateDB<T>(fn: (db: Database) => Promise<T> | T): Promise
     const db = structuredClone(await getDB());
     const result = await fn(db);
     dbCache = db;
-    await fs.writeFile(DB_PATH, JSON.stringify(db)); // compact write
+    await writeDBFile(db);
     return result;
   });
   writeChain = run.catch(() => undefined);
