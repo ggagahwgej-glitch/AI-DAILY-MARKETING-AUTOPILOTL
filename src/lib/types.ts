@@ -424,6 +424,10 @@ export interface DailyPack {
   createdAt: string;
   readyAt: string | null;
   errors: string[];
+  /** Human-readable current step, e.g. "Poster 3/5…" (for the UI). */
+  progress?: string | null;
+  /** Liveness marker — a 'generating' pack with an old heartbeat is dead. */
+  heartbeatAt?: string | null;
 }
 
 export interface Database {

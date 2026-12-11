@@ -49,7 +49,8 @@ export const POSTER_FORMATS: PosterFormat[] = [
 ];
 
 async function loadProductImage(product: Product): Promise<Image | null> {
-  for (const url of product.images) {
+  // Bounded on purpose: slow image hosts must never stall the pipeline.
+  for (const url of product.images.slice(0, 3)) {
     const cachePath = path.join(CACHE_DIR, `${hashId(url)}.img`);
     try {
       if (await fileExists(cachePath)) {
@@ -59,7 +60,7 @@ async function loadProductImage(product: Product): Promise<Image | null> {
       /* try next */
     }
     try {
-      const res = await fetchBinary(url);
+      const res = await fetchBinary(url, 8000);
       if (res) {
         await fs.writeFile(cachePath, res.buf);
         return await loadImage(res.buf);

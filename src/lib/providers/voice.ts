@@ -57,7 +57,7 @@ export const streamElements: { info: ProviderInfo; run: (text: string, s: VoiceS
       settings.voiceStyle === 'calm' ? 'Matthew' :
       settings.voiceStyle === 'friendly' ? 'Amy' : 'Brian';
     const res = await fetch(`https://api.streamelements.com/kappa/v2/speech?voice=${encodeURIComponent(voice)}&text=${encodeURIComponent(text.slice(0, 1200))}`, {
-      signal: AbortSignal.timeout(45000),
+      signal: AbortSignal.timeout(25000),
     });
     if (!res.ok) throw new Error(`StreamElements TTS error ${res.status}: ${(await res.text()).slice(0, 160)}`);
     const buf = Buffer.from(await res.arrayBuffer());
@@ -83,12 +83,12 @@ export const ttsmaker: { info: ProviderInfo; run: (text: string, s: VoiceSetting
         volume: 0,
         output_format: 'mp3',
       }),
-      signal: AbortSignal.timeout(45000),
+      signal: AbortSignal.timeout(25000),
     });
     if (!res.ok) throw new Error(`TTSMaker API error ${res.status}: ${(await res.text()).slice(0, 200)}`);
     const data = (await res.json()) as { status?: number; audio_file_url?: string; message?: string };
     if (data.status !== 1 || !data.audio_file_url) throw new Error(`TTSMaker: ${data.message ?? 'no audio returned'}`);
-    const audioRes = await fetch(data.audio_file_url, { signal: AbortSignal.timeout(45000) });
+    const audioRes = await fetch(data.audio_file_url, { signal: AbortSignal.timeout(25000) });
     if (!audioRes.ok) throw new Error(`TTSMaker audio download failed: ${audioRes.status}`);
     return { audio: Buffer.from(await audioRes.arrayBuffer()), contentType: 'audio/mpeg', ext: 'mp3', note: `TTSMaker (${langTag(settings.language)})` };
   },

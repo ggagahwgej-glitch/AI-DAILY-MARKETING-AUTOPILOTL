@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, fileUrl, Card, Spinner, StatusPill } from '@/components/ui';
+import { api, Card, Spinner, StatusPill } from '@/components/ui';
 
 interface PackItem {
   productId: string;
@@ -21,6 +21,8 @@ interface Pack {
   pdfRelPath: string | null;
   videoDurationSec: number | null;
   errors: string[];
+  progress?: string | null;
+  heartbeatAt?: string | null;
 }
 
 export default function PackPage() {
@@ -29,11 +31,18 @@ export default function PackPage() {
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
   const startedRef = useRef(false);
+  const attemptsRef = useRef(0);
 
   const fetchPack = useCallback(async () => {
-    const res = await fetch('/api/pack', { cache: 'no-store' });
-    const data = await res.json();
-    if (data.ok) setPack(data.pack ?? null);
+    try {
+      const res = await fetch('/api/pack', { cache: 'no-store' });
+      const data = await res.json();
+      // Never downgrade to null during polling — a cold instance may not see
+      // the pack that a warm instance is generating.
+      if (data.ok && data.pack) setPack(data.pack as Pack);
+    } catch {
+      /* transient network — keep last state */
+    }
     setLoading(false);
   }, []);
 
@@ -44,6 +53,8 @@ export default function PackPage() {
         const res = await api('/api/pack', 'POST', { action: force ? 'regenerate' : 'ensure' });
         if (res.ok && res.pack) setPack(res.pack as Pack);
         else await fetchPack();
+      } catch {
+        await fetchPack();
       } finally {
         setBusy(false);
       }
@@ -51,10 +62,10 @@ export default function PackPage() {
     [fetchPack],
   );
 
+  // First load: auto-generate when today's pack is missing or incomplete.
   useEffect(() => {
     void (async () => {
       await fetchPack();
-      // Auto-generate on first load when today's pack is missing or incomplete.
       if (!startedRef.current) {
         startedRef.current = true;
         const r = await fetch('/api/pack', { cache: 'no-store' });
@@ -65,14 +76,31 @@ export default function PackPage() {
     })();
   }, [fetchPack, ensure]);
 
-  // Poll while generating.
+  // Poll while not ready.
   useEffect(() => {
-    if (pack?.status !== 'generating' && !(busy && pack === null)) return;
-    const t = setInterval(() => void fetchPack(), 6000);
+    if (loading || pack?.status === 'ready') return;
+    const t = setInterval(() => void fetchPack(), 5000);
     return () => clearInterval(t);
-  }, [pack?.status, busy, pack, fetchPack]);
+  }, [loading, pack?.status, fetchPack]);
+
+  // Watchdog: re-trigger generation when it failed or an interrupted run is
+  // stuck on 'generating' (server resumes piece-wise; never double-starts on
+  // the same instance). Max 4 attempts per page load.
+  useEffect(() => {
+    if (loading || busy || pack?.status === 'ready') return;
+    const delay = pack?.status === 'failed' ? 3000 : 75_000;
+    const t = setTimeout(() => {
+      if (attemptsRef.current < 4) {
+        attemptsRef.current += 1;
+        void ensure(false);
+      }
+    }, delay);
+    return () => clearTimeout(t);
+  }, [loading, busy, pack?.status, pack?.heartbeatAt, ensure]);
 
   const ready = pack?.status === 'ready';
+  const hasDeliverables = Boolean(pack && (ready || pack.items?.some((i) => i.posterRelPath)));
+  const file = (kind: string, extra = '') => `/api/pack/file?kind=${kind}${extra}`;
 
   return (
     <div className="space-y-6 animate-fade-in">
@@ -98,10 +126,10 @@ export default function PackPage() {
         <div className="card flex items-center gap-3 px-4 py-4 text-sm text-white">
           <Spinner label="" />
           <div>
-            <div className="font-semibold">Pack ban raha hai…</div>
+            <div className="font-semibold">{pack?.progress || 'Pack ban raha hai…'}</div>
             <div className="muted text-xs">
-              5 posters + captions + voiceover + combined video + PDF — 2-3 minute lagte hain. Yeh page khud refresh hota
-              rahega.
+              5 posters + captions + voiceover + combined video + PDF — 2-3 minute. Yeh page khud refresh hota rahega,
+              aur agar beech mein ruk jaye toh khud resume hoga.
             </div>
           </div>
         </div>
@@ -109,28 +137,35 @@ export default function PackPage() {
 
       {pack?.status === 'failed' && (
         <div className="card border-red-400/40 bg-red-400/10 px-4 py-3 text-sm text-white">
-          Pack generate nahi ho paya: {pack.errors.join(' · ') || 'unknown error'} —{' '}
+          {pack.errors[pack.errors.length - 1] || 'Pack generate nahi ho paya.'} —{' '}
           <button className="underline" onClick={() => void ensure(true)}>
             dobara try karein
-          </button>
+          </button>{' '}
+          (auto-retry bhi chal raha hai)
         </div>
       )}
 
-      {ready && pack && (
+      {hasDeliverables && pack && (
         <>
           {/* Downloads */}
           <div className="grid gap-4 sm:grid-cols-3">
-            {pack.videoRelPath && (
-              <a className="card btn-primary flex flex-col items-center gap-2 py-6 text-center" href={fileUrl(pack.videoRelPath, true)}>
+            {pack.videoRelPath ? (
+              <a className="card btn-primary flex flex-col items-center gap-2 py-6 text-center" href={file('video')}>
                 <span className="text-3xl">🎬</span>
                 <span className="font-semibold">Download Video</span>
                 <span className="text-xs opacity-80">
                   {pack.videoDurationSec ?? '?'}s · 5 products · 1080×1920{pack.voiceoverRelPath ? ' · voiceover' : ''}
                 </span>
               </a>
+            ) : (
+              <div className="card flex flex-col items-center gap-2 py-6 text-center">
+                <span className="text-3xl">🎬</span>
+                <span className="font-semibold text-gray-400">Video ban raha hai…</span>
+                <span className="text-xs text-gray-500">posters + PDF neeche ready hain</span>
+              </div>
             )}
             {pack.pdfRelPath && (
-              <a className="card btn-primary flex flex-col items-center gap-2 py-6 text-center" href={fileUrl(pack.pdfRelPath, true)}>
+              <a className="card btn-primary flex flex-col items-center gap-2 py-6 text-center" href={file('pdf')}>
                 <span className="text-3xl">📄</span>
                 <span className="font-semibold">Captions PDF</span>
                 <span className="text-xs opacity-80">kya likhna hai + hashtags — sab ek PDF mein</span>
@@ -148,9 +183,18 @@ export default function PackPage() {
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
               {pack.items.map((it) =>
                 it.posterRelPath ? (
-                  <a key={it.productId} href={fileUrl(it.posterRelPath, true)} className="group rounded-xl border border-white/10 p-2 transition hover:border-accent/50">
+                  <a
+                    key={it.productId}
+                    href={file('poster', `&productId=${encodeURIComponent(it.productId)}`)}
+                    className="group rounded-xl border border-white/10 p-2 transition hover:border-accent/50"
+                  >
                     {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={fileUrl(it.posterRelPath)} alt={it.productName} className="w-full rounded-lg" loading="lazy" />
+                    <img
+                      src={file('poster', `&productId=${encodeURIComponent(it.productId)}&inline=1`)}
+                      alt={it.productName}
+                      className="w-full rounded-lg"
+                      loading="lazy"
+                    />
                     <div className="mt-1.5 line-clamp-2 text-[11px] text-gray-300 group-hover:text-white">{it.productName}</div>
                     <div className="mt-0.5 text-[10px] text-mint">↓ download poster</div>
                   </a>

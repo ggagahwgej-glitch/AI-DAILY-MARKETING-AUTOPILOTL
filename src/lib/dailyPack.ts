@@ -13,6 +13,7 @@ import {
   EXPORT_DIR,
 } from './store';
 import type {
+  CaptionVariant,
   DailyPack,
   Database,
   PackItem,
@@ -20,9 +21,10 @@ import type {
   PromotionRecord,
   VideoBlueprint,
   VideoScene,
+  WebsiteConfig,
 } from './types';
 import { scoreProduct } from './selection/agent';
-import { generateCaptions } from './captions/generator';
+import { generateCaptions, composeCaptions } from './captions/generator';
 import { renderPoster } from './posters/renderer';
 import { assembleVideo, cachedImagePath } from './video/assemble';
 import { executeWithFallback } from './providers/manager';
@@ -235,7 +237,16 @@ async function buildPackPdf(
   await fs.writeFile(outPath, Buffer.concat(chunks));
 }
 
-// ── 4. Piece-wise pack generation (resumable) ───────────────────────────────
+// ── 4. Piece-wise pack generation (resumable, hard time budget) ─────────────
+//
+// Serverless functions die at the 300s wall — every network step is bounded
+// and the heavier pieces are skipped (with an honest note) rather than
+// letting the run get killed mid-way and leave the pack stuck at
+// 'generating'. A heartbeat marks liveness so interrupted runs can be
+// detected and resumed.
+
+const VOICE_SKIP_MS = 120_000; // past this, the video ships silent
+const VIDEO_SKIP_MS = 215_000; // past this, video is deferred to the next run
 
 async function persistPack(mutate: (pack: DailyPack, db: Database) => void, date: string): Promise<void> {
   await updateDB((db) => {
@@ -253,15 +264,54 @@ async function persistPack(mutate: (pack: DailyPack, db: Database) => void, date
         createdAt: new Date().toISOString(),
         readyAt: null,
         errors: [],
+        progress: null,
+        heartbeatAt: new Date().toISOString(),
       };
       db.packs.unshift(pack);
     }
     mutate(pack, db);
+    pack.heartbeatAt = new Date().toISOString();
     return undefined;
   });
 }
 
+/** Captions with a hard 15s ceiling — the local composer is instant and always wins on timeout. */
+async function packCaptions(product: Product, website: WebsiteConfig, tone: string): Promise<CaptionVariant[]> {
+  const local = composeCaptions(product, website);
+  try {
+    const winner = await Promise.race([
+      generateCaptions(product, website, tone),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 15_000)),
+    ]);
+    if (winner && winner.variants.length > 0) return winner.variants;
+  } catch {
+    /* fall back */
+  }
+  return local;
+}
+
 async function generatePack(date: string, force: boolean): Promise<DailyPack> {
+  const started = Date.now();
+  const elapsed = () => Date.now() - started;
+  try {
+    return await generatePackInner(date, force, elapsed);
+  } catch (err) {
+    // NEVER leave the pack stuck at 'generating' — record the failure so the
+    // UI can show it and retry.
+    await persistPack((p) => {
+      p.status = 'failed';
+      p.progress = null;
+      p.errors.push(`Generation interrupted: ${(err as Error).message}`);
+    }, date).catch(() => undefined);
+    throw err;
+  }
+}
+
+async function generatePackInner(
+  date: string,
+  force: boolean,
+  elapsed: () => number,
+): Promise<DailyPack> {
   const db0 = await readDB();
   let pack = db0.packs.find((p) => p.date === date);
 
@@ -291,13 +341,18 @@ async function generatePack(date: string, force: boolean): Promise<DailyPack> {
         captionVariants: [],
       }));
       p.errors = [];
+      p.progress = `AI ne ${products.length} products chune — posters bana rahe hain…`;
     }, date);
     await log('pack', `Daily pack ${date}: AI picked ${products.length} products — ${products.map((p) => p.name).join(' | ')}`, 'success');
   }
 
   // Step 2 — posters (1 per product, IG Feed) + captions
   const items: PackItem[] = [];
-  for (const product of products) {
+  for (let pi = 0; pi < products.length; pi++) {
+    const product = products[pi];
+    await persistPack((p) => {
+      p.progress = `Poster + captions ${pi + 1}/${products.length}…`;
+    }, date);
     let item: PackItem | undefined;
     await persistPack((p) => {
       item = p.items.find((x) => x.productId === product.id);
@@ -334,14 +389,14 @@ async function generatePack(date: string, force: boolean): Promise<DailyPack> {
       }
     }
 
-    // captions
+    // captions (hard 15s ceiling per product)
     if (force || it.captionVariants.length === 0) {
       try {
-        const cap = await generateCaptions(product, db0.website, db0.settings.captionTone);
-        it.captionVariants = cap.variants;
+        const variants = await packCaptions(product, db0.website, db0.settings.captionTone);
+        it.captionVariants = variants;
         await persistPack((p) => {
           const cur = p.items.find((x) => x.productId === product.id);
-          if (cur) cur.captionVariants = cap.variants;
+          if (cur) cur.captionVariants = variants;
         }, date);
       } catch (err) {
         await persistPack((p) => {
@@ -352,28 +407,37 @@ async function generatePack(date: string, force: boolean): Promise<DailyPack> {
     items.push(it);
   }
 
-  // Step 3 — voiceover (free TTS; continues without voice if unavailable)
+  // Step 3 — voiceover (free TTS; silent video if unavailable or over budget)
   let voiceRel: string | null = pack?.voiceoverRelPath ?? null;
   if (force || !voiceRel || !(await fileExists(absOf(voiceRel)))) {
     voiceRel = null;
-    const blueprint0 = buildPackBlueprint(products, db0.website.name || 'our store');
-    const settings = { ...db0.settings.voice };
-    try {
-      const result = await executeWithFallback<VoiceOutput & { provider: string }>('voice', [
-        { info: streamElements.info, run: async () => ({ ...(await streamElements.run(blueprint0.voiceoverScript, settings)), provider: 'StreamElements TTS' }) },
-        { info: ttsmaker.info, run: async () => ({ ...(await ttsmaker.run(blueprint0.voiceoverScript, settings)), provider: 'TTSMaker' }) },
-      ]);
-      if (result.ok && result.value) {
-        const fileName = `pack-${date}-${hashId(date).slice(0, 6)}.${result.value.ext || 'mp3'}`;
-        await fs.mkdir(AUDIO_DIR, { recursive: true });
-        await fs.writeFile(path.join(AUDIO_DIR, fileName), result.value.audio);
-        voiceRel = path.join('audio', fileName);
-        await log('pack', `Pack voiceover generated via ${result.value.provider}`, 'success');
-      }
-    } catch (err) {
+    if (elapsed() > VOICE_SKIP_MS && !force) {
       await persistPack((p) => {
-        p.errors.push(`Voiceover unavailable: ${(err as Error).message} (video will be silent)`);
+        p.errors.push('Voiceover skipped (time budget) — video is silent this run.');
       }, date);
+    } else {
+      await persistPack((p) => {
+        p.progress = 'Voiceover bana rahe hain…';
+      }, date);
+      const blueprint0 = buildPackBlueprint(products, db0.website.name || 'our store');
+      const settings = { ...db0.settings.voice };
+      try {
+        const result = await executeWithFallback<VoiceOutput & { provider: string }>('voice', [
+          { info: streamElements.info, run: async () => ({ ...(await streamElements.run(blueprint0.voiceoverScript, settings)), provider: 'StreamElements TTS' }) },
+          { info: ttsmaker.info, run: async () => ({ ...(await ttsmaker.run(blueprint0.voiceoverScript, settings)), provider: 'TTSMaker' }) },
+        ]);
+        if (result.ok && result.value) {
+          const fileName = `pack-${date}-${hashId(date).slice(0, 6)}.${result.value.ext || 'mp3'}`;
+          await fs.mkdir(AUDIO_DIR, { recursive: true });
+          await fs.writeFile(path.join(AUDIO_DIR, fileName), result.value.audio);
+          voiceRel = path.join('audio', fileName);
+          await log('pack', `Pack voiceover generated via ${result.value.provider}`, 'success');
+        }
+      } catch (err) {
+        await persistPack((p) => {
+          p.errors.push(`Voiceover unavailable: ${(err as Error).message} (video will be silent)`);
+        }, date);
+      }
     }
     await persistPack((p) => {
       p.voiceoverRelPath = voiceRel;
@@ -384,35 +448,55 @@ async function generatePack(date: string, force: boolean): Promise<DailyPack> {
   let videoRel: string | null = pack?.videoRelPath ?? null;
   let videoDur: number | null = pack?.videoDurationSec ?? null;
   if (force || !videoRel || !(await fileExists(absOf(videoRel)))) {
-    const blueprint = buildPackBlueprint(products, db0.website.name || 'our store');
-    const sceneOverrides = await Promise.all(
-      blueprint.scenes.map(async (sc, i) => {
-        if (i === 0 || i === blueprint.scenes.length - 1) return null; // intro/outro use base product images
-        const prod = products[i - 1];
-        const img = prod ? await cachedImagePath(prod, 0) : null;
-        return img ? { imageAbsPath: img } : null;
-      }),
-    );
-    const res = await assembleVideo(products[0], blueprint, db0.website, {
-      outDir: `pack-${date}`,
-      voiceoverRelPath: voiceRel,
-      musicRelPath: db0.settings.video.musicFile,
-      subtitles: db0.settings.video.subtitles,
-      sourceMode: 'product',
-      sceneOverrides,
-    });
-    videoRel = res.relPath;
-    videoDur = res.durationSec;
-    await persistPack((p) => {
-      p.videoRelPath = videoRel;
-      p.videoDurationSec = videoDur;
-    }, date);
-    await log('pack', `Combined pack video assembled: ${res.relPath} (${res.durationSec}s)`, 'success');
+    if (elapsed() > VIDEO_SKIP_MS && !force) {
+      videoRel = null;
+      await persistPack((p) => {
+        p.errors.push('Video deferred (time budget) — tap Regenerate and it will be added.');
+        p.progress = null;
+      }, date);
+    } else {
+      await persistPack((p) => {
+        p.progress = 'Combined video bana rahe hain (5 products, ~1 min)…';
+      }, date);
+      try {
+        const blueprint = buildPackBlueprint(products, db0.website.name || 'our store');
+        const sceneOverrides = await Promise.all(
+          blueprint.scenes.map(async (sc, i) => {
+            if (i === 0 || i === blueprint.scenes.length - 1) return null; // intro/outro use base product images
+            const prod = products[i - 1];
+            const img = prod ? await cachedImagePath(prod, 0) : null;
+            return img ? { imageAbsPath: img } : null;
+          }),
+        );
+        const res = await assembleVideo(products[0], blueprint, db0.website, {
+          outDir: `pack-${date}`,
+          voiceoverRelPath: voiceRel,
+          musicRelPath: db0.settings.video.musicFile,
+          subtitles: db0.settings.video.subtitles,
+          sourceMode: 'product',
+          sceneOverrides,
+        });
+        videoRel = res.relPath;
+        videoDur = res.durationSec;
+        await persistPack((p) => {
+          p.videoRelPath = videoRel;
+          p.videoDurationSec = videoDur;
+        }, date);
+        await log('pack', `Combined pack video assembled: ${res.relPath} (${res.durationSec}s)`, 'success');
+      } catch (err) {
+        await persistPack((p) => {
+          p.errors.push(`Video failed: ${(err as Error).message} — posters + PDF are ready; tap Regenerate for the video.`);
+        }, date);
+      }
+    }
   }
 
   // Step 5 — captions + hashtags PDF
   let pdfRel: string | null = pack?.pdfRelPath ?? null;
   if (force || !pdfRel || !(await fileExists(absOf(pdfRel)))) {
+    await persistPack((p) => {
+      p.progress = 'Captions PDF bana rahe hain…';
+    }, date);
     pdfRel = path.join('exports', `pack-${date}-captions.pdf`);
     const dbNow = await readDB();
     const itemsNow = dbNow.packs.find((p) => p.date === date)?.items ?? items;
@@ -469,11 +553,13 @@ async function generatePack(date: string, force: boolean): Promise<DailyPack> {
     return undefined;
   });
 
-  // Final state
+  // Final state — always 'ready' (never stuck at 'generating'); any skipped or
+  // failed piece is listed in errors[] and heals on the next ensure run.
   let final: DailyPack | null = null;
   await persistPack((p) => {
     p.status = 'ready';
     p.readyAt = new Date().toISOString();
+    p.progress = null;
     final = p;
   }, date);
   await log('pack', `Daily pack ${date} READY: ${products.length} posters + captions + ${videoDur ?? '?'}s video + PDF`, 'success');
@@ -499,16 +585,34 @@ export async function ensureDailyPack(opts: { force?: boolean; date?: string } =
 
   const run = (async () => {
     const existing = await getDailyPack(date);
+
+    // A 'generating' pack with a dead heartbeat is an interrupted run
+    // (lambda killed at the time limit) — resume it below.
+    const stale =
+      existing?.status === 'generating' &&
+      existing.heartbeatAt !== undefined &&
+      (!existing.heartbeatAt || Date.now() - Date.parse(existing.heartbeatAt) > 100_000);
+    if (stale) {
+      await persistPack((p) => {
+        p.progress = 'Pichla run interrupt hua tha — resume kar rahe hain…';
+      }, date);
+    }
+
     if (existing && existing.status === 'ready' && !opts.force) {
       const postersOk = await Promise.all(
-        existing.items.map(async (i) => !i.posterRelPath || (await fileExists(absOf(i.posterRelPath)))),
+        existing.items.map(async (i) => Boolean(i.posterRelPath) && (await fileExists(absOf(i.posterRelPath!)))),
       );
-      const filesOk =
+      const complete =
+        existing.productIds.length > 0 &&
+        existing.items.length > 0 &&
+        existing.items.every((i) => i.captionVariants.length > 0) &&
         postersOk.every(Boolean) &&
+        Boolean(existing.videoRelPath) &&
+        Boolean(existing.pdfRelPath) &&
         (!existing.videoRelPath || (await fileExists(absOf(existing.videoRelPath)))) &&
         (!existing.pdfRelPath || (await fileExists(absOf(existing.pdfRelPath))));
-      // Even if a file vanished, piece-wise generation restores only what's missing.
-      if (filesOk && existing.productIds.length > 0) return existing;
+      // Piece-wise generation restores only what's missing (video/PDF/etc).
+      if (complete) return existing;
     }
     return generatePack(date, Boolean(opts.force));
   })();
