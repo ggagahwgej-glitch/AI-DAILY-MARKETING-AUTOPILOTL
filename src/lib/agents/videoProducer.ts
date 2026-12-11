@@ -1,7 +1,8 @@
 import path from 'path';
+import fs from 'fs/promises';
 import type { Product, VideoBlueprint, VideoSettings, WebsiteConfig } from '../types';
 import { executeWithFallback, type ProviderCall } from '../providers/manager';
-import { googleVeo, pixverse, kling, vidu, type VideoGenOutput } from '../providers/video';
+import { googleVeo, pixverse, kling, vidu, runway, type VideoGenOutput } from '../providers/video';
 import { assembleVideo } from '../video/assemble';
 import { recordDecision, recordUsage, hashId, todayStr } from '../store';
 import { agentNameMap } from './researchAnalyst';
@@ -51,17 +52,38 @@ export async function videoProducerRun(input: {
       { info: pixverse.info, run: async () => ({ ...(await pixverse.run(blueprint, product, settings)), provider: 'PixVerse' }) },
       { info: kling.info, run: async () => ({ ...(await kling.run(blueprint, product, settings)), provider: 'Kling AI' }) },
       { info: vidu.info, run: async () => ({ ...(await vidu.run(blueprint, product, settings)), provider: 'Vidu' }) },
+      { info: runway.info, run: async () => ({ ...(await runway.run(blueprint, product, settings)), provider: 'Runway' }) },
     ];
     const gen = await executeWithFallback('video', calls);
     attempts.push(...gen.attempts);
     if (gen.ok && gen.value?.videoUrl) {
+      // Download the generated clip into the package so export/ZIP works
+      let relPath = gen.value.videoUrl;
+      let absPath = gen.value.videoUrl;
+      let sizeBytes = 0;
+      try {
+        if (/^https?:\/\//i.test(gen.value.videoUrl)) {
+          const res = await fetch(gen.value.videoUrl, { signal: AbortSignal.timeout(120000) });
+          if (!res.ok) throw new Error(`download failed: ${res.status}`);
+          const buf = Buffer.from(await res.arrayBuffer());
+          const folderAbs = path.join(process.cwd(), 'data', 'videos', outDir);
+          await fs.mkdir(folderAbs, { recursive: true });
+          const fileName = `ai-${hashId(gen.value.videoUrl)}.mp4`;
+          absPath = path.join(folderAbs, fileName);
+          await fs.writeFile(absPath, buf);
+          relPath = path.join('videos', outDir, fileName);
+          sizeBytes = buf.length;
+        }
+      } catch {
+        relPath = gen.value.videoUrl; // keep remote URL if download fails
+      }
       await logDecision('video-producer', `Generated video via ${gen.provider}`, gen.provider ?? 'unknown', 'brain', true, input.promotionId);
       return {
-        videoRelPath: gen.value.videoUrl,
-        videoPath: gen.value.videoUrl,
+        videoRelPath: relPath,
+        videoPath: absPath,
         provider: gen.provider ?? 'unknown',
         durationSec: blueprint.totalDurationSec,
-        sizeBytes: 0,
+        sizeBytes,
         assembled: true,
         attempts,
         watermarkStatus: 'Check provider watermark policy before download (AI Resource Manager shows it)',

@@ -182,3 +182,60 @@ export const vidu: { info: ProviderInfo; run: (b: VideoBlueprint, p: Product, s:
     throw new Error('Vidu generation timed out');
   },
 };
+
+/** Runway dev API (image_to_video / text_to_video with task polling). */
+export const runway: { info: ProviderInfo; run: (b: VideoBlueprint, p: Product, s: VideoSettings) => Promise<VideoGenOutput> } = {
+  info: providerInfo('runway')!,
+  run: async (blueprint, product) => {
+    const key = await resolveSecret('RUNWAY_API_KEY');
+    if (!key) throw new Error('RUNWAY_API_KEY not configured');
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${key}`,
+      'X-Runway-Version': '2024-11-06',
+      'Content-Type': 'application/json',
+    };
+    const duration = Math.min(10, Math.max(5, blueprint.totalDurationSec));
+
+    // Prefer image_to_video with the REAL product photo as the first frame
+    let body: Record<string, unknown> = {
+      model: 'gen3a_turbo',
+      promptText: promptFor(blueprint, product).slice(0, 500),
+      ratio: '768:1280',
+      duration,
+    };
+    if (product.images[0]) {
+      try {
+        const { fetchBinary } = await import('../scanner/fetcher');
+        const img = await fetchBinary(product.images[0]);
+        if (img?.buf?.length) {
+          const mime = img.contentType || 'image/jpeg';
+          body = {
+            ...body,
+            promptImage: `data:${mime};base64,${img.buf.toString('base64')}`,
+          };
+        }
+      } catch {
+        /* fall back to text_to_video */
+      }
+    }
+
+    const res = await fetch('https://api.dev.runwayml.com/v1/text_to_video', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(45000),
+    });
+    if (!res.ok) throw new Error(`Runway API error ${res.status}: ${(await res.text()).slice(0, 200)}`);
+    const data = (await res.json()) as { id?: string };
+    if (!data.id) throw new Error('Runway: no task id');
+    for (let i = 0; i < 36; i++) {
+      await new Promise((r) => setTimeout(r, 5000));
+      const poll = await fetch(`https://api.dev.runwayml.com/v1/tasks/${data.id}`, { headers, signal: AbortSignal.timeout(20000) });
+      if (!poll.ok) continue;
+      const st = (await poll.json()) as { status?: string; output?: string[]; failure?: string };
+      if (st.status === 'SUCCEEDED' && st.output?.[0]) return { videoUrl: st.output[0], note: 'Generated with Runway' };
+      if (st.status === 'FAILED') throw new Error(`Runway generation failed${st.failure ? `: ${st.failure}` : ''}`);
+    }
+    throw new Error('Runway generation timed out');
+  },
+};

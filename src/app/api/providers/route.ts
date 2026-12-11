@@ -57,18 +57,57 @@ export async function POST(req: Request) {
         if (key) break;
       }
       if (!key) return ok({ message: `${info.name}: no API key configured. ${info.accessNotes}`, status: 'needs-key' });
-      // Lightweight reachability check per category (never spends credits on generation)
+      // Lightweight reachability check per provider — NEVER spends credits on generation
       try {
-        if (info.category === 'text' && info.id === 'gemini-text') {
-          const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${key}`, { signal: AbortSignal.timeout(10000) });
-          return res.ok
-            ? ok({ message: `${info.name}: key accepted (model list reachable).`, status: 'ready' })
+        const quick = async (url: string, init?: RequestInit) =>
+          fetch(url, { ...(init ?? {}), signal: AbortSignal.timeout(12000) });
+        const verdict = (res: Response) =>
+          res.ok
+            ? ok({ message: `${info.name}: key accepted (account endpoint reachable).`, status: 'ready' })
             : ok({ message: `${info.name}: key rejected or quota error (HTTP ${res.status}).`, status: 'error' });
+
+        switch (info.id) {
+          case 'gemini-text':
+          case 'google-imagen':
+          case 'google-veo': {
+            const res = await quick(`https://generativelanguage.googleapis.com/v1beta/models?key=${key}`);
+            return verdict(res);
+          }
+          case 'groq-text': {
+            const res = await quick('https://api.groq.com/openai/v1/models', { headers: { Authorization: `Bearer ${key}` } });
+            return verdict(res);
+          }
+          case 'cerebras-text': {
+            const res = await quick('https://api.cerebras.ai/v1/models', { headers: { Authorization: `Bearer ${key}` } });
+            return verdict(res);
+          }
+          case 'openrouter-text': {
+            const res = await quick('https://openrouter.ai/api/v1/key', { headers: { Authorization: `Bearer ${key}` } });
+            return verdict(res);
+          }
+          case 'hf-text': {
+            const res = await quick('https://huggingface.co/api/whoami-v2', { headers: { Authorization: `Bearer ${key}` } });
+            return verdict(res);
+          }
+          case 'openai-text': {
+            const base = (await resolveSecret('OPENAI_BASE_URL')) ?? 'https://api.openai.com/v1';
+            const res = await quick(`${base}/models`, { headers: { Authorization: `Bearer ${key}` } });
+            return verdict(res);
+          }
+          case 'elevenlabs': {
+            const res = await quick('https://api.elevenlabs.io/v1/user', { headers: { 'xi-api-key': key } });
+            return verdict(res);
+          }
+          default: {
+            // Ideogram / Firefly / PixVerse / Kling / Vidu / Runway / TTSMaker / Azure:
+            // no credit-free account probe is documented — report the configured key
+            // honestly without pretending a test ran.
+            return ok({
+              message: `${info.name}: key is configured (${maskKey(key)}). No credit-free test endpoint exists for this API — generation will be verified on first real use (we do not fake test results).`,
+              status: 'unknown',
+            });
+          }
         }
-        return ok({
-          message: `${info.name}: key is configured (${maskKey(key)}). Generation will be verified on first real use — we do not fake test results.`,
-          status: 'unknown',
-        });
       } catch (err) {
         return ok({ message: `${info.name}: unreachable — ${err instanceof Error ? err.message : String(err)}`, status: 'error' });
       }

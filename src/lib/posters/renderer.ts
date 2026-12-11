@@ -142,6 +142,8 @@ export interface RenderPosterOptions {
   headline?: string;
   /** Creative Director highlight selection (verbatim product facts) */
   highlights?: string[];
+  /** Optional AI-generated backdrop (the real product photo is always composited on top unchanged) */
+  backgroundBuffer?: Buffer;
 }
 
 export interface RenderedPoster {
@@ -166,8 +168,24 @@ export async function renderPoster(
   const canvas = createCanvas(W, H);
   const ctx = canvas.getContext('2d');
 
-  // Background
-  style.bg(ctx, W, H);
+  // Background — style gradient/texture, or an AI-generated backdrop with a
+  // readability overlay (the product photo on top always stays the REAL one)
+  if (opts.backgroundBuffer) {
+    try {
+      const bgImg = await loadImage(opts.backgroundBuffer);
+      // cover-fit
+      const scale = Math.max(W / bgImg.width, H / bgImg.height);
+      const dw = bgImg.width * scale;
+      const dh = bgImg.height * scale;
+      ctx.drawImage(bgImg, (W - dw) / 2, (H - dh) / 2, dw, dh);
+      ctx.fillStyle = 'rgba(8, 10, 18, 0.42)';
+      ctx.fillRect(0, 0, W, H);
+    } catch {
+      style.bg(ctx, W, H);
+    }
+  } else {
+    style.bg(ctx, W, H);
+  }
 
   const isStory = format.id === 'ig-story';
   const margin = Math.round(W * 0.075);
@@ -304,7 +322,7 @@ export async function renderPoster(
 export async function renderPosterSet(
   product: Product,
   config: WebsiteConfig,
-  opts: { styleId: string; outDir: string; formats?: string[]; headline?: string; highlights?: string[] },
+  opts: { styleId: string; outDir: string; formats?: string[]; headline?: string; highlights?: string[]; backgroundBuffer?: Buffer },
 ): Promise<RenderedPoster[]> {
   const formats = opts.formats ?? POSTER_FORMATS.map((f) => f.id);
   const out: RenderedPoster[] = [];
@@ -316,6 +334,7 @@ export async function renderPosterSet(
         outDir: opts.outDir,
         headline: opts.headline,
         highlights: opts.highlights,
+        backgroundBuffer: opts.backgroundBuffer,
       }),
     );
   }

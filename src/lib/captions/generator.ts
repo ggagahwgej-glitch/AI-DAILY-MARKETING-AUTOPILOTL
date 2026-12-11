@@ -1,7 +1,7 @@
 import type { CaptionVariant, PlatformCaption, Product, WebsiteConfig } from '../types';
 import { executeWithFallback, type ProviderCall } from '../providers/manager';
 import { providerInfo } from '../providers/registry';
-import { geminiText, openaiText, type TextGenInput } from '../providers/text';
+import { TEXT_RUNNERS, type TextGenInput } from '../providers/text';
 import { domainOf } from '../scanner/fetcher';
 import { hashId } from '../store';
 
@@ -108,34 +108,31 @@ export async function generateCaptions(
     tone,
   };
 
-  const calls: ProviderCall<string>[] = [
-    {
-      info: providerInfo('gemini-text')!,
-      run: () => geminiText({ ...input, task: STYLE_TASKS.curiosity + ' Return ONLY the caption text.' }),
-    },
-    {
-      info: providerInfo('openai-text')!,
-      run: () => openaiText({ ...input, task: STYLE_TASKS.curiosity + ' Return ONLY the caption text.' }),
-    },
-    {
-      info: providerInfo('template-composer')!,
-      run: async () => composed[0].caption,
-    },
-  ];
+  const calls: ProviderCall<string>[] = TEXT_RUNNERS.filter((r) => r.id !== 'template-composer').map((r) => ({
+    info: providerInfo(r.id)!,
+    run: () => r.run({ ...input, task: STYLE_TASKS.curiosity + ' Return ONLY the caption text.' }),
+  }));
+  calls.push({
+    info: providerInfo('template-composer')!,
+    run: async () => composed[0].caption,
+  });
 
   const result = await executeWithFallback('text', calls);
 
-  if (!result.ok || result.provider === 'Local Template Composer') {
+  if (!result.ok || !result.providerId || result.providerId === 'template-composer') {
     return { variants: composed, attempts: result.attempts, provider: 'Local Template Composer (offline)' };
   }
 
-  // LLM succeeded for the curiosity style — generate the other two styles with it too,
-  // falling back to composer per-style on any failure.
-  const variants: CaptionVariant[] = [{ style: 'curiosity', caption: result.value ?? composed[0].caption, hashtags: hashtagsFor(product, input.siteName), cta: ctaLine(config) }];
+  // LLM succeeded for the curiosity style — generate the other two styles with
+  // the SAME provider, falling back to the composer per-style on any failure.
+  const succeeded = TEXT_RUNNERS.find((r) => r.id === result.providerId);
+  const variants: CaptionVariant[] = [
+    { style: 'curiosity', caption: result.value ?? composed[0].caption, hashtags: hashtagsFor(product, input.siteName), cta: ctaLine(config) },
+  ];
   for (const style of ['product', 'lifestyle'] as const) {
     try {
-      const run = style === 'product' ? (calls[0].info.id === 'gemini-text' ? geminiText : openaiText) : (result.provider === 'Google Gemini' ? geminiText : openaiText);
-      const text = await run({ ...input, task: STYLE_TASKS[style] + ' Return ONLY the caption text.' });
+      if (!succeeded) throw new Error('provider runner missing');
+      const text = await succeeded.run({ ...input, task: STYLE_TASKS[style] + ' Return ONLY the caption text.' });
       variants.push({ style, caption: text, hashtags: hashtagsFor(product, input.siteName), cta: ctaLine(config) });
     } catch {
       const fallback = composed.find((c) => c.style === style)!;

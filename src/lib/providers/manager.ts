@@ -24,8 +24,26 @@ export function defaultRuntime(info: ProviderInfo): ProviderRuntimeState {
 
 export async function ensureProviderStates(): Promise<Record<string, ProviderRuntimeState>> {
   return updateDB((db) => {
+    let added = false;
     for (const info of PROVIDERS) {
-      if (!db.providers[info.id]) db.providers[info.id] = defaultRuntime(info);
+      if (!db.providers[info.id]) {
+        db.providers[info.id] = defaultRuntime(info);
+        added = true;
+      }
+    }
+    // If orders collide or are stale after a registry upgrade, re-normalize
+    // each category's order to the registry order.
+    void added;
+    for (const cat of ['text', 'image', 'video', 'voice'] as const) {
+      const infos = PROVIDERS.filter((p) => p.category === cat);
+      const orders = infos.map((p) => db.providers[p.id]?.order ?? -1);
+      const hasCollision = new Set(orders).size !== orders.length;
+      const hasStale = orders.some((o) => o < 0 || o >= infos.length);
+      if (hasCollision || hasStale) {
+        infos.forEach((p, i) => {
+          if (db.providers[p.id]) db.providers[p.id].order = i;
+        });
+      }
     }
     return db.providers;
   });
