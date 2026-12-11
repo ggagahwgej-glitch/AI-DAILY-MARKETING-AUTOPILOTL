@@ -54,7 +54,7 @@ export function runFfmpeg(args: string[], timeoutMs = 240000): Promise<{ code: n
 function escDrawText(text: string): string {
   return text
     .replace(/\\/g, '\\\\')
-    .replace(/'/g, "\\'")
+    .replace(/'/g, "'\\''") // ffmpeg quote idiom: ' → '\''
     .replace(/:/g, '\\:')
     .replace(/%/g, '\\%')
     .replace(/\[/g, '\\[')
@@ -91,8 +91,8 @@ async function resolveFont(): Promise<string> {
   return FONT_CANDIDATES[FONT_CANDIDATES.length - 1];
 }
 
-async function cachedImagePath(product: Product, index: number): Promise<string | null> {
-  const url = product.images[index % product.images.length];
+export async function cachedImagePath(product: Product, index: number): Promise<string | null> {
+  const url = product.images[index % (product.images.length || 1)];
   if (!url) return null;
   const cachePath = path.join(CACHE_DIR, `${hashId(url)}.img`);
   if (await fileExists(cachePath)) return cachePath;
@@ -219,6 +219,12 @@ interface AssembleOptions {
   sourceMode?: 'product' | 'posters' | 'mixed';
   /** Absolute paths of the designed posters (used when sourceMode includes posters) */
   posterAbsPaths?: string[];
+  /**
+   * Per-scene image overrides (absolute paths). Used by the daily multi-product
+   * pack where each scene shows a DIFFERENT product. Null/undefined entries fall
+   * back to the normal product/poster source logic.
+   */
+  sceneOverrides?: ({ imageAbsPath?: string | null; isPoster?: boolean } | null | undefined)[];
 }
 
 export interface AssembleResult {
@@ -249,6 +255,10 @@ export async function assembleVideo(
   const mode = opts.sourceMode ?? 'product';
   const posters = (opts.posterAbsPaths ?? []).filter(Boolean);
   const sceneSource = async (i: number): Promise<{ imgPath: string | null; isPoster: boolean }> => {
+    const ov = opts.sceneOverrides?.[i];
+    if (ov?.imageAbsPath && (await fileExists(ov.imageAbsPath))) {
+      return { imgPath: ov.imageAbsPath, isPoster: ov.isPoster ?? false };
+    }
     if (mode === 'posters' && posters.length > 0) {
       return { imgPath: posters[i % posters.length], isPoster: true };
     }

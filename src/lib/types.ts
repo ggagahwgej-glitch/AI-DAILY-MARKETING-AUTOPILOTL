@@ -398,10 +398,39 @@ export interface VideoBlueprint {
   createdAt: string;
 }
 
+/** One product entry inside the daily auto-pack. */
+export interface PackItem {
+  productId: string;
+  productName: string;
+  productUrl: string;
+  posterRelPath: string | null;
+  captionVariants: CaptionVariant[];
+}
+
+/**
+ * The fully-automatic daily content pack: AI picks 5 products, renders 5
+ * posters + captions, and assembles ONE combined vertical video — ready to
+ * download before 7 AM, zero manual steps.
+ */
+export interface DailyPack {
+  date: string; // YYYY-MM-DD
+  status: 'generating' | 'ready' | 'failed';
+  productIds: string[];
+  items: PackItem[];
+  videoRelPath: string | null;
+  voiceoverRelPath: string | null;
+  pdfRelPath: string | null;
+  videoDurationSec: number | null;
+  createdAt: string;
+  readyAt: string | null;
+  errors: string[];
+}
+
 export interface Database {
   website: WebsiteConfig;
   products: Product[];
   promotions: PromotionRecord[];
+  packs: DailyPack[]; // newest first — one auto-generated pack per day
   providers: Record<string, ProviderRuntimeState>;
   settings: AppSettings;
   checklist: ChecklistState;

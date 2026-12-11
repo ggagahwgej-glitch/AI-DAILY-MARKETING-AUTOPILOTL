@@ -67,6 +67,7 @@ function defaultDB(): Database {
     website: structuredClone(SEED_WEBSITE),
     products: structuredClone(SEED_PRODUCTS),
     promotions: [],
+    packs: [],
     providers: {},
     settings: {
       noRepeatDays: 30,
@@ -175,6 +176,7 @@ function mergeDB(parsed: Partial<Database>): Database {
       automationSecret: s.automationSecret || base.settings.automationSecret,
     },
     providers: parsed.providers ?? {},
+    packs: Array.isArray(parsed.packs) ? parsed.packs : [],
   };
 }
 

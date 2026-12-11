@@ -5,6 +5,7 @@ import { usePathname } from 'next/navigation';
 
 const NAV = [
   { href: '/', label: 'Dashboard', icon: '◧', desc: 'Daily control center' },
+  { href: '/pack', label: 'Daily Pack', icon: '▣', desc: 'Video · posters · PDF' },
   { href: '/website', label: 'Website Connection', icon: '◈', desc: 'URL · CTA · scan settings' },
   { href: '/scanner', label: 'Product Scanner', icon: '⌕', desc: 'Discover listed products' },
   { href: '/daily', label: 'Daily Product', icon: '✦', desc: 'Selection & memory' },

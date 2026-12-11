@@ -2,7 +2,12 @@
 const nextConfig = {
   reactStrictMode: true,
   // Native modules used in route handlers must stay external to the bundle.
-  serverExternalPackages: ['@napi-rs/canvas', 'ffmpeg-static'],
+  serverExternalPackages: ['@napi-rs/canvas', 'ffmpeg-static', 'pdfkit'],
+  // The PDF font file must be shipped with the serverless functions.
+  outputFileTracingIncludes: {
+    '/api/pack': ['./src/lib/fonts/**'],
+    '/api/cron/daily': ['./src/lib/fonts/**'],
+  },
   experimental: {
     serverActions: { bodySizeLimit: '8mb' },
   },

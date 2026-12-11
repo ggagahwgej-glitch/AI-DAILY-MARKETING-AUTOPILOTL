@@ -54,18 +54,12 @@ export default function DashboardPage() {
           </h1>
           <p className="muted mt-1">
             {new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })} ·
-            one product, one campaign, every day
+            5 products, 1 video, posters + PDF — fully automatic
           </p>
         </div>
         <div className="flex gap-2">
-          <Link href="/daily" className="btn-ghost">Daily Product →</Link>
-          <button
-            className="btn-primary"
-            disabled={busy !== null}
-            onClick={() => run('automation', () => api('/api/automation', 'POST', { trigger: 'manual' }))}
-          >
-            {busy === 'automation' ? <Spinner label="Running…" /> : '▶ Run today’s workflow'}
-          </button>
+          <Link href="/daily" className="btn-ghost">Fine-tune →</Link>
+          <Link href="/pack" className="btn-primary">📦 Open Daily Pack</Link>
         </div>
       </div>
 
@@ -160,7 +154,7 @@ export default function DashboardPage() {
                 state.products.length === 0 ? (
                   <Link href="/website" className="btn-primary">Connect website</Link>
                 ) : (
-                  <Link href="/daily" className="btn-primary">Open Daily Product</Link>
+                  <Link href="/pack" className="btn-primary">📦 Open Daily Pack</Link>
                 )
               }
             />

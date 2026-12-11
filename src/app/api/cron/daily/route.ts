@@ -1,4 +1,4 @@
-import { runDailyPipeline } from '@/lib/agents/cmia';
+import { ensureDailyPack } from '@/lib/dailyPack';
 import { updateDB, log } from '@/lib/store';
 import { ok, fail } from '@/lib/api';
 
@@ -30,20 +30,22 @@ export async function GET(req: Request) {
   }
 
   try {
-    const report = await runDailyPipeline({ includeScan: true });
+    // The fully-automatic daily 5-pack: AI picks 5 products, writes captions,
+    // renders 5 posters, assembles ONE combined video with voiceover, and
+    // builds the captions PDF. Idempotent — the safety cron re-run only fills
+    // missing pieces. Nothing is ever auto-published.
+    const pack = await ensureDailyPack({});
     await updateDB((db) => {
       db.settings.lastAutomationRun = new Date().toISOString();
       return undefined;
     });
-    await log('cron', `Daily auto-run complete: ${report.product?.name ?? 'no product'} (${report.steps.filter((s) => s.ok).length}/${report.steps.length} steps)`, 'success');
+    await log('cron', `Daily pack ${pack.date}: ${pack.status} (${pack.productIds.length} products, video ${pack.videoDurationSec ?? '?'}s)`, pack.status === 'ready' ? 'success' : 'warn');
     return ok({
-      message: `Daily package generated for ${report.product?.name ?? 'no eligible product'} — ready for your approval (never auto-published).`,
-      product: report.product,
-      promotionId: report.promotionId,
-      steps: report.steps,
+      message: `Daily pack ${pack.date} is ${pack.status}: ${pack.productIds.length} products, ${pack.items.length} posters, video ${pack.videoDurationSec ?? '?'}s, PDF ${pack.pdfRelPath ? 'ready' : 'missing'}. Download from /pack (never auto-published).`,
+      pack,
     });
   } catch (err) {
-    await log('cron', `Daily auto-run failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
+    await log('cron', `Daily pack cron failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
     return fail(err instanceof Error ? err.message : String(err));
   }
 }
