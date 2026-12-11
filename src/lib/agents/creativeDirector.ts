@@ -78,6 +78,21 @@ const STYLE_BY_CONCEPT: Record<string, string> = {
   'Personal Expression': 'bold',
 };
 
+/**
+ * Naive but correct-enough singularization for category words in copy:
+ * "Watches" → "watch", "Accessories" → "accessory", "Candles" → "candle".
+ * (The old `replace(/s$/, '')` turned "watches" into "watche" — a visible copy
+ * glitch in generated hooks.)
+ */
+export function singularizeCategory(category: string | null | undefined): string {
+  if (!category) return '';
+  const word = category.toLowerCase().trim();
+  if (/ies$/.test(word)) return word.slice(0, -3) + 'y'; // accessories → accessory
+  if (/(tches|ches|shes|xes|zzes|sses)$/.test(word)) return word.slice(0, -2); // watches → watch, glasses → glass
+  if (/s$/.test(word) && !/ss$/.test(word)) return word.slice(0, -1); // candles → candle
+  return word;
+}
+
 export function conceptCandidates(product: Product) {
   const pool = CONCEPT_LIBRARY.find((c) => c.match.test(`${product.name} ${product.category ?? ''} ${product.brand ?? ''}`))?.concepts ?? FALLBACK_CONCEPTS;
   return pool;
@@ -114,7 +129,7 @@ export async function creativeDirectorRun(input: {
     concept: local.name,
     angle: local.angle,
     audience: local.audience,
-    hook: `Ever noticed how the right ${product.category?.toLowerCase().replace(/s$/, '') || 'find'} changes everything?`,
+    hook: `Ever noticed how the right ${singularizeCategory(product.category) || 'find'} changes everything?`,
     tone: local.tone,
     headline: product.name,
     poster: {

@@ -286,7 +286,7 @@ export async function assembleVideo(
     const overlayText = wrapOverlay(scene.textOverlay);
     const drawText =
       `drawtext=fontfile='${font}':text='${escDrawText(overlayText)}':fontcolor=white:fontsize=72:` +
-      `box=1:boxcolor=0x0b0e17cc:boxborderw=28:x=(w-text_w)/2:y=h-560:` +
+      `box=1:boxcolor=0x0b0e17cc:boxborderw=28:x=(w-text_w)/2:y=h-700:` +
       `enable='between(t,0.6,${(dur - 0.4).toFixed(2)})'`;
     // Poster scenes already carry their own typography — no extra overlay
     const textVf = isPoster ? '' : `,${drawText}`;

@@ -1,6 +1,6 @@
 import type { ProviderCategory, ProviderInfo, ProviderRuntimeState, AppSettings } from '../types';
 import { PROVIDERS } from './registry';
-import { maskKey, readDB, recordUsage, resolveSecret, updateDB } from '../store';
+import { maskKey, readDB, recordUsage, resolveSecret, updateDB, updateDBTelemetry } from '../store';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Provider Manager: priority-ordered fallback chains per category.
@@ -23,12 +23,27 @@ export function defaultRuntime(info: ProviderInfo): ProviderRuntimeState {
 }
 
 export async function ensureProviderStates(): Promise<Record<string, ProviderRuntimeState>> {
+  // Fast path: read-only structural check — most calls (every page load, every
+  // chain execution) change nothing, so no disk write happens.
+  const snapshot = await readDB();
+  const current = snapshot.providers;
+  const missing = PROVIDERS.some((p) => !current[p.id]);
+  const hasStaleIds = Object.keys(current).some((id) => !PROVIDERS.some((p) => p.id === id));
+  let orderNeedsFix = false;
+  for (const cat of ['text', 'image', 'video', 'voice'] as const) {
+    const infos = PROVIDERS.filter((p) => p.category === cat);
+    const orders = infos.map((p) => current[p.id]?.order ?? -1);
+    if (new Set(orders).size !== orders.length || orders.some((o) => o < 0 || o >= infos.length)) {
+      orderNeedsFix = true;
+      break;
+    }
+  }
+  if (!missing && !hasStaleIds && !orderNeedsFix) return current;
+
   return updateDB((db) => {
-    let added = false;
     for (const info of PROVIDERS) {
       if (!db.providers[info.id]) {
         db.providers[info.id] = defaultRuntime(info);
-        added = true;
       }
     }
     // Drop stale states for providers that no longer exist in the registry
@@ -38,7 +53,6 @@ export async function ensureProviderStates(): Promise<Record<string, ProviderRun
     }
     // If orders collide or are stale after a registry upgrade, re-normalize
     // each category's order to the registry order.
-    void added;
     for (const cat of ['text', 'image', 'video', 'voice'] as const) {
       const infos = PROVIDERS.filter((p) => p.category === cat);
       const orders = infos.map((p) => db.providers[p.id]?.order ?? -1);
@@ -57,6 +71,7 @@ export async function ensureProviderStates(): Promise<Record<string, ProviderRun
 /** Refresh key-configured/status flags from env + secrets store. */
 export async function refreshProviderStatus(): Promise<Record<string, ProviderRuntimeState>> {
   const states = await ensureProviderStates();
+  let changed = false;
   for (const info of PROVIDERS) {
     let key: string | null = null;
     for (const envName of info.keyEnv) {
@@ -64,17 +79,35 @@ export async function refreshProviderStatus(): Promise<Record<string, ProviderRu
       if (key) break;
     }
     const state = states[info.id];
-    state.keyConfigured = !!key;
-    state.keyMasked = maskKey(key);
-    if (!info.requiresKey) state.status = 'ready';
-    else if (!state.enabled) state.status = 'disabled';
-    else state.status = key ? 'unknown' : 'needs-key';
-    state.lastChecked = new Date().toISOString();
+    const keyNow = !!key;
+    const masked = maskKey(key);
+    // Preserve real attempt outcomes ('ready' / 'error') so the refresh doesn't
+    // flip statuses back and forth (which forced a DB write on every call).
+    const keepOutcome = state.status === 'ready' || state.status === 'error';
+    const nextStatus: ProviderRuntimeState['status'] = !info.requiresKey
+      ? 'ready'
+      : !state.enabled
+        ? 'disabled'
+        : !keyNow
+          ? 'needs-key'
+          : keepOutcome
+            ? state.status
+            : 'unknown';
+    if (state.keyConfigured !== keyNow || state.keyMasked !== masked || state.status !== nextStatus) {
+      changed = true;
+    }
+    state.keyConfigured = keyNow;
+    state.keyMasked = masked;
+    state.status = nextStatus;
   }
-  await updateDB((db) => {
-    db.providers = states;
-    return undefined;
-  });
+  if (changed) {
+    const now = new Date().toISOString();
+    for (const info of PROVIDERS) states[info.id].lastChecked = now;
+    await updateDB((db) => {
+      db.providers = states;
+      return undefined;
+    });
+  }
   return states;
 }
 
@@ -151,7 +184,7 @@ export async function executeWithFallback<T>(category: ProviderCategory, calls: 
     }
     try {
       const value = await call.run();
-      await updateDB((db) => {
+      await updateDBTelemetry((db) => {
         const s = db.providers[info.id];
         if (s) {
           s.status = 'ready';
@@ -166,7 +199,7 @@ export async function executeWithFallback<T>(category: ProviderCategory, calls: 
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       attempts.push({ provider: info.name, ok: false, message });
-      await updateDB((db) => {
+      await updateDBTelemetry((db) => {
         const s = db.providers[info.id];
         if (s) {
           s.status = 'error';

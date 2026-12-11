@@ -141,46 +141,153 @@ function defaultDB(): Database {
 
 let writeChain: Promise<unknown> = Promise.resolve();
 
+// ── Fast in-memory cache ─────────────────────────────────────────────────────
+// The old implementation re-read and pretty-printed the WHOLE JSON file on
+// every readDB / updateDB / log() call — the cause of the app "crawling".
+// Now: one cached copy in memory, compact single-line writes, and telemetry
+// (logs / usage / decisions) coalesced into debounced flushes.
+let dbCache: Database | null = null;
+let dbLoad: Promise<Database> | null = null;
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+let dirsReady: Promise<void> | null = null;
 async function ensureDirs() {
-  for (const d of [DATA_DIR, CACHE_DIR, POSTER_DIR, VIDEO_DIR, AUDIO_DIR, EXPORT_DIR]) {
-    await fs.mkdir(d, { recursive: true });
+  if (!dirsReady) {
+    dirsReady = (async () => {
+      for (const d of [DATA_DIR, CACHE_DIR, POSTER_DIR, VIDEO_DIR, AUDIO_DIR, EXPORT_DIR]) {
+        await fs.mkdir(d, { recursive: true });
+      }
+    })();
+  }
+  return dirsReady;
+}
+
+/** Merge a parsed db file over the defaults — nested for settings so newly added fields (e.g. video.sourceMode) always get defaults on old databases. */
+function mergeDB(parsed: Partial<Database>): Database {
+  const base = defaultDB();
+  const s = (parsed.settings ?? {}) as Partial<Database['settings']>;
+  return {
+    ...base,
+    ...parsed,
+    settings: {
+      ...base.settings,
+      ...s,
+      automation: { ...base.settings.automation, ...(s.automation ?? {}) },
+      video: { ...base.settings.video, ...(s.video ?? {}) },
+      voice: { ...base.settings.voice, ...(s.voice ?? {}) },
+      brain: { ...base.settings.brain, ...(s.brain ?? {}) },
+      // Keep the automation secret stable across calls (defaultDB() generates a
+      // fresh random one each time — it must never win over a persisted value).
+      automationSecret: s.automationSecret || base.settings.automationSecret,
+    },
+    providers: parsed.providers ?? {},
+  };
+}
+
+async function loadDBFromDisk(): Promise<Database> {
+  try {
+    const raw = await fs.readFile(DB_PATH, 'utf-8');
+    return mergeDB(JSON.parse(raw) as Partial<Database>);
+  } catch {
+    const fresh = defaultDB();
+    // Persist once so the automation secret and defaults stay stable.
+    try {
+      await fs.writeFile(DB_PATH, JSON.stringify(fresh));
+    } catch {
+      /* read-only fs — ephemeral mode */
+    }
+    return fresh;
   }
 }
 
-/** Read the full database (fresh from disk). */
+async function getDB(): Promise<Database> {
+  if (dbCache) return dbCache;
+  if (!dbLoad) {
+    dbLoad = loadDBFromDisk()
+      .then((db) => {
+        dbCache = db;
+        dbLoad = null;
+        return db;
+      })
+      .catch((err) => {
+        dbLoad = null;
+        throw err;
+      });
+  }
+  return dbLoad;
+}
+
+/** Write the current cache to disk (serialized behind pending mutations). */
+function persistNow(): Promise<void> {
+  const run = writeChain.then(async () => {
+    if (!dbCache) return;
+    await ensureDirs();
+    await fs.writeFile(DB_PATH, JSON.stringify(dbCache)); // compact — much faster than pretty-printing
+  });
+  writeChain = run.catch(() => undefined);
+  return run;
+}
+
+/** Coalesce bursts of telemetry writes into one disk write (~250ms window). */
+function scheduleFlush() {
+  if (flushTimer) return;
+  flushTimer = setTimeout(() => {
+    flushTimer = null;
+    void persistNow();
+  }, 250);
+}
+
+/** Read the full database (served from the in-memory cache). */
 export async function readDB(): Promise<Database> {
   await ensureDirs();
-  try {
-    const raw = await fs.readFile(DB_PATH, 'utf-8');
-    const parsed = JSON.parse(raw) as Partial<Database>;
-    return { ...defaultDB(), ...parsed, settings: { ...defaultDB().settings, ...(parsed.settings ?? {}) } };
-  } catch {
-    return defaultDB();
-  }
+  const db = await getDB();
+  return structuredClone(db);
 }
 
 /** Serialized read-modify-write to avoid lost updates. */
 export async function updateDB<T>(fn: (db: Database) => Promise<T> | T): Promise<T> {
   const run = writeChain.then(async () => {
     await ensureDirs();
-    let db: Database;
-    try {
-      const raw = await fs.readFile(DB_PATH, 'utf-8');
-      const parsed = JSON.parse(raw) as Partial<Database>;
-      db = { ...defaultDB(), ...parsed, settings: { ...defaultDB().settings, ...(parsed.settings ?? {}) } };
-    } catch {
-      db = defaultDB();
-    }
+    const db = structuredClone(await getDB());
     const result = await fn(db);
-    await fs.writeFile(DB_PATH, JSON.stringify(db, null, 2), 'utf-8');
+    dbCache = db;
+    await fs.writeFile(DB_PATH, JSON.stringify(db)); // compact write
     return result;
   });
   writeChain = run.catch(() => undefined);
   return run;
 }
 
+/**
+ * Telemetry-grade mutation (logs, usage counters, decision log, provider
+ * status ticks). Applies immediately to the in-memory cache and coalesces the
+ * disk write into a debounced flush — safe to lose the last ~250ms of pure
+ * telemetry on a hard crash, never content.
+ */
+export async function updateDBTelemetry<T>(fn: (db: Database) => Promise<T> | T): Promise<T> {
+  const run = writeChain.then(async () => {
+    await ensureDirs();
+    const db = structuredClone(await getDB());
+    const result = await fn(db);
+    dbCache = db;
+    scheduleFlush();
+    return result;
+  });
+  writeChain = run.catch(() => undefined);
+  return run;
+}
+
+/** Flush pending telemetry writes immediately (e.g. before tests / shutdown). */
+export async function flushStore(): Promise<void> {
+  if (flushTimer) {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+  }
+  await persistNow();
+}
+
 export async function log(scope: string, message: string, level: LogEntry['level'] = 'info') {
-  await updateDB((db) => {
+  await updateDBTelemetry((db) => {
     db.logs.push({ ts: new Date().toISOString(), level, scope, message });
     if (db.logs.length > 400) db.logs = db.logs.slice(-400);
   });
@@ -188,12 +295,20 @@ export async function log(scope: string, message: string, level: LogEntry['level
 
 // ── Secrets (server-side only; never returned in full to the client) ─────────
 
+// Secrets are read on every provider key check — cache them with an mtime
+// guard so chains don't hit the disk per attempt.
+let secretsCache: { mtimeMs: number; data: Record<string, string> } | null = null;
+
 export async function getSecrets(): Promise<Record<string, string>> {
   try {
+    const st = await fs.stat(SECRETS_PATH);
+    if (secretsCache && secretsCache.mtimeMs === st.mtimeMs) return secretsCache.data;
     const raw = await fs.readFile(SECRETS_PATH, 'utf-8');
-    return JSON.parse(raw) as Record<string, string>;
+    const data = JSON.parse(raw) as Record<string, string>;
+    secretsCache = { mtimeMs: st.mtimeMs, data };
+    return data;
   } catch {
-    return {};
+    return secretsCache?.data ?? {};
   }
 }
 
@@ -202,8 +317,14 @@ export async function setSecret(key: string, value: string) {
   const secrets = await getSecrets();
   if (value.trim() === '') delete secrets[key];
   else secrets[key] = value.trim();
-  await fs.writeFile(SECRETS_PATH, JSON.stringify(secrets, null, 2), { encoding: 'utf-8', mode: 0o600 });
+  await fs.writeFile(SECRETS_PATH, JSON.stringify(secrets), { encoding: 'utf-8', mode: 0o600 });
   await fs.chmod(SECRETS_PATH, 0o600).catch(() => undefined);
+  try {
+    const st = await fs.stat(SECRETS_PATH);
+    secretsCache = { mtimeMs: st.mtimeMs, data: secrets };
+  } catch {
+    secretsCache = { mtimeMs: -1, data: secrets };
+  }
 }
 
 export function maskKey(key: string | undefined | null): string | null {
@@ -236,7 +357,7 @@ export function monthStr(): string {
 
 /** Record one generation call against a provider (for the AI Resource Manager). */
 export async function recordUsage(providerId: string): Promise<void> {
-  await updateDB((db) => {
+  await updateDBTelemetry((db) => {
     const u = db.usage[providerId] ?? { daily: {}, monthly: {} };
     u.daily[todayStr()] = (u.daily[todayStr()] ?? 0) + 1;
     u.monthly[monthStr()] = (u.monthly[monthStr()] ?? 0) + 1;
@@ -247,7 +368,7 @@ export async function recordUsage(providerId: string): Promise<void> {
 
 /** Record a brain/agent decision in the persistent decision log. */
 export async function recordDecision(d: Omit<import('./types').BrainDecision, 'id' | 'ts'>): Promise<void> {
-  await updateDB((db) => {
+  await updateDBTelemetry((db) => {
     db.brainLog.push({ ...d, id: hashId(`${d.agent}:${Date.now()}:${Math.random()}`), ts: new Date().toISOString() });
     if (db.brainLog.length > 300) db.brainLog = db.brainLog.slice(-300);
     return undefined;
