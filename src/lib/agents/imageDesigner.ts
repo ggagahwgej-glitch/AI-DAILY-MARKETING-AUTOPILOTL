@@ -10,7 +10,7 @@ import { agentNameMap } from './researchAnalyst';
 // AGENT D — Image Designer
 // Designs posters from the product's ORIGINAL images using the Creative
 // Director's brief (layout, typography, highlights, headline). Provider chain:
-// Google Imagen → Ideogram → Adobe Firefly generate an AI BACKDROP only — the
+// Pollinations → Hugging Face generate an AI BACKDROP only — the
 // real product photo is always composited on top unchanged. STRICT FREE MODE
 // blocks the paid APIs (they are all credit-based) and the built-in offline
 // renderer is the guaranteed, watermark-free daily engine.

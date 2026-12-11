@@ -3,15 +3,16 @@ import type { ProviderInfo } from '../types';
 // ─────────────────────────────────────────────────────────────────────────────
 // Static provider registry — the AI Resource Manager's source of truth.
 //
-// FREE-FIRST POLICY: within every category the chain runs free/keyless
-// providers first, then free-tier APIs, and paid/credit-based providers LAST
-// (they are fully blocked in STRICT FREE MODE and only used if the user
-// deliberately configures a key). Honest access notes only: we never assume
-// free API access, never confuse a free website UI with a free API, and never
-// bypass watermarks or limits.
+// FREE-ONLY POLICY: every provider here is free, free-tier, or a local/offline
+// engine. Paid/credit-based providers (Imagen, Ideogram, Firefly, Veo,
+// PixVerse, Kling, Vidu, Runway, ElevenLabs, Azure, OpenAI) were REMOVED
+// entirely — the app stays clean and light. Honest access notes only: we never
+// assume unlimited free access, never confuse a free website UI with a free
+// API, and never bypass watermarks or limits.
 //   cost: 'free'      → no key / no credits needed (local engines, keyless APIs)
 //         'free-tier' → official API with a genuine free tier (rate-limited)
-//         'paid'      → credits/subscription required (blocked in STRICT FREE MODE)
+//         'paid'      → reserved classification — STRICT FREE MODE blocks it;
+//                       no paid provider ships in this build.
 // File order = default fallback order.
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -162,22 +163,6 @@ export const PROVIDERS: ProviderInfo[] = [
     strengths: ['creative', 'zero-config'],
   },
   {
-    id: 'openai-text',
-    name: 'OpenAI-compatible API (paid — optional)',
-    category: 'text',
-    website: 'https://platform.openai.com/',
-    docs: 'https://platform.openai.com/docs/api-reference/chat',
-    requiresKey: true,
-    keyEnv: ['OPENAI_API_KEY'],
-    accessNotes: 'Paid API (usage-based) — also works with any OpenAI-compatible endpoint via OPENAI_BASE_URL. Blocked in STRICT FREE MODE. Free alternatives above cover the same work.',
-    cost: 'paid',
-    watermark: 'No watermark on text output',
-    resolutionLimits: 'N/A (text)',
-    commercialUse: 'Allowed per OpenAI terms (paid usage)',
-    rateLimits: 'Tier-based rate limits',
-    strengths: ['reasoning', 'creative', 'json'],
-  },
-  {
     id: 'template-composer',
     name: 'Local Template Composer (offline)',
     category: 'text',
@@ -226,51 +211,6 @@ export const PROVIDERS: ProviderInfo[] = [
     rateLimits: 'Free daily quota; heavy use may be queued or rejected',
   },
   {
-    id: 'google-imagen',
-    name: 'Google Imagen (paid credits — optional)',
-    category: 'image',
-    website: 'https://aistudio.google.com/',
-    docs: 'https://ai.google.dev/gemini-api/docs/imagen',
-    requiresKey: true,
-    keyEnv: ['GOOGLE_IMAGEN_API_KEY', 'GEMINI_API_KEY'],
-    accessNotes: 'Credit/billed generation via Gemini API — blocked in STRICT FREE MODE. Free alternatives above cover the same work.',
-    cost: 'paid',
-    watermark: 'No visible watermark on API output (SynthID metadata may be embedded)',
-    resolutionLimits: 'Up to 1024×1024+ depending on model version',
-    commercialUse: 'Allowed per Google terms',
-    rateLimits: 'Per-minute image quota by billing tier',
-  },
-  {
-    id: 'ideogram',
-    name: 'Ideogram (paid credits — optional)',
-    category: 'image',
-    website: 'https://ideogram.ai/',
-    docs: 'https://developer.ideogram.ai/',
-    requiresKey: true,
-    keyEnv: ['IDEOGRAM_API_KEY'],
-    accessNotes: 'Credit-based API (paid) — free web UI is NOT a free API. Blocked in STRICT FREE MODE.',
-    cost: 'paid',
-    watermark: 'Watermark policy depends on plan',
-    resolutionLimits: 'Up to ~2048px depending on model/plan',
-    commercialUse: 'Allowed on paid API plans per Ideogram terms',
-    rateLimits: 'Credits per image; rate limits by plan',
-  },
-  {
-    id: 'adobe-firefly',
-    name: 'Adobe Firefly (paid credits — optional)',
-    category: 'image',
-    website: 'https://firefly.adobe.com/',
-    docs: 'https://developer.adobe.com/firefly-services/docs/firefly/',
-    requiresKey: true,
-    keyEnv: ['FIREFLY_CLIENT_ID', 'FIREFLY_CLIENT_SECRET'],
-    accessNotes: 'Enterprise/developer API (OAuth, paid generative credits). Firefly web app is NOT a free API. Blocked in STRICT FREE MODE.',
-    cost: 'paid',
-    watermark: 'No watermark on API output',
-    resolutionLimits: 'Up to 2000×2000 depending on endpoint',
-    commercialUse: 'Designed for commercial-safe generation (IP-indemnified on enterprise terms)',
-    rateLimits: 'Credit-based generation quotas',
-  },
-  {
     id: 'bing-image-creator',
     name: 'Bing Image Creator (manual)',
     category: 'image',
@@ -303,10 +243,10 @@ export const PROVIDERS: ProviderInfo[] = [
   },
 
   // ── Video ──────────────────────────────────────────────────────────────────
-  // NOTE: as of now there is NO reliable free text-to-video API — every
-  // generative video API is credit/paid based. The permanent local FFmpeg
-  // engine below produces the daily video for free; paid providers are
-  // optional extras and only run outside STRICT FREE MODE with a key.
+  // NOTE: there is NO reliable free text/image-to-video API — every generative
+  // video API is credit/paid based. Paid video providers were REMOVED entirely
+  // (per product decision: free/free-tier + local engines only). The permanent
+  // local FFmpeg engine below produces the daily video for free.
   {
     id: 'slideshow-fallback',
     name: 'FFmpeg Animated Slideshow (offline)',
@@ -315,88 +255,12 @@ export const PROVIDERS: ProviderInfo[] = [
     docs: '',
     requiresKey: false,
     keyEnv: [],
-    accessNotes: 'Local FFmpeg production engine: Ken Burns motion over REAL product images, animated text, transitions, voiceover mix, subtitles, music, CTA end card. Free, offline, watermark-free — the permanent daily-workhorse.',
+    accessNotes: 'Local FFmpeg production engine: Ken Burns motion over REAL product images and designed posters, animated text, transitions, voiceover mix, subtitles, music, CTA end card. Free, offline, watermark-free — the permanent daily-workhorse.',
     cost: 'free',
     watermark: 'No watermark',
     resolutionLimits: '1080×1920 vertical MP4 (H.264/AAC)',
     commercialUse: 'Unrestricted (local engine)',
     rateLimits: 'None',
-  },
-  {
-    id: 'google-veo',
-    name: 'Google Veo (paid — optional)',
-    category: 'video',
-    website: 'https://deepmind.google/models/veo/',
-    docs: 'https://ai.google.dev/gemini-api/docs/video',
-    requiresKey: true,
-    keyEnv: ['GOOGLE_VEO_API_KEY', 'GEMINI_API_KEY'],
-    accessNotes: 'Credit/pricing applies — blocked in STRICT FREE MODE. Kept only as an optional enhancement for users who already have access.',
-    cost: 'paid',
-    watermark: 'Free/preview outputs may carry visible watermarks or SynthID metadata',
-    resolutionLimits: '720p–1080p depending on model/version',
-    commercialUse: 'Per Google terms for your access tier',
-    rateLimits: 'Credit-based; long-running generation jobs',
-  },
-  {
-    id: 'pixverse',
-    name: 'PixVerse (paid — optional)',
-    category: 'video',
-    website: 'https://pixverse.ai/',
-    docs: 'https://docs.pixverse.ai/',
-    requiresKey: true,
-    keyEnv: ['PIXVERSE_API_KEY'],
-    accessNotes: 'Credit-based API (paid) — free web UI is NOT a free API. Blocked in STRICT FREE MODE.',
-    cost: 'paid',
-    watermark: 'Free-tier web output is watermarked; API watermark policy depends on plan',
-    resolutionLimits: 'Up to 720p–1080p by plan',
-    commercialUse: 'Allowed on paid plans per PixVerse terms',
-    rateLimits: 'Credits per generation',
-  },
-  {
-    id: 'kling',
-    name: 'Kling AI (paid — optional)',
-    category: 'video',
-    website: 'https://klingai.com/',
-    docs: 'https://docs.qingque.cn/d/home/eZQBMnSM4PCx5SDk1GmYQICGt',
-    requiresKey: true,
-    keyEnv: ['KLING_ACCESS_KEY', 'KLING_SECRET_KEY'],
-    accessNotes: 'Credits-based API (paid after trial). Blocked in STRICT FREE MODE.',
-    cost: 'paid',
-    watermark: 'Free-tier generations carry a watermark; paid credits can output watermark-free',
-    resolutionLimits: '720p–1080p depending on mode/credits',
-    commercialUse: 'Per Kling API terms for your tier',
-    rateLimits: 'Credits per generation; concurrent job limits',
-  },
-  {
-    id: 'vidu',
-    name: 'Vidu (paid — optional)',
-    category: 'video',
-    website: 'https://www.vidu.com/',
-    docs: 'https://docs.vidu.com/',
-    requiresKey: true,
-    keyEnv: ['VIDU_API_KEY'],
-    accessNotes: 'Credits-based API (paid after trial). Blocked in STRICT FREE MODE.',
-    cost: 'paid',
-    watermark: 'Free/trial outputs may be watermarked',
-    resolutionLimits: 'Up to 1080p by plan',
-    commercialUse: 'Per Vidu terms for your tier',
-    rateLimits: 'Credits per generation',
-  },
-  {
-    id: 'runway',
-    name: 'Runway (paid — optional / manual)',
-    category: 'video',
-    website: 'https://runwayml.com/',
-    docs: 'https://docs.dev.runwayml.com/',
-    requiresKey: true,
-    keyEnv: ['RUNWAY_API_KEY'],
-    accessNotes: 'Gen-3/Gen-4 API access requires a paid credits plan. Blocked in STRICT FREE MODE. Without a key: generate on their site and upload.',
-    cost: 'paid',
-    watermark: 'Free-plan web output is watermarked; paid plans can export watermark-free',
-    resolutionLimits: 'Up to 1080p (768p common on lower tiers)',
-    commercialUse: 'Paid plans permit commercial use per Runway terms',
-    rateLimits: 'Credits per second of video',
-    manualOnly: true,
   },
 
   // ── Voice ──────────────────────────────────────────────────────────────────
@@ -429,36 +293,6 @@ export const PROVIDERS: ProviderInfo[] = [
     resolutionLimits: 'MP3 up to 24kHz quality setting',
     commercialUse: 'Permitted per TTSMaker FAQ (within free quota)',
     rateLimits: 'Free token: weekly character quota',
-  },
-  {
-    id: 'elevenlabs',
-    name: 'ElevenLabs (paid — optional)',
-    category: 'voice',
-    website: 'https://elevenlabs.io/',
-    docs: 'https://elevenlabs.io/docs/api-reference/text-to-speech/convert',
-    requiresKey: true,
-    keyEnv: ['ELEVENLABS_API_KEY'],
-    accessNotes: 'Subscription-based for serious use. Blocked in STRICT FREE MODE. Free alternatives above cover the same work.',
-    cost: 'paid',
-    watermark: 'No audio watermark, but free tier requires attribution per terms',
-    resolutionLimits: 'Up to 44.1kHz mp3/pcm by tier',
-    commercialUse: 'Commercial use requires a paid tier per ElevenLabs terms',
-    rateLimits: 'Character quotas per month by tier',
-  },
-  {
-    id: 'azure-speech',
-    name: 'Microsoft Azure Speech (paid — optional)',
-    category: 'voice',
-    website: 'https://azure.microsoft.com/products/ai-services/ai-speech',
-    docs: 'https://learn.microsoft.com/azure/ai-services/speech-service/rest-text-to-speech',
-    requiresKey: true,
-    keyEnv: ['AZURE_SPEECH_KEY', 'AZURE_SPEECH_REGION'],
-    accessNotes: 'Free tier then billed overage — blocked in STRICT FREE MODE. Broad Indian-language coverage (HI/BN/AS) if you have Azure access.',
-    cost: 'paid',
-    watermark: 'No watermark on audio output',
-    resolutionLimits: 'Up to 48kHz by voice/format',
-    commercialUse: 'Allowed per Azure terms (paid usage after free tier)',
-    rateLimits: 'Free tier: 0.5M chars/month TTS, then billing',
   },
   {
     id: 'piper-tts',

@@ -53,33 +53,6 @@ export async function geminiText(input: TextGenInput): Promise<string> {
   return text.trim();
 }
 
-export async function openaiText(input: TextGenInput): Promise<string> {
-  const key = await resolveSecret('OPENAI_API_KEY');
-  if (!key) throw new Error('OPENAI_API_KEY not configured');
-  const base = (await resolveSecret('OPENAI_BASE_URL')) ?? 'https://api.openai.com/v1';
-  const res = await fetch(`${base}/chat/completions`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-    body: JSON.stringify({
-      model: 'gpt-4o-mini',
-      temperature: 0.7,
-      messages: [
-        { role: 'system', content: GUARDRAILS },
-        {
-          role: 'user',
-          content: `WEBSITE NAME: ${input.siteName}\nCTA LINK: ${input.ctaUrl}\nTONE: ${input.tone}\n\n${productFacts(input.product)}\n\nTASK: ${input.task}`,
-        },
-      ],
-    }),
-    signal: AbortSignal.timeout(45000),
-  });
-  if (!res.ok) throw new Error(`OpenAI API error ${res.status}: ${(await res.text()).slice(0, 200)}`);
-  const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
-  const text = data.choices?.[0]?.message?.content;
-  if (!text) throw new Error('OpenAI returned no text');
-  return text.trim();
-}
-
 // ── OpenAI-compatible chat providers (Groq / Cerebras / OpenRouter / HF) ─────
 // Each has a genuine free tier; every call is key-gated and honest on failure.
 
@@ -216,7 +189,6 @@ export const TEXT_RUNNERS: { id: string; run: (input: TextGenInput) => Promise<s
   { id: 'mistral-text', run: mistralText },
   { id: 'sambanova-text', run: sambanovaText },
   { id: 'pollinations-text', run: pollinationsText },
-  { id: 'openai-text', run: openaiText },
 ];
 
 export async function textInfo(id: string): Promise<ProviderInfo> {

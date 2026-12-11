@@ -40,7 +40,7 @@ export default function VideoPage() {
   const [style, setStyle] = useState('slideshow');
   const [duration, setDuration] = useState(20);
   const [blueprint, setBlueprint] = useState<Blueprint | null>(null);
-  const [genResult, setGenResult] = useState<{ attempts?: { provider: string; ok: boolean; message: string }[]; manualFallback?: { provider: string; website: string; message: string } | null } | null>(null);
+  const [genResult, setGenResult] = useState<{ manualPrompt?: string } | null>(null);
   const [asmLog, setAsmLog] = useState<string[] | null>(null);
 
   if (loading || !state) return <div className="flex h-96 items-center justify-center"><Spinner label="Loading video studio…" /></div>;
@@ -153,7 +153,7 @@ export default function VideoPage() {
       </Card>
 
       {/* Generation */}
-      <Card title="Video Generation" subtitle="Multi-provider chain with automatic fallback — no fake success states">
+      <Card title="Video Generation" subtitle="Free/local engines only — paid video providers were removed from this build">
         <div className="flex flex-wrap gap-2">
           <button
             className="btn-primary"
@@ -162,39 +162,23 @@ export default function VideoPage() {
               setBusy('gen');
               const res = await api('/api/video', 'POST', { action: 'generate', promotionId: promo.id });
               setToast(res.message as string);
-              setGenResult(res as { attempts?: { provider: string; ok: boolean; message: string }[]; manualFallback?: { provider: string; website: string; message: string } | null });
+              setGenResult(res as unknown as { manualPrompt?: string });
               await refresh();
               setBusy(null);
             }}
           >
-            {busy === 'gen' ? <Spinner label="Contacting providers…" /> : '⚡ Generate with AI providers'}
+            {busy === 'gen' ? <Spinner label="Building prompt…" /> : '📝 Get scene prompt for manual tools'}
           </button>
-          <a href="https://deepmind.google/models/veo/" target="_blank" rel="noreferrer" className="btn-ghost">Open Google Veo ↗</a>
-          <a href="https://pixverse.ai/" target="_blank" rel="noreferrer" className="btn-ghost">Open PixVerse ↗</a>
-          <a href="https://klingai.com/" target="_blank" rel="noreferrer" className="btn-ghost">Open Kling ↗</a>
-          <a href="https://www.vidu.com/" target="_blank" rel="noreferrer" className="btn-ghost">Open Vidu ↗</a>
         </div>
         <p className="muted mt-2">
-          Providers without API keys are skipped automatically. If none is available, generate manually on their website and upload the result in the Publishing Checklist — or use the guaranteed slideshow below.
+          Every generative video API is credit/paid based, so they were removed entirely — the built-in FFmpeg engine below is the free,
+          permanent, watermark-free video path (it animates your real product photos + designed posters). Prefer an external free tool?
+          Copy the scene prompt, generate there, and upload the result in the Publishing Checklist.
         </p>
-        {genResult && (
-          <div className="mt-4 space-y-2">
-            {genResult.attempts?.map((a, i) => (
-              <div key={i} className="flex items-center gap-2 text-xs">
-                <StatusPill kind={a.ok ? 'ok' : 'warn'}>{a.provider}</StatusPill>
-                <span className="text-gray-400">{a.message}</span>
-              </div>
-            ))}
-            {genResult.manualFallback && (
-              <div className="rounded-xl border border-sky2/30 bg-sky2/10 p-3 text-sm text-sky2">
-                Manual fallback: {genResult.manualFallback.message}{' '}
-                {genResult.manualFallback.website && (
-                  <a href={genResult.manualFallback.website} target="_blank" rel="noreferrer" className="underline">
-                    Open {genResult.manualFallback.provider} ↗
-                  </a>
-                )}
-              </div>
-            )}
+        {genResult && 'manualPrompt' in genResult && genResult.manualPrompt && (
+          <div className="mt-4">
+            <div className="mb-1 text-xs font-medium text-white">Scene prompt (paste into any free video tool)</div>
+            <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-xl border border-white/[0.08] bg-white/[0.02] p-3 text-xs text-gray-300">{genResult.manualPrompt}</pre>
           </div>
         )}
       </Card>

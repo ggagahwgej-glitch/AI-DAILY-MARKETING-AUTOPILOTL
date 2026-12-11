@@ -67,9 +67,7 @@ export async function POST(req: Request) {
             : ok({ message: `${info.name}: key rejected or quota error (HTTP ${res.status}).`, status: 'error' });
 
         switch (info.id) {
-          case 'gemini-text':
-          case 'google-imagen':
-          case 'google-veo': {
+          case 'gemini-text': {
             const res = await quick(`https://generativelanguage.googleapis.com/v1beta/models?key=${key}`);
             return verdict(res);
           }
@@ -89,17 +87,8 @@ export async function POST(req: Request) {
             const res = await quick('https://huggingface.co/api/whoami-v2', { headers: { Authorization: `Bearer ${key}` } });
             return verdict(res);
           }
-          case 'openai-text': {
-            const base = (await resolveSecret('OPENAI_BASE_URL')) ?? 'https://api.openai.com/v1';
-            const res = await quick(`${base}/models`, { headers: { Authorization: `Bearer ${key}` } });
-            return verdict(res);
-          }
-          case 'elevenlabs': {
-            const res = await quick('https://api.elevenlabs.io/v1/user', { headers: { 'xi-api-key': key } });
-            return verdict(res);
-          }
           default: {
-            // Ideogram / Firefly / PixVerse / Kling / Vidu / Runway / TTSMaker / Azure:
+            // TTSMaker / HF image / other free-tier APIs:
             // no credit-free account probe is documented — report the configured key
             // honestly without pretending a test ran.
             return ok({

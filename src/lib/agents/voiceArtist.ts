@@ -2,16 +2,16 @@ import path from 'path';
 import fs from 'fs/promises';
 import type { Product, VideoBlueprint, VoiceSettings, WebsiteConfig } from '../types';
 import { executeWithFallback, type ProviderCall } from '../providers/manager';
-import { streamElements, elevenlabs, ttsmaker, azureSpeech, type VoiceOutput } from '../providers/voice';
+import { streamElements, ttsmaker, type VoiceOutput } from '../providers/voice';
 import { recordDecision, todayStr, hashId, log as logStore } from '../store';
 import { agentNameMap } from './researchAnalyst';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // AGENT G — Voice Artist
 // Produces natural voiceovers in English / Hindi / Bengali / Assamese via the
-// provider chain (ElevenLabs → TTSMaker → Azure), always ending in the honest
-// manual path. STRICT FREE MODE permits only genuinely free tiers (TTSMaker)
-// and manual recording — paid voice APIs are blocked at the chain level.
+// FREE-ONLY provider chain (StreamElements → TTSMaker), always ending in the
+// honest manual path. Paid voice APIs (ElevenLabs, Azure Speech) were removed
+// entirely from this build.
 // ─────────────────────────────────────────────────────────────────────────────
 
 export interface VoiceAgentOutput {
@@ -46,8 +46,6 @@ export async function voiceArtistRun(input: {
   const calls: ProviderCall<VoiceOutput & { provider: string }>[] = [
     { info: streamElements.info, run: async () => ({ ...(await streamElements.run(script, settings)), provider: 'StreamElements TTS' }) },
     { info: ttsmaker.info, run: async () => ({ ...(await ttsmaker.run(script, settings)), provider: 'TTSMaker' }) },
-    { info: elevenlabs.info, run: async () => ({ ...(await elevenlabs.run(script, settings)), provider: 'ElevenLabs' }) },
-    { info: azureSpeech.info, run: async () => ({ ...(await azureSpeech.run(script, settings)), provider: 'Azure Speech' }) },
   ];
 
   const result = await executeWithFallback('voice', calls);

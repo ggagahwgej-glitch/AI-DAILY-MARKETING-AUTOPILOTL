@@ -1,9 +1,8 @@
 import path from 'path';
-import { readDB, updateDB, log, VIDEO_DIR } from '@/lib/store';
+import { readDB, updateDB, log, VIDEO_DIR, DATA_DIR } from '@/lib/store';
 import { buildBlueprint } from '@/lib/video/blueprint';
 import { assembleVideo } from '@/lib/video/assemble';
-import { executeWithFallback } from '@/lib/providers/manager';
-import { googleVeo, pixverse, kling, vidu, type VideoGenOutput } from '@/lib/providers/video';
+import { promptFor } from '@/lib/providers/video';
 import { fail, ok } from '@/lib/api';
 
 export const dynamic = 'force-dynamic';
@@ -48,34 +47,18 @@ export async function POST(req: Request) {
 
   const blueprint = db.blueprints[rec.id] ?? buildBlueprint(product, db.website, style, duration);
 
-  // ── 2. Generative video via provider chain ─────────────────────────────────
+  // ── 2. Generative video APIs ───────────────────────────────────────────────
+  // REMOVED from this build: every generative video API (Veo, PixVerse, Kling,
+  // Vidu, Runway) is credit/paid based. The local FFmpeg engine is the free,
+  // permanent video path. The scene prompt is returned for the manual route
+  // (paste into any free tool of your choice, then upload via Publishing).
   if (body.action === 'generate') {
-    const result = await executeWithFallback<VideoGenOutput & { provider: string }>('video', [
-      { info: googleVeo.info, run: async () => ({ ...(await googleVeo.run(blueprint, product, db.settings.video)), provider: 'Google Veo' }) },
-      { info: pixverse.info, run: async () => ({ ...(await pixverse.run(blueprint, product, db.settings.video)), provider: 'PixVerse' }) },
-      { info: kling.info, run: async () => ({ ...(await kling.run(blueprint, product, db.settings.video)), provider: 'Kling AI' }) },
-      { info: vidu.info, run: async () => ({ ...(await vidu.run(blueprint, product, db.settings.video)), provider: 'Vidu' }) },
-    ]);
-
-    if (result.ok && result.value?.videoUrl) {
-      await updateDB((d) => {
-        const r = d.promotions.find((p) => p.id === rec.id);
-        if (r) {
-          r.content.videoGenerated = true;
-          r.content.videoFile = result.value!.videoUrl ?? null;
-          r.content.videoProvider = result.value!.provider;
-        }
-        return undefined;
-      });
-      await log('video', `Video generated via ${result.value.provider}`, 'success');
-      return ok({ message: `Video generated with ${result.value.provider}.`, videoUrl: result.value.videoUrl, provider: result.value.provider, attempts: result.attempts });
-    }
-
     return ok({
-      message: 'No generative video provider succeeded — use the FFmpeg slideshow fallback (guaranteed) or open a provider website for manual generation.',
-      attempts: result.attempts,
-      manualFallback: result.manualFallback,
+      message:
+        'Generative video APIs were removed from this build (all paid) — use the built-in FFmpeg engine (action "assemble") for the free, watermark-free video. The scene prompt is included for manual generation with any free tool.',
+      removedProviders: ['Google Veo', 'PixVerse', 'Kling', 'Vidu', 'Runway'],
       fallbackAvailable: 'slideshow',
+      manualPrompt: promptFor(blueprint, product),
     });
   }
 
@@ -91,6 +74,8 @@ export async function POST(req: Request) {
         voiceoverRelPath: rec.content.voiceoverFile,
         musicRelPath: db.settings.video.musicFile,
         subtitles: db.settings.video.subtitles,
+        sourceMode: db.settings.video.sourceMode ?? 'mixed',
+        posterAbsPaths: rec.content.posterFiles.map((f) => path.resolve(DATA_DIR, f)),
       });
       await updateDB((d) => {
         const r = d.promotions.find((p) => p.id === rec.id);

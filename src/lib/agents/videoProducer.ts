@@ -1,19 +1,17 @@
 import path from 'path';
 import fs from 'fs/promises';
 import type { Product, VideoBlueprint, VideoSettings, WebsiteConfig } from '../types';
-import { executeWithFallback, type ProviderCall } from '../providers/manager';
-import { googleVeo, pixverse, kling, vidu, runway, type VideoGenOutput } from '../providers/video';
 import { assembleVideo } from '../video/assemble';
 import { recordDecision, recordUsage, hashId, todayStr } from '../store';
 import { agentNameMap } from './researchAnalyst';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // AGENT F — Video Production
-// Picks the production tool and builds the actual MP4. In STRICT FREE MODE
-// (or slideshow style) it always uses the permanent local FFmpeg engine
-// (watermark-free). Otherwise it may attempt generative video APIs first —
-// never bypassing their limits or paying — with the local engine as the
-// guaranteed fallback.
+// Builds the actual MP4 with the permanent local FFmpeg engine (free, offline,
+// watermark-free): Ken Burns motion over real product images + designed
+// posters, animated text, transitions, voiceover mix, subtitles, music and a
+// CTA end card. Paid generative video APIs were removed entirely — this engine
+// is the only, guaranteed video path.
 // ─────────────────────────────────────────────────────────────────────────────
 
 export interface VideoProductionOutput {
@@ -45,57 +43,10 @@ export async function videoProducerRun(input: {
   const { product, blueprint, website, settings, strictFreeMode, outDir } = input;
   const attempts: { provider: string; ok: boolean; message: string }[] = [];
 
-  // Enhancement path: generative video APIs. Under Strict Free Mode these are
-  // all credit/paid based → skipped entirely (their free-tier watermarks are
-  // never bypassed either).
-  if (!strictFreeMode) {
-    const calls: ProviderCall<VideoGenOutput & { provider: string }>[] = [
-      { info: googleVeo.info, run: async () => ({ ...(await googleVeo.run(blueprint, product, settings)), provider: 'Google Veo' }) },
-      { info: pixverse.info, run: async () => ({ ...(await pixverse.run(blueprint, product, settings)), provider: 'PixVerse' }) },
-      { info: kling.info, run: async () => ({ ...(await kling.run(blueprint, product, settings)), provider: 'Kling AI' }) },
-      { info: vidu.info, run: async () => ({ ...(await vidu.run(blueprint, product, settings)), provider: 'Vidu' }) },
-      { info: runway.info, run: async () => ({ ...(await runway.run(blueprint, product, settings)), provider: 'Runway' }) },
-    ];
-    const gen = await executeWithFallback('video', calls);
-    attempts.push(...gen.attempts);
-    if (gen.ok && gen.value?.videoUrl) {
-      // Download the generated clip into the package so export/ZIP works
-      let relPath = gen.value.videoUrl;
-      let absPath = gen.value.videoUrl;
-      let sizeBytes = 0;
-      try {
-        if (/^https?:\/\//i.test(gen.value.videoUrl)) {
-          const res = await fetch(gen.value.videoUrl, { signal: AbortSignal.timeout(120000) });
-          if (!res.ok) throw new Error(`download failed: ${res.status}`);
-          const buf = Buffer.from(await res.arrayBuffer());
-          const folderAbs = path.join(process.cwd(), 'data', 'videos', outDir);
-          await fs.mkdir(folderAbs, { recursive: true });
-          const fileName = `ai-${hashId(gen.value.videoUrl)}.mp4`;
-          absPath = path.join(folderAbs, fileName);
-          await fs.writeFile(absPath, buf);
-          relPath = path.join('videos', outDir, fileName);
-          sizeBytes = buf.length;
-        }
-      } catch {
-        relPath = gen.value.videoUrl; // keep remote URL if download fails
-      }
-      await logDecision('video-producer', `Generated video via ${gen.provider}`, gen.provider ?? 'unknown', 'brain', true, input.promotionId);
-      return {
-        videoRelPath: relPath,
-        videoPath: absPath,
-        provider: gen.provider ?? 'unknown',
-        durationSec: blueprint.totalDurationSec,
-        sizeBytes,
-        assembled: true,
-        attempts,
-        watermarkStatus: 'Check provider watermark policy before download (AI Resource Manager shows it)',
-        fallbackNote: null,
-        log: [`Generative provider: ${gen.value.note}`],
-      };
-    }
-  } else {
-    attempts.push({ provider: 'Generative video APIs', ok: false, message: 'Skipped — Strict Free Mode blocks paid/credit-based video APIs' });
-  }
+  // Paid generative video APIs (Veo/PixVerse/Kling/Vidu/Runway) were removed
+  // entirely — free/free-tier + local engines only. The local FFmpeg engine is
+  // the permanent, guaranteed video path.
+  attempts.push({ provider: 'Generative video APIs', ok: false, message: 'Removed from this build — free/local engines only' });
 
   // Permanent local engine — always works, free, watermark-free
   try {
@@ -119,7 +70,7 @@ export async function videoProducerRun(input: {
       assembled: true,
       attempts,
       watermarkStatus: 'No watermark — locally assembled (watermark-free by design)',
-      fallbackNote: strictFreeMode ? 'Strict Free Mode: local engine used (free, watermark-free)' : 'Generative providers unavailable — local engine used',
+      fallbackNote: 'Local FFmpeg engine (free, offline, watermark-free) — paid video providers removed from this build',
       log: res.log,
     };
   } catch (err) {

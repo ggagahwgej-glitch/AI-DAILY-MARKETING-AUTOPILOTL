@@ -104,7 +104,7 @@ export default function VoicePage() {
           </div>
         </Card>
 
-        <Card title="Voice Settings & Generation" subtitle="Provider chain: ElevenLabs → TTSMaker → Azure → manual upload">
+        <Card title="Voice Settings & Generation" subtitle="Free-only chain: StreamElements → TTSMaker → manual upload">
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="label">Language</label>

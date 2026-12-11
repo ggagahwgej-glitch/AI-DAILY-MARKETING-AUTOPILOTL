@@ -191,12 +191,12 @@ export default function BrainPage() {
               <div key={model.id} className={`rounded-xl border p-3 ${allowed ? 'border-white/[0.08] bg-white/[0.02]' : 'border-rose/20 bg-rose/5 opacity-60'}`}>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-medium text-white">{idx + 1}. {model.label}</span>
-                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${model.cost === 'free-tier' ? 'bg-mint/15 text-mint' : 'bg-rose/15 text-rose'}`}>
-                    {model.cost === 'free-tier' ? 'free tier' : 'paid'}
+                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${model.cost === 'free' ? 'bg-mint/15 text-mint' : model.cost === 'free-tier' ? 'bg-sky2/15 text-sky2' : 'bg-rose/15 text-rose'}`}>
+                    {model.cost === 'free' ? 'free' : model.cost === 'free-tier' ? 'free tier' : 'paid'}
                   </span>
                 </div>
                 <p className="mt-1 text-xs leading-relaxed text-gray-400">{model.freeNotes}</p>
-                {!allowed && <p className="mt-1 text-[11px] text-rose">Blocked by Strict Free Mode</p>}
+                {!allowed && <p className="mt-1 text-[11px] text-rose">Blocked (paid models are not shipped in this build)</p>}
               </div>
             ))}
           </div>

@@ -4,7 +4,7 @@
 // Never assume unlimited free access — every entry documents its real limits.
 // ─────────────────────────────────────────────────────────────────────────────
 
-export type BrainProvider = 'gemini' | 'groq' | 'cerebras' | 'openrouter' | 'huggingface' | 'github-models' | 'mistral' | 'sambanova' | 'pollinations' | 'openai';
+export type BrainProvider = 'gemini' | 'groq' | 'cerebras' | 'openrouter' | 'huggingface' | 'github-models' | 'mistral' | 'sambanova' | 'pollinations';
 
 export interface BrainModel {
   id: string;
@@ -140,17 +140,6 @@ export const BRAIN_MODELS: BrainModel[] = [
     strengths: ['creative', 'fast'],
     freeNotes: 'Free OpenAI-compatible text API — NO key needed. Public fair-use rate limits.',
     defaultOrder: 10,
-  },
-  {
-    id: 'openai-gpt-4o-mini',
-    provider: 'openai',
-    label: 'OpenAI · GPT-4o mini (paid — blocked in Strict Free Mode)',
-    apiModel: 'gpt-4o-mini',
-    keyEnv: ['OPENAI_API_KEY'],
-    cost: 'paid',
-    strengths: ['reasoning', 'creative', 'json'],
-    freeNotes: 'Usage-based pricing. Only used when Strict Free Mode is OFF and a key is configured.',
-    defaultOrder: 7,
   },
 ];
 

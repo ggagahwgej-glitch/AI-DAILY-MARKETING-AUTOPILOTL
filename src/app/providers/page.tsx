@@ -147,10 +147,10 @@ export default function ProvidersPage() {
 
       <Card title="How the fallback chain works">
         <div className="rounded-xl bg-ink-950/70 p-4 font-mono text-xs leading-relaxed text-gray-400">
-          <div>IMAGE:&nbsp;&nbsp;Imagen → Ideogram → Firefly → <span className="text-mint">Built-in Poster Renderer (offline)</span></div>
-          <div>VIDEO:&nbsp;&nbsp;Veo → PixVerse → Kling → Vidu → <span className="text-mint">FFmpeg Slideshow (offline)</span></div>
-          <div>VOICE:&nbsp;&nbsp;ElevenLabs → TTSMaker → Azure → <span className="text-mint">Script + manual recording</span></div>
-          <div>TEXT:&nbsp;&nbsp;&nbsp;Gemini → OpenAI → <span className="text-mint">Local Template Composer (offline)</span></div>
+          <div>IMAGE:&nbsp;&nbsp;Pollinations → Hugging Face → <span className="text-mint">Built-in Poster Renderer (offline)</span></div>
+          <div>VIDEO:&nbsp;&nbsp;<span className="text-mint">FFmpeg Slideshow (offline) — paid video APIs removed</span></div>
+          <div>VOICE:&nbsp;&nbsp;StreamElements → TTSMaker → <span className="text-mint">Script + manual recording</span></div>
+          <div>TEXT:&nbsp;&nbsp;&nbsp;Gemini → Groq → … → Pollinations → <span className="text-mint">Local Template Composer (offline)</span></div>
         </div>
         <p className="muted mt-3">
           If no API-backed provider is available for an asset type, the app automatically offers a clearly-marked manual path — open the provider’s official website, generate there, and upload the result. We never fabricate successful generation.

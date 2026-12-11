@@ -2,7 +2,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import { readDB, updateDB, log, AUDIO_DIR, hashId } from '@/lib/store';
 import { executeWithFallback } from '@/lib/providers/manager';
-import { streamElements, elevenlabs, ttsmaker, azureSpeech, VOICE_LANGUAGES, voiceStyleDescription, type VoiceOutput } from '@/lib/providers/voice';
+import { streamElements, ttsmaker, VOICE_LANGUAGES, voiceStyleDescription, type VoiceOutput } from '@/lib/providers/voice';
 import { buildBlueprint } from '@/lib/video/blueprint';
 import { fail, ok } from '@/lib/api';
 import type { VoiceSettings } from '@/lib/types';
@@ -60,8 +60,6 @@ export async function POST(req: Request) {
   const result = await executeWithFallback<VoiceOutput & { provider: string }>('voice', [
     { info: streamElements.info, run: async () => ({ ...(await streamElements.run(script, settings)), provider: 'StreamElements TTS' }) },
     { info: ttsmaker.info, run: async () => ({ ...(await ttsmaker.run(script, settings)), provider: 'TTSMaker' }) },
-    { info: elevenlabs.info, run: async () => ({ ...(await elevenlabs.run(script, settings)), provider: 'ElevenLabs' }) },
-    { info: azureSpeech.info, run: async () => ({ ...(await azureSpeech.run(script, settings)), provider: 'Azure Speech' }) },
   ]);
 
   if (result.ok && result.value) {

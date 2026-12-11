@@ -31,6 +31,11 @@ export async function ensureProviderStates(): Promise<Record<string, ProviderRun
         added = true;
       }
     }
+    // Drop stale states for providers that no longer exist in the registry
+    // (paid providers were removed from this build).
+    for (const id of Object.keys(db.providers)) {
+      if (!PROVIDERS.some((p) => p.id === id)) delete db.providers[id];
+    }
     // If orders collide or are stale after a registry upgrade, re-normalize
     // each category's order to the registry order.
     void added;

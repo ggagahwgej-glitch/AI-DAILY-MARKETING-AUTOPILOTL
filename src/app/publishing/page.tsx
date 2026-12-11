@@ -141,7 +141,7 @@ export default function PublishingPage() {
           {/* Manual upload for externally-generated video */}
           <div className="mt-5 rounded-xl border border-white/[0.08] bg-white/[0.02] p-4">
             <div className="text-sm font-medium text-white">Upload video from external provider</div>
-            <p className="mt-1 text-xs text-gray-500">Generated a video on Veo/PixVerse/Kling/Vidu manually? Upload it here — it becomes today’s video asset.</p>
+            <p className="mt-1 text-xs text-gray-500">Generated a video with a free tool of your choice? Upload it here — it becomes today’s video asset.</p>
             <input
               type="file"
               accept="video/*"

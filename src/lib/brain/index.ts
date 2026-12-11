@@ -113,7 +113,6 @@ const OPENAI_COMPAT_BASE: Record<Exclude<BrainProvider, 'gemini'>, string> = {
   mistral: 'https://api.mistral.ai/v1',
   sambanova: 'https://api.sambanova.ai/v1',
   pollinations: 'https://text.pollinations.ai/openai',
-  openai: 'https://api.openai.com/v1',
 };
 
 async function callOpenAICompat(model: BrainModel, prompt: string): Promise<string> {
@@ -121,7 +120,7 @@ async function callOpenAICompat(model: BrainModel, prompt: string): Promise<stri
   const key = keyless ? null : await resolveSecret(model.keyEnv[0]);
   if (!keyless && !key) throw new Error(`${model.keyEnv[0]} not configured`);
   const compatProvider = model.provider as Exclude<BrainProvider, 'gemini'>;
-  const base = model.provider === 'openai' ? ((await resolveSecret('OPENAI_BASE_URL')) ?? OPENAI_COMPAT_BASE.openai) : OPENAI_COMPAT_BASE[compatProvider];
+  const base = OPENAI_COMPAT_BASE[compatProvider];
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (key) headers['Authorization'] = `Bearer ${key}`;
   if (model.provider === 'openrouter') {
