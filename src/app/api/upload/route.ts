@@ -1,0 +1,68 @@
+import fs from 'fs/promises';
+import path from 'path';
+import { readDB, updateDB, AUDIO_DIR, VIDEO_DIR, log, hashId } from '@/lib/store';
+import { fail, ok } from '@/lib/api';
+
+export const dynamic = 'force-dynamic';
+export const maxDuration = 120;
+
+// Manual fallback uploads: voiceover recordings, background music, and videos
+// generated manually on provider websites.
+export async function POST(req: Request) {
+  const form = await req.formData().catch(() => null);
+  if (!form) return fail('multipart/form-data required');
+  const file = form.get('file') as File | null;
+  const kind = (form.get('kind') as string) ?? 'voice'; // voice | music | video
+  const promotionId = form.get('promotionId') as string | null;
+  if (!file) return fail('No file provided');
+
+  const ext = path.extname(file.name || '').toLowerCase() || (kind === 'video' ? '.mp4' : '.mp3');
+  const buf = Buffer.from(await file.arrayBuffer());
+  const name = `${kind}-${hashId(`${file.name}:${Date.now()}`)}${ext}`;
+
+  if (kind === 'music') {
+    const abs = path.join(AUDIO_DIR, name);
+    await fs.writeFile(abs, buf);
+    await updateDB((db) => {
+      db.settings.video.musicFile = path.join('audio', name);
+      return undefined;
+    });
+    await log('upload', `Background music uploaded: ${file.name}`, 'success');
+    return ok({ message: 'Background music saved.', relPath: path.join('audio', name) });
+  }
+
+  if (kind === 'video') {
+    const abs = path.join(VIDEO_DIR, name);
+    await fs.writeFile(abs, buf);
+    if (promotionId) {
+      await updateDB((db) => {
+        const r = db.promotions.find((p) => p.id === promotionId);
+        if (r) {
+          r.content.videoGenerated = true;
+          r.content.videoFile = path.join('videos', name);
+          r.content.videoProvider = 'Manual upload (external provider)';
+        }
+        return undefined;
+      });
+    }
+    await log('upload', `Video uploaded (manual provider result): ${file.name}`, 'success');
+    return ok({ message: 'Video saved (recorded as manual provider upload).', relPath: path.join('videos', name) });
+  }
+
+  // voice
+  const abs = path.join(AUDIO_DIR, name);
+  await fs.writeFile(abs, buf);
+  if (promotionId) {
+    await updateDB((db) => {
+      const r = db.promotions.find((p) => p.id === promotionId);
+      if (r) {
+        r.content.voiceoverGenerated = true;
+        r.content.voiceoverFile = path.join('audio', name);
+        r.content.voiceProvider = 'Manual recording upload';
+      }
+      return undefined;
+    });
+  }
+  await log('upload', `Voiceover uploaded: ${file.name}`, 'success');
+  return ok({ message: 'Voiceover saved (recorded as manual recording).', relPath: path.join('audio', name) });
+}

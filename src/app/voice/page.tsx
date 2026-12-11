@@ -1,0 +1,218 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import { useAppState, api, fileUrl, Card, StatusPill, Spinner, EmptyState } from '@/components/ui';
+
+const LANGS = [
+  { id: 'en', label: 'English' },
+  { id: 'hi', label: 'Hindi' },
+  { id: 'bn', label: 'Bengali' },
+  { id: 'as', label: 'Assamese' },
+];
+const STYLES = ['professional', 'friendly', 'energetic', 'calm', 'advertising'];
+
+export default function VoicePage() {
+  const { state, loading, refresh } = useAppState();
+  const [busy, setBusy] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [script, setScript] = useState('');
+  const [lang, setLang] = useState('en');
+  const [voiceStyle, setVoiceStyle] = useState('professional');
+  const [attempts, setAttempts] = useState<{ provider: string; ok: boolean; message: string }[] | null>(null);
+  const [manual, setManual] = useState<{ provider: string; website: string; message: string } | null>(null);
+
+  useEffect(() => {
+    if (state?.settings?.voice) {
+      setLang(state.settings.voice.language);
+      setVoiceStyle(state.settings.voice.voiceStyle);
+    }
+    if (state?.blueprint?.voiceoverScript) setScript(state.blueprint.voiceoverScript);
+  }, [state]);
+
+  if (loading || !state) return <div className="flex h-96 items-center justify-center"><Spinner label="Loading voice studio…" /></div>;
+
+  const promo = state.todayPromo;
+  const voiceFile = promo?.content?.voiceoverFile ?? null;
+
+  if (!promo) {
+    return (
+      <div className="space-y-6">
+        <h1 className="font-display text-2xl font-bold text-white sm:text-3xl">Voice <span className="gradient-text">Studio</span></h1>
+        <EmptyState icon="♪" title="No product selected" detail="Select today’s product first — the voiceover script comes from the video blueprint." action={<a href="/daily" className="btn-primary">Go to Daily Product</a>} />
+      </div>
+    );
+  }
+
+  const saveSettings = async (l = lang, s = voiceStyle) => {
+    await api('/api/voice', 'POST', { action: 'settings', promotionId: promo.id, language: l, voiceStyle: s });
+    await refresh();
+  };
+
+  const browserPreview = () => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      setToast('This browser does not support speech synthesis — use the TTS providers or record manually.');
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(script.slice(0, 600));
+    u.lang = lang === 'hi' ? 'hi-IN' : lang === 'bn' ? 'bn-IN' : lang === 'as' ? 'as-IN' : 'en-US';
+    u.rate = voiceStyle === 'energetic' ? 1.12 : voiceStyle === 'calm' ? 0.9 : 1;
+    window.speechSynthesis.speak(u);
+    setToast('Playing browser speech preview (quality varies by browser/OS).');
+  };
+
+  return (
+    <div className="space-y-6 animate-fade-in">
+      <div>
+        <h1 className="font-display text-2xl font-bold text-white sm:text-3xl">Voice <span className="gradient-text">Studio</span></h1>
+        <p className="muted mt-1">Generate the video voiceover in English, Hindi, Bengali or Assamese (where supported) — with a manual fallback that always works.</p>
+      </div>
+
+      {toast && <div className="card border-accent/40 bg-accent/10 px-4 py-3 text-sm text-white">{toast}</div>}
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        <Card title="Voiceover Script" subtitle="Generated from the video blueprint — editable before synthesis">
+          <textarea
+            className="input min-h-[260px] leading-relaxed"
+            value={script}
+            onChange={(e) => setScript(e.target.value)}
+            placeholder="Generate the video blueprint first (Video Studio) to auto-create the script."
+          />
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button
+              className="btn-ghost"
+              onClick={() => {
+                void navigator.clipboard.writeText(script);
+                setToast('Script copied — ready for manual recording.');
+              }}
+            >
+              ⧉ Copy script
+            </button>
+            <button
+              className="btn-ghost"
+              onClick={() => {
+                const blob = new Blob([script], { type: 'text/plain' });
+                const a = document.createElement('a');
+                a.href = URL.createObjectURL(blob);
+                a.download = `voiceover-script-${promo.selectionDate}.txt`;
+                a.click();
+              }}
+            >
+              ↓ Download script
+            </button>
+            <button className="btn-ghost" onClick={browserPreview}>▶ Browser speech preview</button>
+          </div>
+        </Card>
+
+        <Card title="Voice Settings & Generation" subtitle="Provider chain: ElevenLabs → TTSMaker → Azure → manual upload">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="label">Language</label>
+              <select
+                className="input"
+                value={lang}
+                onChange={async (e) => {
+                  setLang(e.target.value);
+                  await saveSettings(e.target.value, voiceStyle);
+                }}
+              >
+                {LANGS.map((l) => (
+                  <option key={l.id} value={l.id}>{l.label}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="label">Voice style</label>
+              <select
+                className="input"
+                value={voiceStyle}
+                onChange={async (e) => {
+                  setVoiceStyle(e.target.value);
+                  await saveSettings(lang, e.target.value);
+                }}
+              >
+                {STYLES.map((s) => (
+                  <option key={s} value={s}>{s}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <button
+            className="btn-primary mt-4 w-full"
+            disabled={busy !== null || !script}
+            onClick={async () => {
+              setBusy('tts');
+              const res = await api('/api/voice', 'POST', { action: 'generate', promotionId: promo.id, language: lang, voiceStyle, text: script });
+              setToast(res.message as string);
+              if (res.ok) {
+                setAttempts((res.attempts as { provider: string; ok: boolean; message: string }[]) ?? null);
+                setManual((res.manualFallback as { provider: string; website: string; message: string } | null) ?? null);
+                if (res.script) setScript(res.script as string);
+              }
+              await refresh();
+              setBusy(null);
+            }}
+          >
+            {busy === 'tts' ? <Spinner label="Synthesizing…" /> : '♪ Generate voiceover'}
+          </button>
+
+          {attempts && (
+            <div className="mt-4 space-y-1.5">
+              {attempts.map((a, i) => (
+                <div key={i} className="flex items-center gap-2 text-xs">
+                  <StatusPill kind={a.ok ? 'ok' : 'warn'}>{a.provider}</StatusPill>
+                  <span className="text-gray-400">{a.message}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {manual && !voiceFile && (
+            <div className="mt-4 rounded-xl border border-amberx/30 bg-amberx/10 p-3 text-sm text-amberx">
+              {manual.message}
+            </div>
+          )}
+
+          {/* Manual upload */}
+          <div className="mt-5 rounded-xl border border-white/[0.08] bg-white/[0.02] p-4">
+            <div className="text-sm font-medium text-white">Manual fallback: upload a recording</div>
+            <p className="mt-1 text-xs text-gray-500">Record the script yourself or on any TTS website, then upload the audio — it will be mixed into the final video.</p>
+            <input
+              type="file"
+              accept="audio/*"
+              className="mt-2 block w-full text-xs text-gray-400 file:mr-3 file:rounded-lg file:border-0 file:bg-accent/20 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-accent-glow"
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                setBusy('upload');
+                const fd = new FormData();
+                fd.append('file', file);
+                fd.append('kind', 'voice');
+                fd.append('promotionId', promo.id);
+                const res = await fetch('/api/upload', { method: 'POST', body: fd });
+                const data = await res.json();
+                setToast(data.message ?? 'Uploaded');
+                await refresh();
+                setBusy(null);
+              }}
+            />
+          </div>
+        </Card>
+      </div>
+
+      {/* Current voiceover */}
+      {voiceFile && (
+        <Card
+          title="Generated Voiceover"
+          subtitle={promo.content.voiceProvider ?? 'voice provider'}
+          actions={<a href={fileUrl(voiceFile, true)} className="btn-primary btn-sm">↓ Download audio</a>}
+        >
+          {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
+          <audio src={fileUrl(voiceFile)} controls className="w-full" />
+          <p className="muted mt-2">This voiceover is automatically mixed into the final video during assembly (Video Studio).</p>
+        </Card>
+      )}
+    </div>
+  );
+}
