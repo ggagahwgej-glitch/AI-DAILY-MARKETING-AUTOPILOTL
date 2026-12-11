@@ -83,11 +83,14 @@ export default function PackPage() {
     return () => clearInterval(t);
   }, [loading, pack?.status, fetchPack]);
 
-  // Watchdog: re-trigger generation when it failed or an interrupted run is
-  // stuck on 'generating' (server resumes piece-wise; never double-starts on
-  // the same instance). Max 4 attempts per page load.
+  // Watchdog: re-trigger generation when it failed, or when an interrupted run
+  // is stuck on 'generating' with a DEAD heartbeat (server resumes piece-wise;
+  // a fresh heartbeat means work is happening — never interrupt it). Max 4
+  // attempts per page load.
   useEffect(() => {
     if (loading || busy || pack?.status === 'ready') return;
+    const heartbeatFresh = pack?.status === 'generating' && pack.heartbeatAt && Date.now() - Date.parse(pack.heartbeatAt) < 60_000;
+    if (heartbeatFresh) return; // work in progress — just poll
     const delay = pack?.status === 'failed' ? 3000 : 75_000;
     const t = setTimeout(() => {
       if (attemptsRef.current < 4) {
