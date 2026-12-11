@@ -3,7 +3,7 @@ import { runDailyAutomation } from '@/lib/automation';
 import { fail, ok } from '@/lib/api';
 
 export const dynamic = 'force-dynamic';
-export const maxDuration = 600;
+export const maxDuration = 300;
 
 async function authorize(req: Request): Promise<boolean> {
   const db = await readDB();

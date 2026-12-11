@@ -7,7 +7,7 @@ import { googleVeo, pixverse, kling, vidu, type VideoGenOutput } from '@/lib/pro
 import { fail, ok } from '@/lib/api';
 
 export const dynamic = 'force-dynamic';
-export const maxDuration = 600;
+export const maxDuration = 300;
 
 export async function GET() {
   const db = await readDB();
