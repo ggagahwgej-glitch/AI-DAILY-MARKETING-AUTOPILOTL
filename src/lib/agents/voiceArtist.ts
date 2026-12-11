@@ -2,7 +2,7 @@ import path from 'path';
 import fs from 'fs/promises';
 import type { Product, VideoBlueprint, VoiceSettings, WebsiteConfig } from '../types';
 import { executeWithFallback, type ProviderCall } from '../providers/manager';
-import { elevenlabs, ttsmaker, azureSpeech, type VoiceOutput } from '../providers/voice';
+import { streamElements, elevenlabs, ttsmaker, azureSpeech, type VoiceOutput } from '../providers/voice';
 import { recordDecision, todayStr, hashId, log as logStore } from '../store';
 import { agentNameMap } from './researchAnalyst';
 
@@ -44,8 +44,9 @@ export async function voiceArtistRun(input: {
   const script = voiceScriptFor(product, website, blueprint);
 
   const calls: ProviderCall<VoiceOutput & { provider: string }>[] = [
-    { info: elevenlabs.info, run: async () => ({ ...(await elevenlabs.run(script, settings)), provider: 'ElevenLabs' }) },
+    { info: streamElements.info, run: async () => ({ ...(await streamElements.run(script, settings)), provider: 'StreamElements TTS' }) },
     { info: ttsmaker.info, run: async () => ({ ...(await ttsmaker.run(script, settings)), provider: 'TTSMaker' }) },
+    { info: elevenlabs.info, run: async () => ({ ...(await elevenlabs.run(script, settings)), provider: 'ElevenLabs' }) },
     { info: azureSpeech.info, run: async () => ({ ...(await azureSpeech.run(script, settings)), provider: 'Azure Speech' }) },
   ];
 

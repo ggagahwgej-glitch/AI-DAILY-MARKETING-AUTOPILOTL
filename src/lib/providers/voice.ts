@@ -40,6 +40,32 @@ function styleHint(style: VoiceSettings['voiceStyle']): string {
   }
 }
 
+/**
+ * StreamElements TTS — free, NO API key. English voices only; other languages
+ * must fall through to TTSMaker / Azure / manual recording.
+ */
+export const streamElements: { info: ProviderInfo; run: (text: string, s: VoiceSettings) => Promise<VoiceOutput> } = {
+  info: providerInfo('streamelements-tts')!,
+  run: async (text, settings) => {
+    if (settings.language !== 'en') {
+      throw new Error('StreamElements TTS is English-only — falling through for Hindi/Bengali/Assamese');
+    }
+    // Voice map: matches style where possible (Raveena = Indian English)
+    const voice =
+      settings.voiceId && settings.voiceId.startsWith('se:') ? settings.voiceId.replace('se:', '') :
+      settings.voiceStyle === 'energetic' ? 'Joey' :
+      settings.voiceStyle === 'calm' ? 'Matthew' :
+      settings.voiceStyle === 'friendly' ? 'Amy' : 'Brian';
+    const res = await fetch(`https://api.streamelements.com/kappa/v2/speech?voice=${encodeURIComponent(voice)}&text=${encodeURIComponent(text.slice(0, 1200))}`, {
+      signal: AbortSignal.timeout(45000),
+    });
+    if (!res.ok) throw new Error(`StreamElements TTS error ${res.status}: ${(await res.text()).slice(0, 160)}`);
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length < 500) throw new Error('StreamElements returned no usable audio');
+    return { audio: buf, contentType: 'audio/mpeg', ext: 'mp3', note: `StreamElements ${voice} (free, no key)` };
+  },
+};
+
 export const elevenlabs: { info: ProviderInfo; run: (text: string, s: VoiceSettings) => Promise<VoiceOutput> } = {
   info: providerInfo('elevenlabs')!,
   run: async (text, settings) => {

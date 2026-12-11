@@ -109,20 +109,28 @@ const OPENAI_COMPAT_BASE: Record<Exclude<BrainProvider, 'gemini'>, string> = {
   cerebras: 'https://api.cerebras.ai/v1',
   openrouter: 'https://openrouter.ai/api/v1',
   huggingface: 'https://router.huggingface.co/v1',
+  'github-models': 'https://models.inference.ai.azure.com/v1',
+  mistral: 'https://api.mistral.ai/v1',
+  sambanova: 'https://api.sambanova.ai/v1',
+  pollinations: 'https://text.pollinations.ai/openai',
   openai: 'https://api.openai.com/v1',
 };
 
 async function callOpenAICompat(model: BrainModel, prompt: string): Promise<string> {
-  const key = await resolveSecret(model.keyEnv[0]);
-  if (!key) throw new Error(`${model.keyEnv[0]} not configured`);
+  const keyless = model.keyEnv.length === 0;
+  const key = keyless ? null : await resolveSecret(model.keyEnv[0]);
+  if (!keyless && !key) throw new Error(`${model.keyEnv[0]} not configured`);
   const compatProvider = model.provider as Exclude<BrainProvider, 'gemini'>;
   const base = model.provider === 'openai' ? ((await resolveSecret('OPENAI_BASE_URL')) ?? OPENAI_COMPAT_BASE.openai) : OPENAI_COMPAT_BASE[compatProvider];
-  const headers: Record<string, string> = { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` };
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (key) headers['Authorization'] = `Bearer ${key}`;
   if (model.provider === 'openrouter') {
     headers['HTTP-Referer'] = 'https://ai-daily-marketing-autopilot';
     headers['X-Title'] = 'AI Daily Marketing Autopilot';
   }
-  const res = await fetch(`${base}/chat/completions`, {
+  // Pollinations' OpenAI-compatible endpoint IS the /openai URL itself
+  const chatUrl = model.provider === 'pollinations' ? base : `${base}/chat/completions`;
+  const res = await fetch(chatUrl, {
     method: 'POST',
     headers,
     body: JSON.stringify({
@@ -180,8 +188,8 @@ export async function brainComplete<T = Record<string, unknown>>(task: BrainTask
   const chain = settings.autoSwitch ? models : models.slice(0, 1);
 
   for (const model of chain) {
-    // Check for a usable key before spending a call
-    let hasKey = false;
+    // Keyless models (e.g. Pollinations) always proceed; keyed models check first
+    let hasKey = model.keyEnv.length === 0;
     for (const env of model.keyEnv) {
       if (await resolveSecret(env)) {
         hasKey = true;

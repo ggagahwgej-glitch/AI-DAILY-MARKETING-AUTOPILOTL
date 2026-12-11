@@ -4,7 +4,7 @@
 // Never assume unlimited free access — every entry documents its real limits.
 // ─────────────────────────────────────────────────────────────────────────────
 
-export type BrainProvider = 'gemini' | 'groq' | 'cerebras' | 'openrouter' | 'huggingface' | 'openai';
+export type BrainProvider = 'gemini' | 'groq' | 'cerebras' | 'openrouter' | 'huggingface' | 'github-models' | 'mistral' | 'sambanova' | 'pollinations' | 'openai';
 
 export interface BrainModel {
   id: string;
@@ -13,7 +13,7 @@ export interface BrainModel {
   /** Model string sent to the provider API */
   apiModel: string;
   keyEnv: string[];
-  cost: 'free-tier' | 'paid';
+  cost: 'free' | 'free-tier' | 'paid';
   strengths: ('reasoning' | 'creative' | 'json' | 'fast' | 'multilingual')[];
   freeNotes: string;
   defaultOrder: number;
@@ -96,6 +96,50 @@ export const BRAIN_MODELS: BrainModel[] = [
     strengths: ['creative', 'reasoning'],
     freeNotes: 'Free Inference Providers quota (rate-limited, may queue under load).',
     defaultOrder: 6,
+  },
+  {
+    id: 'github-models-llama',
+    provider: 'github-models',
+    label: 'GitHub Models · Llama 3.3 70B (free)',
+    apiModel: 'Llama-3.3-70B-Instruct',
+    keyEnv: ['GITHUB_TOKEN', 'GITHUB_MODELS_TOKEN'],
+    cost: 'free-tier',
+    strengths: ['reasoning', 'creative', 'json'],
+    freeNotes: 'Free rate-limited model access with a free GitHub personal access token — no payment needed.',
+    defaultOrder: 7,
+  },
+  {
+    id: 'mistral-small',
+    provider: 'mistral',
+    label: 'Mistral · Small (free tier)',
+    apiModel: 'mistral-small-latest',
+    keyEnv: ['MISTRAL_API_KEY'],
+    cost: 'free-tier',
+    strengths: ['reasoning', 'fast', 'json', 'multilingual'],
+    freeNotes: 'La Plateforme free tier (rate-limited) — no payment needed to start.',
+    defaultOrder: 8,
+  },
+  {
+    id: 'sambanova-llama',
+    provider: 'sambanova',
+    label: 'SambaNova · Llama 3.3 70B (free tier)',
+    apiModel: 'Meta-Llama-3.3-70B-Instruct',
+    keyEnv: ['SAMBANOVA_API_KEY'],
+    cost: 'free-tier',
+    strengths: ['reasoning', 'fast', 'json'],
+    freeNotes: 'Free cloud tier with very fast inference — rate-limited.',
+    defaultOrder: 9,
+  },
+  {
+    id: 'pollinations-openai',
+    provider: 'pollinations',
+    label: 'Pollinations (free, no key)',
+    apiModel: 'openai',
+    keyEnv: [],
+    cost: 'free',
+    strengths: ['creative', 'fast'],
+    freeNotes: 'Free OpenAI-compatible text API — NO key needed. Public fair-use rate limits.',
+    defaultOrder: 10,
   },
   {
     id: 'openai-gpt-4o-mini',

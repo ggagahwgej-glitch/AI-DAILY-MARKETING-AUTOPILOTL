@@ -153,6 +153,58 @@ export function hfText(input: TextGenInput): Promise<string> {
   });
 }
 
+export function githubModelsText(input: TextGenInput): Promise<string> {
+  return openaiCompatText(input, {
+    label: 'GitHub Models',
+    baseUrl: 'https://models.inference.ai.azure.com/v1',
+    model: 'Llama-3.3-70B-Instruct',
+    keyEnv: 'GITHUB_TOKEN',
+  });
+}
+
+export function mistralText(input: TextGenInput): Promise<string> {
+  return openaiCompatText(input, {
+    label: 'Mistral',
+    baseUrl: 'https://api.mistral.ai/v1',
+    model: 'mistral-small-latest',
+    keyEnv: 'MISTRAL_API_KEY',
+  });
+}
+
+export function sambanovaText(input: TextGenInput): Promise<string> {
+  return openaiCompatText(input, {
+    label: 'SambaNova',
+    baseUrl: 'https://api.sambanova.ai/v1',
+    model: 'Meta-Llama-3.3-70B-Instruct',
+    keyEnv: 'SAMBANOVA_API_KEY',
+  });
+}
+
+/** Pollinations — free OpenAI-compatible text API, NO key needed. */
+export async function pollinationsText(input: TextGenInput): Promise<string> {
+  const res = await fetch('https://text.pollinations.ai/openai', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: 'openai',
+      temperature: 0.7,
+      messages: [
+        { role: 'system', content: GUARDRAILS },
+        {
+          role: 'user',
+          content: `WEBSITE NAME: ${input.siteName}\nCTA LINK: ${input.ctaUrl}\nTONE: ${input.tone}\n\n${productFacts(input.product)}\n\nTASK: ${input.task}`,
+        },
+      ],
+    }),
+    signal: AbortSignal.timeout(45000),
+  });
+  if (!res.ok) throw new Error(`Pollinations API error ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+  const text = data.choices?.[0]?.message?.content;
+  if (!text) throw new Error('Pollinations returned no text');
+  return text.trim();
+}
+
 /** All text providers in fallback order — used by the caption chain. */
 export const TEXT_RUNNERS: { id: string; run: (input: TextGenInput) => Promise<string> }[] = [
   { id: 'gemini-text', run: geminiText },
@@ -160,6 +212,10 @@ export const TEXT_RUNNERS: { id: string; run: (input: TextGenInput) => Promise<s
   { id: 'cerebras-text', run: cerebrasText },
   { id: 'openrouter-text', run: openrouterText },
   { id: 'hf-text', run: hfText },
+  { id: 'github-models', run: githubModelsText },
+  { id: 'mistral-text', run: mistralText },
+  { id: 'sambanova-text', run: sambanovaText },
+  { id: 'pollinations-text', run: pollinationsText },
   { id: 'openai-text', run: openaiText },
 ];
 
