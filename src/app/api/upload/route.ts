@@ -1,6 +1,7 @@
 import fs from 'fs/promises';
 import path from 'path';
 import { readDB, updateDB, AUDIO_DIR, VIDEO_DIR, log, hashId } from '@/lib/store';
+import { ensurePromotion } from '@/lib/promotion';
 import { fail, ok } from '@/lib/api';
 
 export const dynamic = 'force-dynamic';
@@ -14,7 +15,14 @@ export async function POST(req: Request) {
   const file = form.get('file') as File | null;
   const kind = (form.get('kind') as string) ?? 'voice'; // voice | music | video
   const promotionId = form.get('promotionId') as string | null;
+  const upProductId = (form.get('productId') as string | null) ?? undefined;
+  const upProductName = (form.get('productName') as string | null) ?? undefined;
   if (!file) return fail('No file provided');
+
+  // Self-heal the promotion record (ephemeral serverless storage) so the
+  // content flags below actually attach; best-effort — the upload itself
+  // always succeeds.
+  if (promotionId) await ensurePromotion({ promotionId, productId: upProductId, productName: upProductName });
 
   const ext = path.extname(file.name || '').toLowerCase() || (kind === 'video' ? '.mp4' : '.mp3');
   const buf = Buffer.from(await file.arrayBuffer());

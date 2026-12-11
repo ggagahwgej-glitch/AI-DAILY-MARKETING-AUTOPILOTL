@@ -1,6 +1,7 @@
 import { readDB, updateDB, log } from '@/lib/store';
 import { renderPosterSet, POSTER_FORMATS } from '@/lib/posters/renderer';
 import { POSTER_STYLES } from '@/lib/posters/styles';
+import { ensurePromotion } from '@/lib/promotion';
 import { fail, ok } from '@/lib/api';
 
 export const dynamic = 'force-dynamic';
@@ -13,14 +14,14 @@ export async function GET() {
 export async function POST(req: Request) {
   const body = (await req.json()) as {
     promotionId: string;
+    productId?: string;
+    productName?: string;
     styleId?: string;
     formats?: string[];
   };
-  const db = await readDB();
-  const rec = db.promotions.find((p) => p.id === body.promotionId);
-  if (!rec) return fail('Promotion not found — select a product first');
-  const product = db.products.find((p) => p.id === rec.productId);
-  if (!product) return fail('Product missing from catalogue');
+  const resolved = await ensurePromotion(body);
+  if ('error' in resolved) return fail(resolved.error);
+  const { rec, db, product } = resolved;
   if (product.images.length === 0) {
     return fail('This product has no images on your website. Posters use the REAL product image only — add images to the listing first.');
   }

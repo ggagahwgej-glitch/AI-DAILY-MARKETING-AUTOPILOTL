@@ -4,6 +4,7 @@ import { readDB, updateDB, log, AUDIO_DIR, hashId } from '@/lib/store';
 import { executeWithFallback } from '@/lib/providers/manager';
 import { streamElements, ttsmaker, VOICE_LANGUAGES, voiceStyleDescription, type VoiceOutput } from '@/lib/providers/voice';
 import { buildBlueprint } from '@/lib/video/blueprint';
+import { ensurePromotion } from '@/lib/promotion';
 import { fail, ok } from '@/lib/api';
 import type { VoiceSettings } from '@/lib/types';
 
@@ -24,17 +25,17 @@ export async function POST(req: Request) {
   const body = (await req.json()) as {
     action: 'generate' | 'settings' | 'script';
     promotionId: string;
+    productId?: string;
+    productName?: string;
     language?: VoiceSettings['language'];
     voiceStyle?: VoiceSettings['voiceStyle'];
     voiceId?: string;
     provider?: string;
     text?: string;
   };
-  const db = await readDB();
-  const rec = db.promotions.find((p) => p.id === body.promotionId);
-  if (!rec) return fail('Promotion not found — select a product first');
-  const product = db.products.find((p) => p.id === rec.productId);
-  if (!product) return fail('Product missing from catalogue');
+  const resolved = await ensurePromotion(body);
+  if ('error' in resolved) return fail(resolved.error);
+  const { rec, db, product } = resolved;
 
   if (body.action === 'settings') {
     await updateDB((d) => {

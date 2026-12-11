@@ -1,5 +1,6 @@
 import { readDB, updateDB, log } from '@/lib/store';
 import { generateCaptions, composeCaptions, adaptToPlatform } from '@/lib/captions/generator';
+import { ensurePromotion } from '@/lib/promotion';
 import { fail, ok } from '@/lib/api';
 
 export const dynamic = 'force-dynamic';
@@ -13,15 +14,15 @@ export async function GET() {
 export async function POST(req: Request) {
   const body = (await req.json()) as {
     promotionId: string;
+    productId?: string;
+    productName?: string;
     regenerate?: boolean;
     edit?: { style: string; caption: string };
     platforms?: string[];
   };
-  const db = await readDB();
-  const rec = db.promotions.find((p) => p.id === body.promotionId);
-  if (!rec) return fail('Promotion not found — select a product first');
-  const product = db.products.find((p) => p.id === rec.productId);
-  if (!product) return fail('Product missing from catalogue');
+  const resolved = await ensurePromotion(body);
+  if ('error' in resolved) return fail(resolved.error);
+  const { rec, db, product } = resolved;
 
   // Inline edit
   if (body.edit) {

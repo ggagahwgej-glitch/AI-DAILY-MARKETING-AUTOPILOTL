@@ -1,6 +1,7 @@
 import fs from 'fs/promises';
 import path from 'path';
 import { readDB, DATA_DIR, hashId } from '@/lib/store';
+import { ensurePromotion } from '@/lib/promotion';
 import { buildZip, type ZipEntry } from '@/lib/zip';
 
 export const dynamic = 'force-dynamic';
@@ -8,12 +9,16 @@ export const maxDuration = 120;
 
 // Bundle all of a promotion's generated assets into one downloadable ZIP.
 export async function GET(req: Request) {
-  const promotionId = new URL(req.url).searchParams.get('promotionId');
+  const params = new URL(req.url).searchParams;
+  const promotionId = params.get('promotionId');
   if (!promotionId) return new Response('promotionId required', { status: 400 });
-  const db = await readDB();
-  const rec = db.promotions.find((p) => p.id === promotionId);
-  if (!rec) return new Response('Promotion not found', { status: 404 });
-  const product = db.products.find((p) => p.id === rec.productId);
+  const resolved = await ensurePromotion({
+    promotionId,
+    productId: params.get('productId') ?? undefined,
+    productName: params.get('productName') ?? undefined,
+  });
+  if ('error' in resolved) return new Response(resolved.error, { status: 404 });
+  const { rec, db, product } = resolved;
 
   const files: { rel: string; name: string }[] = [
     ...rec.content.posterFiles.map((f) => ({ rel: f, name: `posters/${f.split('/').pop()}` })),

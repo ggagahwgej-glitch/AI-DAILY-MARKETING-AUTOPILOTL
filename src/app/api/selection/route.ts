@@ -1,5 +1,6 @@
 import { readDB, todayStr, updateDB, emptyContent } from '@/lib/store';
 import { selectDailyProduct, manualSelect, setPromotionStatus, scoreProduct } from '@/lib/selection/agent';
+import { ensurePromotion } from '@/lib/promotion';
 import { fail, ok } from '@/lib/api';
 
 export const dynamic = 'force-dynamic';
@@ -44,6 +45,7 @@ export async function POST(req: Request) {
   const body = (await req.json()) as {
     action: 'regenerate' | 'manual' | 'approve' | 'reject' | 'reset-today';
     productId?: string;
+    productName?: string;
     promotionId?: string;
     note?: string;
   };
@@ -60,6 +62,8 @@ export async function POST(req: Request) {
     }
     case 'approve': {
       if (!body.promotionId) return fail('promotionId required');
+      const healed = await ensurePromotion(body);
+      if ('error' in healed) return fail(healed.error);
       const res = await setPromotionStatus(body.promotionId, 'approved');
       await updateDB((db) => {
         const r = db.promotions.find((p) => p.id === body.promotionId);
@@ -71,6 +75,8 @@ export async function POST(req: Request) {
     }
     case 'reject': {
       if (!body.promotionId) return fail('promotionId required');
+      const healed = await ensurePromotion(body);
+      if ('error' in healed) return fail(healed.error);
       const res = await setPromotionStatus(body.promotionId, 'rejected');
       return ok(res);
     }

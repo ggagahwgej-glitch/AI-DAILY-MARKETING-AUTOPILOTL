@@ -58,10 +58,10 @@ export default function DailyPage() {
             <div className="flex gap-2">
               {promo.status === 'suggested' ? (
                 <>
-                  <button className="btn-primary btn-sm" disabled={busy !== null} onClick={() => run('approve', () => api('/api/selection', 'POST', { action: 'approve', promotionId: promo.id }))}>
+                  <button className="btn-primary btn-sm" disabled={busy !== null} onClick={() => run('approve', () => api('/api/selection', 'POST', { action: 'approve', promotionId: promo.id, productId: product?.id, productName: product?.name }))}>
                     ✓ Approve
                   </button>
-                  <button className="btn-danger btn-sm" disabled={busy !== null} onClick={() => run('reject', () => api('/api/selection', 'POST', { action: 'reject', promotionId: promo.id }))}>
+                  <button className="btn-danger btn-sm" disabled={busy !== null} onClick={() => run('reject', () => api('/api/selection', 'POST', { action: 'reject', promotionId: promo.id, productId: product?.id, productName: product?.name }))}>
                     ✕ Reject
                   </button>
                 </>

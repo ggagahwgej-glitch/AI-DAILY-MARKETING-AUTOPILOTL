@@ -3,6 +3,7 @@ import { readDB, updateDB, log, VIDEO_DIR, DATA_DIR } from '@/lib/store';
 import { buildBlueprint } from '@/lib/video/blueprint';
 import { assembleVideo } from '@/lib/video/assemble';
 import { promptFor } from '@/lib/providers/video';
+import { ensurePromotion } from '@/lib/promotion';
 import { fail, ok } from '@/lib/api';
 
 export const dynamic = 'force-dynamic';
@@ -17,14 +18,14 @@ export async function POST(req: Request) {
   const body = (await req.json()) as {
     action: 'blueprint' | 'generate' | 'assemble';
     promotionId: string;
+    productId?: string;
+    productName?: string;
     style?: 'cinematic' | 'minimal' | 'lifestyle' | 'reel' | 'slideshow';
     durationSec?: number;
   };
-  const db = await readDB();
-  const rec = db.promotions.find((p) => p.id === body.promotionId);
-  if (!rec) return fail('Promotion not found — select a product first');
-  const product = db.products.find((p) => p.id === rec.productId);
-  if (!product) return fail('Product missing from catalogue');
+  const resolved = await ensurePromotion(body);
+  if ('error' in resolved) return fail(resolved.error);
+  const { rec, db, product } = resolved;
 
   const style = body.style ?? db.settings.video.style;
   const duration = Math.min(30, Math.max(15, body.durationSec ?? db.settings.video.durationSec));

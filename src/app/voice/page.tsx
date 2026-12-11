@@ -32,6 +32,7 @@ export default function VoicePage() {
   if (loading || !state) return <div className="flex h-96 items-center justify-center"><Spinner label="Loading voice studio…" /></div>;
 
   const promo = state.todayPromo;
+  const product = state.todayProduct;
   const voiceFile = promo?.content?.voiceoverFile ?? null;
 
   if (!promo) {
@@ -44,7 +45,7 @@ export default function VoicePage() {
   }
 
   const saveSettings = async (l = lang, s = voiceStyle) => {
-    await api('/api/voice', 'POST', { action: 'settings', promotionId: promo.id, language: l, voiceStyle: s });
+    await api('/api/voice', 'POST', { action: 'settings', promotionId: promo.id, productId: product?.id, productName: product?.name, language: l, voiceStyle: s });
     await refresh();
   };
 
@@ -143,7 +144,7 @@ export default function VoicePage() {
             disabled={busy !== null || !script}
             onClick={async () => {
               setBusy('tts');
-              const res = await api('/api/voice', 'POST', { action: 'generate', promotionId: promo.id, language: lang, voiceStyle, text: script });
+              const res = await api('/api/voice', 'POST', { action: 'generate', promotionId: promo.id, productId: product?.id, productName: product?.name, language: lang, voiceStyle, text: script });
               setToast(res.message as string);
               if (res.ok) {
                 setAttempts((res.attempts as { provider: string; ok: boolean; message: string }[]) ?? null);
@@ -190,6 +191,8 @@ export default function VoicePage() {
                 fd.append('file', file);
                 fd.append('kind', 'voice');
                 fd.append('promotionId', promo.id);
+                if (product?.id) fd.append('productId', product.id);
+                if (product?.name) fd.append('productName', product.name);
                 const res = await fetch('/api/upload', { method: 'POST', body: fd });
                 const data = await res.json();
                 setToast(data.message ?? 'Uploaded');
