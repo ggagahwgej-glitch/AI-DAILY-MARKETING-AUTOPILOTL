@@ -215,6 +215,10 @@ interface AssembleOptions {
   voiceoverRelPath?: string | null;
   musicRelPath?: string | null;
   subtitles?: boolean;
+  /** Scene sources: real product images, designed posters (poster-to-video), or both */
+  sourceMode?: 'product' | 'posters' | 'mixed';
+  /** Absolute paths of the designed posters (used when sourceMode includes posters) */
+  posterAbsPaths?: string[];
 }
 
 export interface AssembleResult {
@@ -239,11 +243,27 @@ export async function assembleVideo(
   logLines.push(`ffmpeg: ${ffmpeg}`);
 
   // ── Scene clips ────────────────────────────────────────────────────────────
+  // Scene image sources: real product photos and/or the designed posters
+  // (poster-to-video). Poster scenes skip the text overlay — the poster's own
+  // typography is already baked in.
+  const mode = opts.sourceMode ?? 'product';
+  const posters = (opts.posterAbsPaths ?? []).filter(Boolean);
+  const sceneSource = async (i: number): Promise<{ imgPath: string | null; isPoster: boolean }> => {
+    if (mode === 'posters' && posters.length > 0) {
+      return { imgPath: posters[i % posters.length], isPoster: true };
+    }
+    if (mode === 'mixed' && posters.length > 0) {
+      // Alternate: product photos on even scenes, posters on odd scenes
+      if (i % 2 === 1) return { imgPath: posters[Math.floor(i / 2) % posters.length], isPoster: true };
+    }
+    return { imgPath: await cachedImagePath(product, i), isPoster: false };
+  };
+
   const sceneFiles: string[] = [];
   for (let i = 0; i < blueprint.scenes.length; i++) {
     const scene = blueprint.scenes[i];
     const dur = Math.max(3, scene.durationSec - XF); // overlap margin for fades
-    const imgPath = await cachedImagePath(product, i);
+    const { imgPath, isPoster } = await sceneSource(i);
     const sceneOut = path.join(workDir, `scene_${String(i).padStart(2, '0')}.mp4`);
     const frames = Math.round(dur * FPS);
 
@@ -268,6 +288,8 @@ export async function assembleVideo(
       `drawtext=fontfile='${font}':text='${escDrawText(overlayText)}':fontcolor=white:fontsize=72:` +
       `box=1:boxcolor=0x0b0e17cc:boxborderw=28:x=(w-text_w)/2:y=h-560:` +
       `enable='between(t,0.6,${(dur - 0.4).toFixed(2)})'`;
+    // Poster scenes already carry their own typography — no extra overlay
+    const textVf = isPoster ? '' : `,${drawText}`;
 
     const input = imgPath
       ? ['-loop', '1', '-t', String(dur), '-i', imgPath]
@@ -275,8 +297,8 @@ export async function assembleVideo(
 
     const vf = imgPath
       ? `scale=1350:2400:force_original_aspect_ratio=increase,crop=1350:2400,${motionVf},` +
-        `fade=t=in:st=0:d=0.35,fade=t=out:st=${(dur - 0.35).toFixed(2)}:d=0.35,${drawText},format=yuv420p`
-      : `fade=t=in:st=0:d=0.35,fade=t=out:st=${(dur - 0.35).toFixed(2)}:d=0.35,${drawText},format=yuv420p`;
+        `fade=t=in:st=0:d=0.35,fade=t=out:st=${(dur - 0.35).toFixed(2)}:d=0.35${textVf},format=yuv420p`
+      : `fade=t=in:st=0:d=0.35,fade=t=out:st=${(dur - 0.35).toFixed(2)}:d=0.35${textVf},format=yuv420p`;
 
     const args = [
       '-y',

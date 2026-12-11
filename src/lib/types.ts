@@ -160,6 +160,13 @@ export interface VideoSettings {
   subtitles: boolean;
   backgroundMusic: boolean;
   musicFile: string | null;
+  /**
+   * Scene sources for the local video engine:
+   *   'product' → real product images only
+   *   'posters' → the designed posters become the video scenes (poster-to-video!)
+   *   'mixed'   → both (product photos + poster scenes with baked-in text)
+   */
+  sourceMode: 'product' | 'posters' | 'mixed';
 }
 
 export interface AutomationSettings {

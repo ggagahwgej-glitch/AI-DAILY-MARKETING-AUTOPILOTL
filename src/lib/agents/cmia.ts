@@ -1,7 +1,7 @@
 import path from 'path';
 import type { CreativeBrief, Product, QcReport } from '../types';
 import { readDB, recordDecision, updateDB, todayStr } from '../store';
-import { manualSelect } from '../selection/agent';
+import { manualSelect, manualSelectOnDate } from '../selection/agent';
 import { researchAnalystRun, type ResearchOutput } from './researchAnalyst';
 import { creativeDirectorRun } from './creativeDirector';
 import { copywriterRun, type CopyOutput } from './copywriter';
@@ -39,12 +39,13 @@ export interface CmiaRunReport {
   regenerationRequests: { agent: string; issue: string; resolved: boolean }[];
 }
 
-export async function runDailyPipeline(opts: { includeScan?: boolean } = {}): Promise<CmiaRunReport> {
+export async function runDailyPipeline(opts: { includeScan?: boolean; date?: string } = {}): Promise<CmiaRunReport> {
   const startTime = Date.now();
   const steps: { step: string; ok: boolean; detail: string }[] = [];
   const db = await readDB();
   const { settings, website } = db;
   const strictFreeMode = settings.strictFreeMode;
+  const targetDate = opts.date ?? todayStr();
 
   const report: CmiaRunReport = {
     ranAt: new Date().toISOString(),
@@ -106,7 +107,10 @@ export async function runDailyPipeline(opts: { includeScan?: boolean } = {}): Pr
       push('Product Research', true, research.reason);
       return finish(report, startTime);
     }
-    const sel = await manualSelect(research.productId, research.reason);
+    const sel =
+      targetDate === todayStr()
+        ? await manualSelect(research.productId, research.reason)
+        : await manualSelectOnDate(research.productId, targetDate, research.reason);
     if (!sel.ok || !sel.promotionId) {
       push('Product Selection', false, sel.message);
       return finish(report, startTime);
@@ -219,6 +223,7 @@ export async function runDailyPipeline(opts: { includeScan?: boolean } = {}): Pr
       strictFreeMode,
       outDir: vidFolderName,
       voiceoverRelPath: voiceOut?.voiceoverRelPath ?? null,
+      posterAbsPaths: imageOut.posters.map((p) => p.path),
       promotionId,
     });
     report.packagePaths.video = videoOut.videoRelPath;
@@ -331,6 +336,93 @@ function finish(report: CmiaRunReport, startTime: number): CmiaRunReport {
   report.finishedAt = new Date().toISOString();
   report.durationMs = Date.now() - startTime;
   return report;
+}
+
+// ── Batch / Monthly Content Pack ─────────────────────────────────────────────
+// Generates complete packages for upcoming days (poster + captions + video +
+// voiceover per day). Stops at the time budget so serverless calls stay inside
+// their limit — call again to continue (the no-repeat memory prevents
+// duplicate products across calls).
+
+export interface BatchItem {
+  date: string;
+  ok: boolean;
+  promotionId: string | null;
+  productName: string | null;
+  videoRelPath: string | null;
+  posters: string[];
+  reason: string;
+}
+
+export interface BatchReport {
+  requestedDays: number;
+  completed: BatchItem[];
+  skipped: { date: string; reason: string }[];
+  outOfTime: boolean;
+  remainingDays: number;
+  durationMs: number;
+  message: string;
+}
+
+function addDaysIso(dateIso: string, n: number): string {
+  const d = new Date(dateIso + 'T00:00:00Z');
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+export async function runBatch(opts: { days?: number; timeBudgetMs?: number } = {}): Promise<BatchReport> {
+  const start = Date.now();
+  const days = Math.min(30, Math.max(1, Math.floor(opts.days ?? 30)));
+  const budget = Math.min(270_000, Math.max(30_000, opts.timeBudgetMs ?? 240_000));
+  const completed: BatchItem[] = [];
+  const skipped: { date: string; reason: string }[] = [];
+  let outOfTime = false;
+  let i = 0;
+
+  for (; i < days; i++) {
+    if (Date.now() - start > budget) {
+      outOfTime = true;
+      break;
+    }
+    const date = addDaysIso(todayStr(), i);
+    try {
+      const report = await runDailyPipeline({ includeScan: false, date });
+      if (report.promotionId && report.product) {
+        completed.push({
+          date,
+          ok: true,
+          promotionId: report.promotionId,
+          productName: report.product.name,
+          videoRelPath: report.packagePaths.video,
+          posters: report.packagePaths.posters,
+          reason: report.brief ? `${report.brief.concept} — ${report.brief.angle}` : '',
+        });
+      } else {
+        const why = report.steps.find((s) => !s.ok)?.detail ?? report.steps[report.steps.length - 1]?.detail ?? 'No eligible product';
+        skipped.push({ date, reason: why });
+        // If research found nothing eligible, later days won't either (same pool)
+        if (/no eligible|catalogue is empty/i.test(why)) {
+          for (let j = i + 1; j < days; j++) skipped.push({ date: addDaysIso(todayStr(), j), reason: 'No eligible products remaining (same pool)' });
+          i = days;
+          break;
+        }
+      }
+    } catch (err) {
+      skipped.push({ date, reason: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
+  return {
+    requestedDays: days,
+    completed,
+    skipped,
+    outOfTime,
+    remainingDays: outOfTime ? days - i : 0,
+    durationMs: Date.now() - start,
+    message: outOfTime
+      ? `Time budget reached after ${completed.length} package(s). Run the batch again to generate the remaining ${days - i} day(s) — no-repeat memory prevents duplicates.`
+      : `Batch complete: ${completed.length} package(s) generated, ${skipped.length} skipped.`,
+  };
 }
 
 export async function cmiaStatus() {

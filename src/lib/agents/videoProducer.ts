@@ -38,6 +38,8 @@ export async function videoProducerRun(input: {
   /** name of the output folder under data/videos */
   outDir: string;
   voiceoverRelPath?: string | null;
+  /** Absolute paths of designed posters — used as video scenes (poster-to-video) */
+  posterAbsPaths?: string[];
   promotionId: string;
 }): Promise<VideoProductionOutput> {
   const { product, blueprint, website, settings, strictFreeMode, outDir } = input;
@@ -102,6 +104,8 @@ export async function videoProducerRun(input: {
       voiceoverRelPath: input.voiceoverRelPath ?? null,
       musicRelPath: settings.backgroundMusic ? settings.musicFile : null,
       subtitles: settings.subtitles,
+      sourceMode: settings.sourceMode ?? 'mixed',
+      posterAbsPaths: input.posterAbsPaths ?? [],
     });
     attempts.push({ provider: 'FFmpeg Animated Slideshow (offline)', ok: true, message: `Assembled ${Math.round(res.durationSec)}s` });
     await recordUsage('slideshow-fallback');

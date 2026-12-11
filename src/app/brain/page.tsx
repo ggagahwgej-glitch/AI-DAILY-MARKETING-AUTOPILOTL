@@ -44,6 +44,16 @@ type RunReport = {
   durationMs: number;
 };
 
+type BatchReport = {
+  requestedDays: number;
+  completed: { date: string; ok: boolean; promotionId: string | null; productName: string | null; videoRelPath: string | null; posters: string[]; reason: string }[];
+  skipped: { date: string; reason: string }[];
+  outOfTime: boolean;
+  remainingDays: number;
+  durationMs: number;
+  message: string;
+};
+
 const AGENT_ROLES: Record<string, string> = {
   'research-analyst': 'Analyses the website catalogue — data completeness, visuals, category mix, marketing potential — and picks the daily product with no-repeat memory.',
   'creative-director': 'Develops competing marketing concepts, selects one, and writes the creative brief (angle, audience, hook, poster look, video message, CTA placement).',
@@ -61,6 +71,9 @@ export default function BrainPage() {
   const [agents, setAgents] = useState<AgentsStatus | null>(null);
   const [running, setRunning] = useState(false);
   const [report, setReport] = useState<RunReport | null>(null);
+  const [batchRunning, setBatchRunning] = useState(false);
+  const [batch, setBatch] = useState<BatchReport | null>(null);
+  const [batchDays, setBatchDays] = useState(30);
   const [toast, setToast] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
@@ -94,6 +107,27 @@ export default function BrainPage() {
     setRunning(false);
     await refresh();
     setTimeout(() => setToast(null), 4000);
+  };
+
+  const runBatch = async () => {
+    setBatchRunning(true);
+    setBatch(null);
+    const res = await api('/api/agents/batch', 'POST', { days: batchDays });
+    if (res.ok) {
+      setBatch((res.data as { report: BatchReport }).report);
+      setToast((res.data as { message?: string })?.message ?? 'Batch complete.');
+    } else {
+      setToast((res.data as { message?: string })?.message ?? 'Batch failed');
+    }
+    setBatchRunning(false);
+    await refresh();
+    setTimeout(() => setToast(null), 5000);
+  };
+
+  const downloadMonthPack = () => {
+    if (!batch || batch.completed.length === 0) return;
+    const ids = batch.completed.map((c) => c.promotionId).filter(Boolean).join(',');
+    window.open(`/api/exports/batch?ids=${ids}`, '_blank');
   };
 
   if (!brain || !usage || !agents) return <div className="flex h-96 items-center justify-center"><Spinner label="Loading the AI brain…" /></div>;
@@ -244,6 +278,71 @@ export default function BrainPage() {
               </div>
             )}
             <p className="muted text-xs">Finished in {(report.durationMs / 1000).toFixed(1)}s · strict free mode: {report.strictFreeMode ? 'ON' : 'off'}</p>
+          </div>
+        )}
+      </Card>
+
+      {/* ── Monthly content pack (one video per day) ────────────────────── */}
+      <Card
+        title="🗓 Monthly Content Pack"
+        subtitle="One complete package per day — pick, brief, captions, posters, poster-to-video MP4, voiceover — for the next 1–30 days"
+        actions={
+          <button className="btn-primary" disabled={batchRunning} onClick={() => void runBatch()}>
+            {batchRunning ? 'Generating packages…' : `Generate ${batchDays}-day pack`}
+          </button>
+        }
+      >
+        <p className="muted mb-3 text-xs leading-relaxed">
+          Covers the whole month in one click. The no-repeat memory ensures no product is used twice; nothing is ever auto-published. If a run
+          reaches the server time limit, click again to continue where it stopped. The daily cron (<code>/api/cron/daily</code>, scheduled in{' '}
+          <code>vercel.json</code>) can also generate one package every day by itself.
+        </p>
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="flex items-center gap-2 text-xs">
+            <span className="muted">Days to generate</span>
+            <input
+              type="number"
+              min={1}
+              max={30}
+              value={batchDays}
+              onChange={(e) => setBatchDays(Math.min(30, Math.max(1, Number(e.target.value) || 1)))}
+              className="input w-20"
+            />
+          </label>
+          {batch && batch.completed.length > 0 && (
+            <button className="rounded-xl border border-white/[0.1] px-4 py-2 text-sm text-white hover:border-white/25" onClick={downloadMonthPack}>
+              Download month pack (ZIP)
+            </button>
+          )}
+        </div>
+        {batchRunning && <div className="py-6"><Spinner label="Agents generating one complete package per day…" /></div>}
+        {batch && (
+          <div className="mt-4 rounded-xl border border-white/[0.08] p-4">
+            <div className="mb-2 text-sm text-white">{batch.message}</div>
+            {batch.completed.length > 0 && (
+              <div className="space-y-1">
+                {batch.completed.map((c) => (
+                  <div key={c.promotionId ?? c.date} className="flex items-center gap-2 text-xs">
+                    <span className="text-mint">✓</span>
+                    <span className="font-mono text-white">{c.date}</span>
+                    <span className="muted">{c.productName}</span>
+                    {c.videoRelPath && <span className="rounded-full bg-white/[0.06] px-2 py-0.5 text-[10px] text-gray-400">video</span>}
+                    {c.posters.length > 0 && <span className="rounded-full bg-white/[0.06] px-2 py-0.5 text-[10px] text-gray-400">{c.posters.length} posters</span>}
+                  </div>
+                ))}
+              </div>
+            )}
+            {batch.skipped.length > 0 && (
+              <div className="mt-2 space-y-1">
+                {batch.skipped.map((s) => (
+                  <div key={s.date} className="flex items-center gap-2 text-xs">
+                    <span className="text-amberx">○</span>
+                    <span className="font-mono text-white">{s.date}</span>
+                    <span className="muted">{s.reason}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </Card>

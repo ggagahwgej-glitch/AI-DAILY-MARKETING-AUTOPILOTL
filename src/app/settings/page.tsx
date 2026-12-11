@@ -194,6 +194,20 @@ export default function SettingsPage() {
               ))}
             </select>
           </Field>
+          <Field label="Video source" hint="Which visuals become the video scenes">
+            <select
+              className="input"
+              value={s.video.sourceMode ?? 'mixed'}
+              onChange={async (e) => {
+                await api('/api/settings', 'PUT', { video: { sourceMode: e.target.value } });
+                await refresh();
+              }}
+            >
+              <option value="mixed">mixed — product photos + posters</option>
+              <option value="product">product photos only</option>
+              <option value="posters">posters only (poster-to-video)</option>
+            </select>
+          </Field>
           <Field label="Video duration">
             <select
               className="input"

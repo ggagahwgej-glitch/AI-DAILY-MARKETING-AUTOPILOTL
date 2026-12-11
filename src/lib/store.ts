@@ -97,6 +97,7 @@ function defaultDB(): Database {
         subtitles: true,
         backgroundMusic: false,
         musicFile: null,
+        sourceMode: 'mixed',
       },
       voice: {
         language: 'en',
