@@ -1,4 +1,6 @@
 import fs from 'fs/promises';
+import fsSync from 'fs';
+import os from 'os';
 import path from 'path';
 import crypto from 'crypto';
 import type { Database, LogEntry } from './types';
@@ -7,9 +9,28 @@ import type { Database, LogEntry } from './types';
 // Persistent JSON store (server-side only).
 // Swappable adapter pattern: replace writeDB/readDB with Supabase/Postgres
 // later without touching route handlers or domain logic.
+// On read-only filesystems (serverless) we fall back to a tmp dir and mark
+// the app as running in Ephemeral Mode — never silently pretending durability.
 // ─────────────────────────────────────────────────────────────────────────────
 
-export const DATA_DIR = path.join(process.cwd(), 'data');
+function resolveDataRoot(): string {
+  for (const candidate of [path.join(process.cwd(), 'data'), path.join(os.tmpdir(), 'ai-marketing-data')]) {
+    try {
+      fsSync.mkdirSync(candidate, { recursive: true });
+      const probe = path.join(candidate, '.write-probe');
+      fsSync.writeFileSync(probe, 'ok');
+      fsSync.unlinkSync(probe);
+      return candidate;
+    } catch {
+      /* try next candidate */
+    }
+  }
+  return path.join(os.tmpdir(), 'ai-marketing-data');
+}
+
+export const DATA_DIR = resolveDataRoot();
+/** True when persistence is not durable (e.g. Vercel serverless /tmp). */
+export const EPHEMERAL_MODE = !DATA_DIR.startsWith(process.cwd());
 export const CACHE_DIR = path.join(DATA_DIR, 'cache');
 export const POSTER_DIR = path.join(DATA_DIR, 'posters');
 export const VIDEO_DIR = path.join(DATA_DIR, 'videos');

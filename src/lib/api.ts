@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { readDB, todayStr } from './store';
+import { readDB, todayStr, EPHEMERAL_MODE } from './store';
 import { PROVIDERS } from './providers/registry';
 import { ensureProviderStates } from './providers/manager';
 
@@ -43,6 +43,7 @@ export async function clientState() {
     })),
     logs: db.logs.slice(-60),
     serverTime: new Date().toISOString(),
+    ephemeralMode: EPHEMERAL_MODE,
   };
 }
 
