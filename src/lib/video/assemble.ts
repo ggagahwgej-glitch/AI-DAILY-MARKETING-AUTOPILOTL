@@ -78,7 +78,11 @@ function wrapOverlay(text: string, maxChars = 22): string {
 }
 
 const FONT_CANDIDATES = [
-  'node_modules/@expo-google-fonts/poppins/700Bold/Poppins_700Bold.ttf',
+  // Bundled in git AND explicitly traced into every serverless function —
+  // this is the only font guaranteed to exist on Vercel (system fonts and
+  // dynamically-accessed package .ttf files are invisible to file tracing).
+  path.join(process.cwd(), 'src/lib/fonts/DejaVuSans.ttf'),
+  path.join(process.cwd(), 'node_modules/@expo-google-fonts/poppins/700Bold/Poppins_700Bold.ttf'),
   '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
   '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
 ];
