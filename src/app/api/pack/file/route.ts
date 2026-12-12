@@ -82,7 +82,7 @@ export async function GET(req: NextRequest) {
   else if (kind === 'poster') rel = healed.items.find((i) => i.productId === productId)?.posterRelPath ?? null;
   if (!rel) {
     return probe
-      ? Response.json({ ok: false, kind, exists: false, reason: 'not-generated' })
+      ? Response.json({ ok: false, kind, exists: false, reason: 'not-generated', packStatus: healed.status, errors: healed.errors })
       : new Response(`Not available: ${kind}`, { status: 404 });
   }
 
