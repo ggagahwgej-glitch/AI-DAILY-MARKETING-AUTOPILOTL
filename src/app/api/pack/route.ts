@@ -19,8 +19,16 @@ export const maxDuration = 300;
 export async function GET(req: NextRequest) {
   const db = await readDB();
   const pack = await getDailyPack();
+  const sp = new URL(req.url).searchParams;
 
-  if (new URL(req.url).searchParams.get('format') === 'zip') {
+  // ?ensure=1 — synchronously generate whatever is missing, return the final
+  // state (live end-to-end test trigger; same work as POST {action:'ensure'}).
+  if (sp.get('ensure') === '1') {
+    const fresh = await ensureDailyPack({ force: sp.get('force') === '1' });
+    return ok({ pack: fresh, packSize: PACK_SIZE, ready: fresh.status === 'ready' });
+  }
+
+  if (sp.get('format') === 'zip') {
     // Serve-first: build the ZIP from whatever exists NOW (downloads must not
     // block on generation). Only a completely missing pack triggers the heal.
     let cur = pack;
