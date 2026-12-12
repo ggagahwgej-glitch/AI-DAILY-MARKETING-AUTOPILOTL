@@ -449,6 +449,10 @@ async function generatePackInner(
           await fs.writeFile(path.join(AUDIO_DIR, fileName), result.value.audio);
           voiceRel = path.join('audio', fileName);
           await log('pack', `Pack voiceover generated via ${result.value.provider}`, 'success');
+        } else {
+          await persistPack((p) => {
+            p.errors.push('Voiceover unavailable (TTS providers failed) — video is silent this run.');
+          }, date);
         }
       } catch (err) {
         await persistPack((p) => {
@@ -485,6 +489,10 @@ async function generatePackInner(
         subtitles: db0.settings.video.subtitles,
         sourceMode: 'product',
         sceneOverrides,
+        onProgress: (msg) =>
+          persistPack((p) => {
+            p.progress = msg;
+          }, date),
       });
       videoRel = res.relPath;
       videoDur = res.durationSec;

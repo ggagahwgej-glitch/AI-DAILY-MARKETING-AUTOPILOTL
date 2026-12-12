@@ -26,7 +26,7 @@ export async function resolveFfmpeg(): Promise<string> {
   return 'ffmpeg'; // hope it is on PATH (production containers)
 }
 
-export function runFfmpeg(args: string[], timeoutMs = 240000): Promise<{ code: number; stderr: string }> {
+export function runFfmpeg(args: string[], timeoutMs = 150000): Promise<{ code: number; stderr: string }> {
   return new Promise((resolve, reject) => {
     void resolveFfmpeg().then((bin) => {
       const proc = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
@@ -225,6 +225,8 @@ interface AssembleOptions {
    * back to the normal product/poster source logic.
    */
   sceneOverrides?: ({ imageAbsPath?: string | null; isPoster?: boolean } | null | undefined)[];
+  /** Called before each scene renders — lets the caller write progress + heartbeat. */
+  onProgress?: (msg: string) => Promise<void> | void;
 }
 
 export interface AssembleResult {
@@ -276,6 +278,9 @@ export async function assembleVideo(
     const { imgPath, isPoster } = await sceneSource(i);
     const sceneOut = path.join(workDir, `scene_${String(i).padStart(2, '0')}.mp4`);
     const frames = Math.round(dur * FPS);
+    if (opts.onProgress) {
+      await opts.onProgress(`Video scene ${i + 1}/${blueprint.scenes.length + 2} render ho raha hai…`);
+    }
 
     // Ken Burns-style motion via animated crop windows (fast, smooth, no zoompan):
     // pans and zooms cycle per scene for visual interest.
@@ -320,9 +325,9 @@ export async function assembleVideo(
       '-c:v',
       'libx264',
       '-preset',
-      'veryfast',
+      'ultrafast',
       '-crf',
-      '23',
+      '26',
       '-an',
       sceneOut,
     ];
@@ -355,9 +360,9 @@ export async function assembleVideo(
     '-c:v',
     'libx264',
     '-preset',
-    'veryfast',
+    'ultrafast',
     '-crf',
-    '23',
+    '26',
     '-an',
     endOut,
   ]);
