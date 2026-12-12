@@ -1,12 +1,9 @@
 {
   "crons": [
-    {
-      "path": "/api/cron/daily",
-      "schedule": "0 0 * * *"
-    },
-    {
-      "path": "/api/cron/daily",
-      "schedule": "45 0 * * *"
-    }
+    { "path": "/api/cron/daily", "schedule": "0 0 * * *" },
+    { "path": "/api/cron/daily", "schedule": "45 0 * * *" },
+    { "path": "/api/cron/daily", "schedule": "0 6 * * *" },
+    { "path": "/api/cron/daily", "schedule": "0 12 * * *" },
+    { "path": "/api/cron/daily", "schedule": "0 18 * * *" }
   ]
 }

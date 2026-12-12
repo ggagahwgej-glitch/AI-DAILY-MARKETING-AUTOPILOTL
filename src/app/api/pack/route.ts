@@ -21,11 +21,16 @@ export async function GET(req: NextRequest) {
   const pack = await getDailyPack();
 
   if (new URL(req.url).searchParams.get('format') === 'zip') {
-    if (!pack) return fail('No pack yet — open the Daily Pack page once to generate it.', 404);
-    await ensureDailyPack({}); // fill any missing pieces first
-    const fresh = (await getDailyPack()) ?? pack;
+    // Serve-first: build the ZIP from whatever exists NOW (downloads must not
+    // block on generation). Only a completely missing pack triggers the heal.
+    let cur = pack;
+    if (!cur) {
+      await ensureDailyPack({});
+      cur = (await getDailyPack()) ?? null;
+    }
+    if (!cur) return fail('No pack yet — open the Daily Pack page once to generate it.', 404);
     const entries: ZipEntry[] = [];
-    for (const f of packFileEntries(fresh)) {
+    for (const f of packFileEntries(cur)) {
       const abs = path.join(DATA_DIR, f.rel);
       try {
         entries.push({ name: f.name, data: await fs.readFile(abs) });
@@ -34,7 +39,7 @@ export async function GET(req: NextRequest) {
       }
     }
     // Captions as a plain-text sheet inside the ZIP too.
-    const sheet = fresh.items
+    const sheet = cur.items
       .map((it, i) => {
         const caps = it.captionVariants
           .map((v, vi) => `\n  Caption ${vi + 1} (${v.style}):\n    ${v.caption}\n    CTA: ${v.cta}\n    ${v.hashtags.join(' ')}`)
@@ -43,14 +48,14 @@ export async function GET(req: NextRequest) {
       })
       .join('\n\n');
     entries.push({
-      name: `captions/captions-${fresh.date}.txt`,
-      data: Buffer.from(`Daily Content Pack — ${fresh.date}\n${'='.repeat(50)}\n\n${sheet}\n`),
+      name: `captions/captions-${cur.date}.txt`,
+      data: Buffer.from(`Daily Content Pack — ${cur.date}\n${'='.repeat(50)}\n\n${sheet}\n`),
     });
     const zip = buildZip(entries);
     return new Response(new Uint8Array(zip), {
       headers: {
         'Content-Type': 'application/zip',
-        'Content-Disposition': `attachment; filename="daily-pack-${fresh.date}.zip"`,
+        'Content-Disposition': `attachment; filename="daily-pack-${cur.date}.zip"`,
       },
     });
   }

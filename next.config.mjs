@@ -5,8 +5,8 @@ const nextConfig = {
   serverExternalPackages: ['@napi-rs/canvas', 'ffmpeg-static', 'pdfkit'],
   // The PDF font file must be shipped with the serverless functions.
   outputFileTracingIncludes: {
-    '/api/pack': ['./src/lib/fonts/**'],
-    '/api/cron/daily': ['./src/lib/fonts/**'],
+    '/api/pack': ['./src/lib/fonts/**', './node_modules/pdfkit/js/data/**'],
+    '/api/cron/daily': ['./src/lib/fonts/**', './node_modules/pdfkit/js/data/**'],
   },
   experimental: {
     serverActions: { bodySizeLimit: '8mb' },

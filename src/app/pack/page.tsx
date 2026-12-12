@@ -39,7 +39,14 @@ export default function PackPage() {
       const data = await res.json();
       // Never downgrade to null during polling — a cold instance may not see
       // the pack that a warm instance is generating.
-      if (data.ok && data.pack) setPack(data.pack as Pack);
+      if (data.ok && data.pack) {
+        setPack(data.pack as Pack);
+        try {
+          localStorage.setItem('dailyPackCache', JSON.stringify(data.pack));
+        } catch {
+          /* quota — fine */
+        }
+      }
     } catch {
       /* transient network — keep last state */
     }
@@ -62,8 +69,18 @@ export default function PackPage() {
     [fetchPack],
   );
 
-  // First load: auto-generate when today's pack is missing or incomplete.
+  // First load: show the last ready pack INSTANTLY from localStorage (so the
+  // page feels ready every time), then sync with the server and auto-heal.
   useEffect(() => {
+    try {
+      const cached = localStorage.getItem('dailyPackCache');
+      if (cached) {
+        const p = JSON.parse(cached) as Pack;
+        if (p && p.status === 'ready') setPack((cur) => cur ?? p);
+      }
+    } catch {
+      /* ignore */
+    }
     void (async () => {
       await fetchPack();
       if (!startedRef.current) {
@@ -157,7 +174,8 @@ export default function PackPage() {
                 <span className="text-3xl">🎬</span>
                 <span className="font-semibold">Download Video</span>
                 <span className="text-xs opacity-80">
-                  {pack.videoDurationSec ?? '?'}s · 5 products · 1080×1920{pack.voiceoverRelPath ? ' · voiceover' : ''}
+                  {pack.videoDurationSec ?? '?'}s · 9:16 short — YouTube/IG/FB ready
+                  {pack.voiceoverRelPath ? ' · voiceover' : ''}
                 </span>
               </a>
             ) : (

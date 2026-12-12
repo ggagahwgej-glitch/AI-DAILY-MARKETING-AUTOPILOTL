@@ -1,6 +1,7 @@
 import fs from 'fs/promises';
 import path from 'path';
 import PDFDocument from 'pdfkit';
+import { dejavuFontBuffer } from './fonts/dejavuB64';
 import {
   readDB,
   updateDB,
@@ -42,10 +43,25 @@ import { streamElements, ttsmaker, type VoiceOutput } from './providers/voice';
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const PACK_SIZE = 5;
-const PACK_PDF_FONTS = [
-  path.join(process.cwd(), 'src/lib/fonts/DejaVuSans.ttf'),
-  '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
-];
+const PACK_PDF_FONTS: string[] = []; // font comes from base64 bytes (dejavuB64.ts) — no fs paths
+
+// pdfkit's constructor EAGERLY loads its built-in Helvetica AFM file via fs —
+// impossible once pdfkit is bundled into a serverless function ("Cannot load
+// the standard font 'Helvetica'" crash). Redirect every standard-font request
+// to the embedded DejaVuSans bytes so the PDF works in ANY bundling.
+let pdfFontPatched = false;
+function patchPdfkitFonts(): void {
+  if (pdfFontPatched) return;
+  pdfFontPatched = true;
+  const proto = PDFDocument.prototype as unknown as { font: (...args: unknown[]) => unknown };
+  const orig = proto.font;
+  proto.font = function (this: unknown, src: unknown, ...rest: unknown[]) {
+    if (typeof src === 'string' && ['Helvetica', 'Courier', 'Times-Roman'].includes(src)) {
+      src = dejavuFontBuffer();
+    }
+    return orig.call(this, src, ...rest);
+  };
+}
 
 async function fileExists(p: string): Promise<boolean> {
   try {
@@ -118,14 +134,14 @@ function buildPackBlueprint(products: Product[], siteName: string): VideoBluepri
     transition: 'fade',
   });
 
-  scenes.push(mk(5, `Today's 5 Finds · ${shortName(siteName, 28)}`, 'Branded intro card for the daily picks'));
+  scenes.push(mk(4, `Today's 5 Finds · ${shortName(siteName, 28)}`, 'Branded intro card for the daily picks'));
   for (const p of products) {
     const price = priceText(p);
     scenes.push(
       mk(10, `${shortName(p.name)}${price ? ` · ${price}` : ''}`, `Real product photo showcase: ${p.name}`),
     );
   }
-  scenes.push(mk(6, `${shortName(siteName, 28)} · Shop now`, 'Closing call-to-action card'));
+  scenes.push(mk(5, `${shortName(siteName, 28)} · Shop now`, 'Closing call-to-action card'));
 
   const price = (p: Product) => (priceText(p) ? ` at ${priceText(p)}` : '');
   const voiceoverScript =
@@ -153,7 +169,10 @@ async function buildPackPdf(
   db: Database,
   outPath: string,
 ): Promise<void> {
-  const doc = new PDFDocument({ size: 'A4', margin: 46, bufferPages: true });
+  const doc = (() => {
+    patchPdfkitFonts();
+    return new PDFDocument({ size: 'A4', margin: 46, bufferPages: true });
+  })();
   const chunks: Buffer[] = [];
   doc.on('data', (c: Buffer) => chunks.push(c));
   const finished = new Promise<void>((resolve, reject) => {
@@ -161,20 +180,16 @@ async function buildPackPdf(
     doc.on('error', reject);
   });
 
-  // Unicode font (₹, accents) when available; Helvetica fallback is ASCII-safe.
-  let unicode = false;
-  for (const cand of PACK_PDF_FONTS) {
-    try {
-      await fs.access(cand);
-      doc.registerFont('body', cand);
-      doc.font('body');
-      unicode = true;
-      break;
-    } catch {
-      /* try next */
-    }
+  // The font MUST load from a Buffer: pdfkit bundled into a serverless function
+  // cannot read standard fonts (Helvetica) nor resolve fs paths — both throw.
+  // The embedded DejaVuSans bytes make the PDF work in ANY bundling (₹ included).
+  try {
+    doc.registerFont('body', dejavuFontBuffer());
+    doc.font('body');
+  } catch (err) {
+    throw new Error(`PDF font unavailable: ${(err as Error).message}`);
   }
-  const safe = (t: string) => (unicode ? t : t.replace(/[^\x20-\x7E\n]/g, ''));
+  const safe = (t: string) => t;
 
   const siteName = db.website.name || 'Our store';
   doc.fontSize(19).fillColor('#111').text(safe(`Daily Content Pack — ${db.website.name || ''}`.trim()));
@@ -245,8 +260,10 @@ async function buildPackPdf(
 // 'generating'. A heartbeat marks liveness so interrupted runs can be
 // detected and resumed.
 
-const VOICE_SKIP_MS = 120_000; // past this, the video ships silent
-const VIDEO_SKIP_MS = 215_000; // past this, video is deferred to the next run
+const VOICE_SKIP_MS = 60_000; // past this, the video ships silent (voice must precede video)
+// Video is NEVER skipped — it is the headline deliverable. If the run dies
+// mid-render, the next ensure resumes piece-wise with everything else cached,
+// so the video gets nearly the whole 300s window on its retry.
 
 async function persistPack(mutate: (pack: DailyPack, db: Database) => void, date: string): Promise<void> {
   await updateDB((db) => {
@@ -448,63 +465,63 @@ async function generatePackInner(
   let videoRel: string | null = pack?.videoRelPath ?? null;
   let videoDur: number | null = pack?.videoDurationSec ?? null;
   if (force || !videoRel || !(await fileExists(absOf(videoRel)))) {
-    if (elapsed() > VIDEO_SKIP_MS && !force) {
-      videoRel = null;
+    await persistPack((p) => {
+      p.progress = 'Combined video bana rahe hain (5 products, 9:16 short)…';
+    }, date);
+    try {
+      const blueprint = buildPackBlueprint(products, db0.website.name || 'our store');
+      const sceneOverrides = await Promise.all(
+        blueprint.scenes.map(async (sc, i) => {
+          if (i === 0 || i === blueprint.scenes.length - 1) return null; // intro/outro use base product images
+          const prod = products[i - 1];
+          const img = prod ? await cachedImagePath(prod, 0) : null;
+          return img ? { imageAbsPath: img } : null;
+        }),
+      );
+      const res = await assembleVideo(products[0], blueprint, db0.website, {
+        outDir: `pack-${date}`,
+        voiceoverRelPath: voiceRel,
+        musicRelPath: db0.settings.video.musicFile,
+        subtitles: db0.settings.video.subtitles,
+        sourceMode: 'product',
+        sceneOverrides,
+      });
+      videoRel = res.relPath;
+      videoDur = res.durationSec;
       await persistPack((p) => {
-        p.errors.push('Video deferred (time budget) — tap Regenerate and it will be added.');
-        p.progress = null;
+        p.videoRelPath = videoRel;
+        p.videoDurationSec = videoDur;
       }, date);
-    } else {
+      await log('pack', `Combined pack video assembled: ${res.relPath} (${res.durationSec}s)`, 'success');
+    } catch (err) {
       await persistPack((p) => {
-        p.progress = 'Combined video bana rahe hain (5 products, ~1 min)…';
+        p.errors.push(`Video failed: ${(err as Error).message} — posters + PDF are ready; auto-retry will finish the video.`);
       }, date);
-      try {
-        const blueprint = buildPackBlueprint(products, db0.website.name || 'our store');
-        const sceneOverrides = await Promise.all(
-          blueprint.scenes.map(async (sc, i) => {
-            if (i === 0 || i === blueprint.scenes.length - 1) return null; // intro/outro use base product images
-            const prod = products[i - 1];
-            const img = prod ? await cachedImagePath(prod, 0) : null;
-            return img ? { imageAbsPath: img } : null;
-          }),
-        );
-        const res = await assembleVideo(products[0], blueprint, db0.website, {
-          outDir: `pack-${date}`,
-          voiceoverRelPath: voiceRel,
-          musicRelPath: db0.settings.video.musicFile,
-          subtitles: db0.settings.video.subtitles,
-          sourceMode: 'product',
-          sceneOverrides,
-        });
-        videoRel = res.relPath;
-        videoDur = res.durationSec;
-        await persistPack((p) => {
-          p.videoRelPath = videoRel;
-          p.videoDurationSec = videoDur;
-        }, date);
-        await log('pack', `Combined pack video assembled: ${res.relPath} (${res.durationSec}s)`, 'success');
-      } catch (err) {
-        await persistPack((p) => {
-          p.errors.push(`Video failed: ${(err as Error).message} — posters + PDF are ready; tap Regenerate for the video.`);
-        }, date);
-      }
     }
   }
 
-  // Step 5 — captions + hashtags PDF
+  // Step 5 — captions + hashtags PDF (NON-FATAL: a PDF problem never blocks the video)
   let pdfRel: string | null = pack?.pdfRelPath ?? null;
   if (force || !pdfRel || !(await fileExists(absOf(pdfRel)))) {
-    await persistPack((p) => {
-      p.progress = 'Captions PDF bana rahe hain…';
-    }, date);
-    pdfRel = path.join('exports', `pack-${date}-captions.pdf`);
-    const dbNow = await readDB();
-    const itemsNow = dbNow.packs.find((p) => p.date === date)?.items ?? items;
-    await buildPackPdf(itemsNow, dbNow, absOf(pdfRel));
-    await persistPack((p) => {
-      p.pdfRelPath = pdfRel;
-    }, date);
-    await log('pack', `Captions PDF generated: ${pdfRel}`, 'success');
+    try {
+      await persistPack((p) => {
+        p.progress = 'Captions PDF bana rahe hain…';
+      }, date);
+      const pdfTarget = path.join('exports', `pack-${date}-captions.pdf`);
+      const dbNow = await readDB();
+      const itemsNow = dbNow.packs.find((p) => p.date === date)?.items ?? items;
+      await buildPackPdf(itemsNow, dbNow, absOf(pdfTarget));
+      pdfRel = pdfTarget;
+      await persistPack((p) => {
+        p.pdfRelPath = pdfTarget;
+      }, date);
+      await log('pack', `Captions PDF generated: ${pdfTarget}`, 'success');
+    } catch (err) {
+      pdfRel = null;
+      await persistPack((p) => {
+        p.errors.push(`PDF failed: ${(err as Error).message} — video + posters + captions are still ready; auto-retry will add the PDF.`);
+      }, date);
+    }
   }
 
   // Step 6 — promotion records (drives the no-repeat memory + old pages)
