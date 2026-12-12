@@ -1,7 +1,7 @@
 import { spawn } from 'child_process';
 import fs from 'fs/promises';
 import path from 'path';
-import { createCanvas, loadImage } from '@napi-rs/canvas';
+import { createCanvas, loadImage, GlobalFonts } from '@napi-rs/canvas';
 import type { Product, VideoBlueprint, WebsiteConfig } from '../types';
 import { VIDEO_DIR, CACHE_DIR, hashId, fileExists } from '../store';
 import { domainOf } from '../scanner/fetcher';
@@ -93,6 +93,54 @@ async function resolveFont(): Promise<string> {
     if (await fileExists(p)) return p;
   }
   return FONT_CANDIDATES[FONT_CANDIDATES.length - 1];
+}
+
+/**
+ * Bake a scene text overlay to a transparent PNG with canvas. ffmpeg-static has
+ * no drawtext filter, so text travels as pixels and is composited with the
+ * always-available `overlay` filter.
+ */
+async function makeTextOverlayPng(text: string, outPath: string): Promise<void> {
+  // Register the bundled font so canvas text renders on ANY machine.
+  try {
+    GlobalFonts.registerFromPath(path.join(process.cwd(), 'src/lib/fonts/DejaVuSans.ttf'), 'DejaVuSans');
+  } catch {
+    /* already registered */
+  }
+  const lines = wrapOverlay(text, 30).split('\n').slice(0, 3);
+  const fontSize = 58;
+  const lineH = Math.round(fontSize * 1.3);
+  const padX = 34;
+  const padY = 30;
+  const canvasW = 940;
+  const canvasH = padY * 2 + lines.length * lineH;
+  const c = createCanvas(canvasW, canvasH);
+  const ctx = c.getContext('2d');
+  ctx.font = `700 ${fontSize}px DejaVuSans, sans-serif`;
+  // measure widest line for the box
+  let textW = 0;
+  for (const ln of lines) textW = Math.max(textW, ctx.measureText(ln).width);
+  const boxW = Math.min(canvasW, Math.ceil(textW) + padX * 2);
+  const boxX = Math.round((canvasW - boxW) / 2);
+  // rounded dark card
+  const r = 26;
+  ctx.fillStyle = 'rgba(11, 14, 23, 0.82)';
+  ctx.beginPath();
+  ctx.moveTo(boxX + r, 0);
+  ctx.arcTo(boxX + boxW, 0, boxX + boxW, canvasH, r);
+  ctx.arcTo(boxX + boxW, canvasH, boxX, canvasH, r);
+  ctx.arcTo(boxX, canvasH, boxX, 0, r);
+  ctx.arcTo(boxX, 0, boxX + boxW, 0, r);
+  ctx.closePath();
+  ctx.fill();
+  // white text, centered
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  lines.forEach((ln, li) => {
+    ctx.fillText(ln, canvasW / 2, padY + lineH * li + lineH / 2, boxW - padX * 2);
+  });
+  await fs.writeFile(outPath, c.toBuffer('image/png'));
 }
 
 export async function cachedImagePath(product: Product, index: number): Promise<string | null> {
@@ -303,38 +351,54 @@ export async function assembleVideo(
     ][i % 5];
 
     const overlayText = wrapOverlay(scene.textOverlay);
-    const drawText =
-      `drawtext=fontfile='${font}':text='${escDrawText(overlayText)}':fontcolor=white:fontsize=72:` +
-      `box=1:boxcolor=0x0b0e17cc:boxborderw=28:x=(w-text_w)/2:y=h-700:` +
-      `enable='between(t,0.6,${(dur - 0.4).toFixed(2)})'`;
-    // Poster scenes already carry their own typography — no extra overlay
-    const textVf = isPoster ? '' : `,${drawText}`;
+    // Text overlay is BAKED to a PNG with canvas and composited via the core
+    // `overlay` filter. ffmpeg-static is built WITHOUT the drawtext filter
+    // (live-verified: "No such filter: 'drawtext'") — and this also removes
+    // every drawtext quoting hazard. The overlay fades in/out in place of the
+    // old enable='between(t,…)' timing.
+    const textInput: string[] = [];
+    let textChain = '';
+    if (!isPoster && overlayText.trim()) {
+      const ovPng = path.join(workDir, `text_${String(i).padStart(2, '0')}.png`);
+      await makeTextOverlayPng(overlayText, ovPng);
+      textInput.push('-loop', '1', '-t', String(dur), '-i', ovPng);
+      const tIn = 0.6;
+      const tOut = Math.max(tIn + 0.6, dur - 0.4);
+      textChain =
+        `;[1:v]format=rgba,fade=t=in:st=${tIn.toFixed(2)}:d=0.3,fade=t=out:st=${(tOut - 0.3).toFixed(2)}:d=0.3[tov]` +
+        `;[base][tov]overlay=(W-w)/2:H-760:shortest=0,format=yuv420p[outv]`;
+    }
 
     const input = imgPath
       ? ['-loop', '1', '-t', String(dur), '-i', imgPath]
       : ['-f', 'lavfi', '-t', String(dur), '-i', `color=c=0x12142b:s=1080x1920:rate=${FPS}`];
 
-    const vf = imgPath
+    const motionChain = imgPath
       ? `scale=1350:2400:force_original_aspect_ratio=increase,crop=1350:2400,${motionVf},` +
-        `fade=t=in:st=0:d=0.35,fade=t=out:st=${(dur - 0.35).toFixed(2)}:d=0.35${textVf},format=yuv420p`
-      : `fade=t=in:st=0:d=0.35,fade=t=out:st=${(dur - 0.35).toFixed(2)}:d=0.35${textVf},format=yuv420p`;
+        `fade=t=in:st=0:d=0.35,fade=t=out:st=${(dur - 0.35).toFixed(2)}:d=0.35`
+      : `fade=t=in:st=0:d=0.35,fade=t=out:st=${(dur - 0.35).toFixed(2)}:d=0.35`;
 
-    const args = [
-      '-y',
-      ...input,
-      '-vf',
-      vf,
-      '-r',
-      String(FPS),
-      '-c:v',
-      'libx264',
-      '-preset',
-      'ultrafast',
-      '-crf',
-      '26',
-      '-an',
-      sceneOut,
-    ];
+    const args = textChain
+      ? [
+          '-y',
+          ...input,
+          ...textInput,
+          '-filter_complex',
+          `[0:v]${motionChain}[base]${textChain}`,
+          '-map',
+          '[outv]',
+          '-r',
+          String(FPS),
+          '-c:v',
+          'libx264',
+          '-preset',
+          'ultrafast',
+          '-crf',
+          '26',
+          '-an',
+          sceneOut,
+        ]
+      : ['-y', ...input, '-vf', `${motionChain},format=yuv420p`, '-r', String(FPS), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '26', '-an', sceneOut];
     const res = await runFfmpeg(args);
     if (res.code !== 0) {
       logLines.push(`scene ${i + 1} failed: ${res.stderr.slice(-400)}`);
@@ -421,45 +485,14 @@ export async function assembleVideo(
     filters.push(`anullsrc=channel_layout=stereo:sample_rate=44100[si]`);
   }
 
-  // Burn scene-synced subtitles from the voiceover script (before the end card)
-  if (opts.subtitles && blueprint.voiceoverScript) {
-    const chunks = splitScript(blueprint.voiceoverScript, blueprint.scenes.length + 1);
-    let t = 0.6;
-    const total = blueprint.scenes.reduce((s, sc) => s + Math.max(3, sc.durationSec - XF), 0);
-    chunks.forEach((chunk, ci) => {
-      const start = t;
-      const end = Math.min(total - 0.3, t + (total / chunks.length) * 0.92);
-      if (chunk.trim()) {
-        filters.push(
-          `[0:v]drawtext=fontfile='${font}':text='${escDrawText(wrapOverlay(chunk, 26))}':` +
-            `fontcolor=white:fontsize=52:box=1:boxcolor=0x000000AA:boxborderw=18:` +
-            `x=(w-text_w)/2:y=h-320:enable='between(t,${start.toFixed(2)},${end.toFixed(2)})'[v${ci}]`,
-        );
-      }
-      t = end + 0.15;
-    });
-    // chain the subtitle overlays
-    if (chunks.length > 0 && filters.some((f) => f.includes('drawtext'))) {
-      const subIdx = filters.map((f, i) => (f.includes('drawtext') ? i : -1)).filter((i) => i >= 0);
-      let prev = '[0:v]';
-      subIdx.forEach((fi, k) => {
-        const tag = `[v${k}]`;
-        filters[fi] = filters[fi].replace('[0:v]', prev).replace(/\[v\d+\]$/, tag);
-        prev = tag;
-      });
-      filters.push(`${prev}copy[vout]`);
-    } else {
-      filters.push(`[0:v]copy[vout]`);
-    }
-  } else {
-    filters.push(`[0:v]copy[vout]`);
-  }
-
+  // Scene text is already composited per-scene via canvas overlays. ffmpeg-static
+  // has NO drawtext filter (live-verified), so there is no final burn-in pass —
+  // the video stream is copied and only audio is mixed: near-instant.
   args.push('-filter_complex', filters.join(';'));
-  args.push('-map', '[vout]');
+  args.push('-map', '0:v');
   if (mixParts.length > 0) args.push('-map', '[aout]');
   else args.push('-map', '[si]', '-shortest');
-  args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', '-r', String(FPS), finalPath);
+  args.push('-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', finalPath);
 
   const finalRes = await runFfmpeg(args);
   if (finalRes.code !== 0) throw new Error(`FFmpeg final render failed: ${finalRes.stderr.slice(-600)}`);
