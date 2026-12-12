@@ -1,6 +1,7 @@
 import { ensureDailyPack } from '@/lib/dailyPack';
 import { updateDB, log } from '@/lib/store';
 import { ok, fail } from '@/lib/api';
+import { after } from 'next/server';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -34,16 +35,21 @@ export async function GET(req: Request) {
     // renders 5 posters, assembles ONE combined video with voiceover, and
     // builds the captions PDF. Idempotent — the safety cron re-run only fills
     // missing pieces. Nothing is ever auto-published.
-    const pack = await ensureDailyPack({});
-    await updateDB((db) => {
-      db.settings.lastAutomationRun = new Date().toISOString();
-      return undefined;
+    // Runs via after() so the pipeline completes even if the cron HTTP client
+    // cuts the connection — the pack is generated in the true background.
+    after(async () => {
+      try {
+        const pack = await ensureDailyPack({});
+        await updateDB((db) => {
+          db.settings.lastAutomationRun = new Date().toISOString();
+          return undefined;
+        });
+        await log('cron', `Daily pack ${pack.date}: ${pack.status} (${pack.productIds.length} products, video ${pack.videoDurationSec ?? '?'}s)`, pack.status === 'ready' ? 'success' : 'warn');
+      } catch (err) {
+        await log('cron', `Daily pack cron failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
+      }
     });
-    await log('cron', `Daily pack ${pack.date}: ${pack.status} (${pack.productIds.length} products, video ${pack.videoDurationSec ?? '?'}s)`, pack.status === 'ready' ? 'success' : 'warn');
-    return ok({
-      message: `Daily pack ${pack.date} is ${pack.status}: ${pack.productIds.length} products, ${pack.items.length} posters, video ${pack.videoDurationSec ?? '?'}s, PDF ${pack.pdfRelPath ? 'ready' : 'missing'}. Download from /pack (never auto-published).`,
-      pack,
-    });
+    return ok({ message: 'Daily pack generation started in the background (runs to completion even with no client attached).' });
   } catch (err) {
     await log('cron', `Daily pack cron failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
     return fail(err instanceof Error ? err.message : String(err));

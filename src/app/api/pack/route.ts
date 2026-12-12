@@ -1,6 +1,6 @@
 import fs from 'fs/promises';
 import path from 'path';
-import { NextRequest } from 'next/server';
+import { NextRequest, after } from 'next/server';
 import { readDB, DATA_DIR } from '@/lib/store';
 import { ensureDailyPack, getDailyPack, packFileEntries, PACK_SIZE } from '@/lib/dailyPack';
 import { buildZip, type ZipEntry } from '@/lib/zip';
@@ -21,11 +21,15 @@ export async function GET(req: NextRequest) {
   const pack = await getDailyPack();
   const sp = new URL(req.url).searchParams;
 
-  // ?ensure=1 — synchronously generate whatever is missing, return the final
-  // state (live end-to-end test trigger; same work as POST {action:'ensure'}).
+  // ?ensure=1 — kick generation into the BACKGROUND and return immediately.
+  // `after()` keeps the function alive AFTER the response is sent, so the
+  // pipeline completes even if the tab closes or the client disconnects —
+  // this is what makes the pack ready when the user comes back. (?force=1
+  // regenerates everything.)
   if (sp.get('ensure') === '1') {
-    const fresh = await ensureDailyPack({ force: sp.get('force') === '1' });
-    return ok({ pack: fresh, packSize: PACK_SIZE, ready: fresh.status === 'ready' });
+    const force = sp.get('force') === '1';
+    after(() => ensureDailyPack({ force }));
+    return ok({ started: true, force, pack: pack ?? null, packSize: PACK_SIZE, ready: pack?.status === 'ready' });
   }
 
   if (sp.get('format') === 'zip') {
@@ -79,8 +83,11 @@ export async function POST(req: Request) {
   try {
     const body = (await req.json().catch(() => ({}))) as { action?: string };
     const force = body.action === 'regenerate';
-    const pack = await ensureDailyPack({ force });
-    return ok({ message: `Daily pack ${pack.date} is ${pack.status}.`, pack });
+    // Background generation via after() — survives tab close / client
+    // disconnect (the function keeps running until the pipeline finishes).
+    after(() => ensureDailyPack({ force }));
+    const current = await getDailyPack();
+    return ok({ started: true, force, message: 'Generation started in the background.', pack: current ?? null });
   } catch (err) {
     return fail(err instanceof Error ? err.message : String(err), 500);
   }
