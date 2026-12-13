@@ -162,7 +162,7 @@ async function makeTextOverlayPng(
     const bw = ctx.measureText(extra.brand).width + 96;
     const bh = 78;
     const bx = W - 72 - bw;
-    const by = 108;
+    const by = 300; // safe zone — below the Reels/Shorts top UI strip
     ctx.fillStyle = 'rgba(10, 13, 22, 0.55)';
     roundRect(bx, by, bw, bh, bh / 2);
     ctx.fill();
@@ -194,7 +194,7 @@ async function makeTextOverlayPng(
   const hasHighlight = !!extra?.highlight;
   const priceRowH = extra?.price ? 104 : 0;
   const cardH = 44 + priceRowH + rawLines.length * lineH + (hasHighlight ? 58 : 0) + 30;
-  const cardY = H - 148 - cardH;
+  const cardY = H - 400 - cardH; // safe zone — clear of the bottom UI strip
 
   ctx.fillStyle = 'rgba(10, 13, 22, 0.88)';
   roundRect(marginX, cardY, cardW, cardH, 34);
@@ -359,6 +359,15 @@ export async function cachedImagePath(product: Product, index: number): Promise<
 
 /** Render the branded CTA end card as a PNG (real product thumbnail if available). */
 async function renderEndCard(product: Product, config: WebsiteConfig, outPath: string): Promise<void> {
+  // Register display fonts — the end card may render before any overlay has.
+  try {
+    GlobalFonts.registerFromPath(path.join(process.cwd(), 'src/lib/fonts/DejaVuSans.ttf'), 'DejaVuSans');
+    GlobalFonts.registerFromPath(path.join(process.cwd(), 'node_modules/@expo-google-fonts/poppins/700Bold/Poppins_700Bold.ttf'), 'Poppins');
+    GlobalFonts.registerFromPath(path.join(process.cwd(), 'node_modules/@expo-google-fonts/inter/400Regular/Inter_400Regular.ttf'), 'Inter');
+    GlobalFonts.registerFromPath(path.join(process.cwd(), 'node_modules/@expo-google-fonts/inter/700Bold/Inter_700Bold.ttf'), 'Inter');
+  } catch {
+    /* floor font */
+  }
   const W = 1080;
   const H = 1920;
   const canvas = createCanvas(W, H);
@@ -405,7 +414,7 @@ async function renderEndCard(product: Product, config: WebsiteConfig, outPath: s
   ctx.font = '700 72px Poppins, sans-serif';
   ctx.textAlign = 'center';
   const nameLines = wrapChars(product.name, 18).slice(0, 2);
-  let ty = H * 0.52;
+  let ty = H * 0.47; // keeps CTA + URL clear of the bottom UI safe zone
   for (const line of nameLines) {
     ctx.fillText(line, W / 2, ty);
     ty += 88;
@@ -522,7 +531,8 @@ export async function assembleVideo(
   const sceneFiles: string[] = [];
   for (let i = 0; i < blueprint.scenes.length; i++) {
     const scene = blueprint.scenes[i];
-    const dur = Math.max(3, scene.durationSec - XF); // overlap margin for fades
+    // Exact beat-synced length (scene durations are whole beats of the music).
+    const dur = Math.max(0.5, scene.durationSec);
     let { imgPath, isPoster } = await sceneSource(i);
     const isTitleCard = Boolean((scene as { titleCard?: boolean }).titleCard);
     if (isTitleCard) {
@@ -538,20 +548,23 @@ export async function assembleVideo(
     }
 
     // Ken Burns-style motion via animated crop windows (fast, smooth, no zoompan):
-    // pans and zooms cycle per scene for visual interest.
+    // pans and zooms cycle per scene for visual interest. Every move uses a
+    // smoothstep ease (fast start, gentle settle) — the "graph editor" curve
+    // that kills robotic linear motion.
     const D = dur;
+    const E = `pow(t/${D},2)*(3-2*t/${D})`; // smoothstep(t/D)
     const motionVf = [
-      // 0: pan left → right
-      `crop=1080:1920:x='(iw-1080)*t/${D}':y='(ih-1920)/2'`,
-      // 1: pan right → left
-      `crop=1080:1920:x='(iw-1080)*(1-t/${D})':y='(ih-1920)/2'`,
-      // 2: pan top → bottom
-      `crop=1080:1920:x='(iw-1080)/2':y='(ih-1920)*t/${D}'`,
+      // 0: pan left → right (eased)
+      `crop=1080:1920:x='(iw-1080)*${E}':y='(ih-1920)/2'`,
+      // 1: pan right → left (eased)
+      `crop=1080:1920:x='(iw-1080)*(1-${E})':y='(ih-1920)/2'`,
+      // 2: pan top → bottom (eased)
+      `crop=1080:1920:x='(iw-1080)/2':y='(ih-1920)*${E}'`,
       // 3: (handled separately via zoompan — a varying scale output size breaks
       //    the old static ffmpeg with "Error reinitializing filters")
-      `crop=1080:1920:x='(iw-1080)/2':y='(ih-1920)*t/${D}'`,
-      // 4: diagonal drift
-      `crop=1080:1920:x='(iw-1080)*t/${D}':y='(ih-1920)*(1-t/${D})'`,
+      `crop=1080:1920:x='(iw-1080)/2':y='(ih-1920)*${E}'`,
+      // 4: diagonal drift (eased)
+      `crop=1080:1920:x='(iw-1080)*${E}':y='(ih-1920)*(1-${E})'`,
     ][i % 5];
 
     const overlayText = wrapOverlay(scene.textOverlay);
@@ -568,19 +581,25 @@ export async function assembleVideo(
         brand: config.name || undefined,
       });
       textInput.push('-loop', '1', '-t', String(dur), '-i', ovPng);
-      const tIn = 0.25;
-      const tOut = Math.max(tIn + 0.5, dur - 0.35);
+      // Text animation: quick ease-out slide-up + fade in. On fast beat cuts the
+      // text RIDES the cut (no fade-out — the edit removes it, punchier); only
+      // longer holds fade out gently.
+      const tIn = 0.2;
+      const slide = `70*(1-pow(min(1,t/0.30),2)*(3-2*min(1,t/0.30)))`;
+      const fadeOut = dur >= 1.5 ? `,fade=t=out:st=${(dur - 0.25).toFixed(2)}:d=0.25` : '';
       textChain =
-        `;[1:v]format=rgba,fade=t=in:st=${tIn.toFixed(2)}:d=0.25,fade=t=out:st=${(tOut - 0.25).toFixed(2)}:d=0.25[tov]` +
-        `;[base][tov]overlay=0:0:shortest=0,format=yuv420p[outv]`;
+        `;[1:v]format=rgba,fade=t=in:st=${tIn.toFixed(2)}:d=0.2${fadeOut}[tov]` +
+        `;[base][tov]overlay=x=0:y='${slide}':eval=frame:shortest=0,format=yuv420p[outv]`;
     }
 
     const input = imgPath
       ? ['-loop', '1', '-t', String(dur), '-i', imgPath]
       : ['-f', 'lavfi', '-t', String(dur), '-i', `color=c=0x12142b:s=1080x1920:rate=${FPS}`];
 
-    // Color grade kills the washed-out ("fika") look: richer saturation + contrast.
-    const grade = 'eq=saturation=1.30:contrast=1.12:brightness=0.012';
+    // Color grade kills the washed-out ("fika") look: richer saturation +
+    // contrast, a soft vignette focuses the eye on the subject, and a whisper
+    // of film grain unifies mixed-source photos into one aesthetic.
+    const grade = 'eq=saturation=1.30:contrast=1.12:brightness=0.012,vignette=PI/5.5,noise=alls=5';
     // Hard cuts between beats keep the edit punchy; only 'fade' scenes dip to black.
     const cut = (scene.transition ?? '').toLowerCase().includes('cut');
     const fades = cut
@@ -589,9 +608,10 @@ export async function assembleVideo(
     // Scene 4 of every 5 gets a real zoom-in via zoompan (FIXED output size —
     // a per-frame varying scale output breaks the old static ffmpeg).
     const isZoomScene = imgPath !== null && i % 5 === 3;
+    const zoomEase = `pow(on/${frames},2)*(3-2*on/${frames})`;
     const motionChain = imgPath
       ? isZoomScene
-        ? `scale=2160:3840:force_original_aspect_ratio=increase,crop=2160:3840,zoompan=z='min(1.06,1+0.06*on/${frames})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=1080x1920:fps=${FPS},${grade}${fades}`
+        ? `scale=2160:3840:force_original_aspect_ratio=increase,crop=2160:3840,zoompan=z='min(1.06,1+0.06*${zoomEase})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=1080x1920:fps=${FPS},${grade}${fades}`
         : `scale=1350:2400:force_original_aspect_ratio=increase,crop=1350:2400,${motionVf},${grade}${fades}`
       : `${grade}${fades}`;
 
@@ -628,7 +648,7 @@ export async function assembleVideo(
   // ── End card scene ─────────────────────────────────────────────────────────
   const endCardPng = path.join(workDir, 'endcard.png');
   await renderEndCard(product, config, endCardPng);
-  const endDur = 3.5;
+  const endDur = 2.15; // 4 beats at 112 BPM — keep in sync with dailyPack's END_CARD_SEC
   const endOut = path.join(workDir, 'scene_end.mp4');
   const endRes = await runFfmpeg([
     '-y',
@@ -687,21 +707,23 @@ export async function assembleVideo(
 
   const filters: string[] = [];
   const mixParts: string[] = [];
-  // Real assembled length (scenes are trimmed by XF; the end card adds endDur).
-  const totalSec = blueprint.scenes.reduce((s, sc) => s + Math.max(3, sc.durationSec - XF), 0) + endDur;
-  const fadeStart = Math.max(0, totalSec - 2);
+  // Real assembled length = exact scene beats + the CTA end card.
+  const totalSec = blueprint.scenes.reduce((s, sc) => s + Math.max(0.5, sc.durationSec), 0) + endDur;
+  const fadeStart = Math.max(0, totalSec - 0.3); // tiny tail fade — the beat must stay on-grid for loops
   if (hasVoice && hasMusic) {
-    // amix without normalize halves each input — pre-boost so the voice stays
-    // clearly on top of the music bed.
-    filters.push(`[${1}:a]aresample=44100,volume=1.7[vo]`);
-    filters.push(`[${2}:a]aresample=44100,volume=0.30,afade=t=out:st=${fadeStart.toFixed(2)}:d=2[mu]`);
-    filters.push(`[vo][mu]amix=inputs=2:duration=first:dropout_transition=3[aout]`);
+    // Voice rides above the bed; sidechain ducking drops the music while the
+    // voice speaks (the professional "audio ducking" move). Voice-only gets the
+    // 200ms headroom delay — the MUSIC stays locked at t=0 so beats sync with cuts.
+    filters.push(`[${1}:a]aresample=44100,volume=1.7,adelay=200|200[vo]`);
+    filters.push(`[${2}:a]aresample=44100,volume=0.30[mu]`);
+    filters.push(`[mu][vo]sidechaincompress=threshold=0.06:ratio=10:attack=25:release=350[mud]`);
+    filters.push(`[vo][mud]amix=inputs=2:duration=first:dropout_transition=3[aout]`);
     mixParts.push('[aout]');
   } else if (hasVoice) {
-    filters.push(`[${1}:a]aresample=44100,apad[aout]`);
+    filters.push(`[${1}:a]aresample=44100,apad,adelay=200|200[aout]`);
     mixParts.push('[aout]');
   } else if (hasMusic) {
-    filters.push(`[${1}:a]aresample=44100,volume=0.30,afade=t=out:st=${fadeStart.toFixed(2)}:d=2[aout]`);
+    filters.push(`[${1}:a]aresample=44100,volume=0.30,afade=t=out:st=${fadeStart.toFixed(2)}:d=0.3[aout]`);
     mixParts.push('[aout]');
   } else {
     filters.push(`anullsrc=channel_layout=stereo:sample_rate=44100[si]`);
@@ -725,7 +747,7 @@ export async function assembleVideo(
   const stat = await fs.stat(finalPath);
   // Scene clips are trimmed by the fade-overlap margin (XF) before concatenation
   const durationSec =
-    blueprint.scenes.reduce((s, sc) => s + Math.max(3, sc.durationSec - XF), 0) + endDur;
+    blueprint.scenes.reduce((s, sc) => s + Math.max(0.5, sc.durationSec), 0) + endDur;
 
   return {
     videoPath: finalPath,

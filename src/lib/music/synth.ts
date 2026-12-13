@@ -1,28 +1,34 @@
 /**
- * Procedural background music synthesizer — renders a royalty-free beat as a
- * 16-bit stereo WAV entirely in JS (no samples, no licensing surface).
+ * Procedural background music + sound-design synthesizer — renders a
+ * royalty-free beat and micro SFX (impact / whoosh / pop / riser) as a 16-bit
+ * stereo WAV entirely in JS. No samples, no licensing surface.
  *
- * Style: light upbeat lo-fi pop for social reels — soft kick, clap, hats,
- * a round bassline and warm chord pads over an Am–F–C–G progression.
+ * The beat runs on a fixed grid (default 112 BPM) so the edit can cut ON the
+ * beat: scene durations are whole beat multiples and SFX are placed on the
+ * same grid → photo changes land exactly on kick/hat hits (retention trick).
  */
+
+export interface SfxEvent {
+  /** seconds from track start (should sit on the beat grid) */
+  t: number;
+  type: 'impact' | 'whoosh' | 'pop' | 'riser';
+}
 
 export interface MusicOptions {
   durationSec?: number;
   bpm?: number;
   /** 0..1 master peak (default 0.82) */
   peak?: number;
+  /** micro sound-design events mixed over the beat */
+  sfx?: SfxEvent[];
 }
+
+export const BPM = 112;
+export const BEAT = 60 / BPM; // 0.5357s
 
 const SR = 44100;
 
-// Am – F – C – G, one bar each, looping. Frequencies: A2, F2, C3, G2 roots.
-const PROG = [
-  { root: 110.0, third: 130.81, fifth: 164.81 }, // Am
-  { root: 87.31, third: 103.83, fifth: 130.81 }, // F
-  { root: 98.0, third: 123.47, fifth: 146.83 }, // C/G voicing (root G2? no — C)
-  { root: 98.0, third: 123.47, fifth: 146.83 }, // G
-];
-// Fix chord 3 to C: root C3=130.81? Use lower voicings for pads:
+// Am – F – C – G, one bar each, looping.
 const CHORDS = [
   { root: 55.0, pad: [220.0, 261.63, 329.63] }, // Am (A1 root, A3 C4 E4)
   { root: 43.65, pad: [174.61, 220.0, 261.63] }, // F (F1, F3 A3 C4)
@@ -54,7 +60,7 @@ function noise(seedRef: { s: number }): number {
 
 export function generateMusicWav(opts: MusicOptions = {}): Buffer {
   const durationSec = opts.durationSec ?? 40;
-  const bpm = opts.bpm ?? 112;
+  const bpm = opts.bpm ?? BPM;
   const peak = opts.peak ?? 0.82;
   const beat = 60 / bpm;
   const bar = beat * 4;
@@ -85,7 +91,6 @@ export function generateMusicWav(opts: MusicOptions = {}): Buffer {
       chord.pad.forEach((f, k) => {
         v += Math.sin(2 * Math.PI * f * t + k * 0.7) * (0.16 / (k + 1.6));
       });
-      // gentle stereo width
       add(idx, v * e * 0.9, v * e * 1.0);
     }
 
@@ -141,7 +146,50 @@ export function generateMusicWav(opts: MusicOptions = {}): Buffer {
     }
   }
 
-  // ── Master: soft clip + normalize + short fades ──
+  // ── Micro SFX (whoosh / pop / impact / riser) on the same grid ──
+  for (const ev of opts.sfx ?? []) {
+    const s0 = Math.round(ev.t * SR);
+    if (ev.type === 'impact') {
+      // deep boom + transient crack — the hook "sound drop"
+      for (let s = 0; s < 0.55 * SR; s++) {
+        const t = s / SR;
+        const e = Math.exp(-t * 7.5);
+        const v = (Math.sin(2 * Math.PI * (58 - 26 * t) * t) * 0.85 + noise(seed) * Math.exp(-t * 40) * 0.35) * e * 0.85;
+        add(s0 + s, v, v);
+      }
+    } else if (ev.type === 'whoosh') {
+      // band-swept noise — transition air
+      for (let s = 0; s < 0.38 * SR; s++) {
+        const t = s / SR;
+        const e = Math.sin((Math.PI * t) / 0.38); // swell in+out
+        const n = noise(seed);
+        const sweep = Math.sin(2 * Math.PI * (1400 + 2200 * (t / 0.38)) * t) * 0.35;
+        const v = (n * 0.55 + sweep) * e * 0.30;
+        add(s0 + s, v * 1.15, v * 0.85);
+      }
+    } else if (ev.type === 'pop') {
+      // tiny pitch-drop blip — text/price reveal tick
+      for (let s = 0; s < 0.09 * SR; s++) {
+        const t = s / SR;
+        const f = 780 * Math.exp(-t * 16) + 260;
+        const e = Math.exp(-t * 28);
+        const v = Math.sin(2 * Math.PI * f * t) * e * 0.32;
+        add(s0 + s, v * 0.9, v * 1.0);
+      }
+    } else if (ev.type === 'riser') {
+      // noise swell + upward sweep — pre-payoff tension
+      for (let s = 0; s < 0.85 * SR; s++) {
+        const t = s / SR;
+        const p = t / 0.85;
+        const e = p * p;
+        const sweep = Math.sin(2 * Math.PI * (220 + 620 * p) * t) * 0.4;
+        const v = (noise(seed) * 0.4 + sweep) * e * 0.34;
+        add(s0 + s, v, v * 1.1);
+      }
+    }
+  }
+
+  // ── Master: soft clip + normalize + tiny edge fades (loop-friendly) ──
   let maxAbs = 0;
   for (let i = 0; i < totalSamples; i++) {
     L[i] = Math.tanh(L[i] * 1.25);
@@ -149,8 +197,8 @@ export function generateMusicWav(opts: MusicOptions = {}): Buffer {
     maxAbs = Math.max(maxAbs, Math.abs(L[i]), Math.abs(R[i]));
   }
   const g = maxAbs > 0 ? peak / maxAbs : 1;
-  const fadeIn = Math.round(0.8 * SR);
-  const fadeOut = Math.round(1.6 * SR);
+  const fadeIn = Math.round(0.12 * SR);
+  const fadeOut = Math.round(0.25 * SR);
   for (let i = 0; i < totalSamples; i++) {
     let f = 1;
     if (i < fadeIn) f = i / fadeIn;

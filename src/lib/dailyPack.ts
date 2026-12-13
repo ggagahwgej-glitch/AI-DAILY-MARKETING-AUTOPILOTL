@@ -144,13 +144,22 @@ function buildPackBlueprint(products: Product[], siteName: string): VideoBluepri
     highlightText: extra?.highlightText,
   });
 
-  // Punchy shorts pacing: a title card, then TWO fast shots per product
-  // (name+price, then a verbatim highlight) instead of one long slow scene.
-  // The branded CTA end card is added by the assembler.
+  // ── Beat-synced shorts pacing (112 BPM → 1 beat = 0.536s) ──────────────────
+  // Every scene is a whole number of beats so cuts land ON the beat with the
+  // generated track. Rhythm: hook card (3 beats) → fast 2-beat name+price hit,
+  // 3-beat highlight hold per product → CTA end card → 2-beat loop bridge that
+  // reprises the hook card so the replay loops seamlessly.
+  const B = 60 / 112;
+  const beat = (n: number) => Math.round(B * n * 100) / 100;
+  const prices = products.map((p) => p.price?.value).filter(Boolean) as string[];
+  const hookSub = prices.length
+    ? `${prices.length} live picks · from ${prices[0]}`
+    : `Hand-picked this morning · ${shortName(siteName, 28)}`;
+
   scenes.push(
-    mk(3.2, `Today's 5 Finds`, `Branded intro title card`, {
+    mk(beat(3), `Today's 5 Finds`, `Hook title card — bold type on gradient`, {
       titleCard: true,
-      highlightText: `Hand-picked this morning · ${shortName(siteName, 28)}`,
+      highlightText: hookSub,
       transition: 'fade',
     }),
   );
@@ -158,24 +167,33 @@ function buildPackBlueprint(products: Product[], siteName: string): VideoBluepri
     const price = priceText(p);
     const highlight = (p.highlights?.[0] ?? p.description ?? '').replace(/\s+/g, ' ').trim();
     scenes.push(
-      mk(3.6, shortName(p.name, 42), `Real product photo showcase: ${p.name}`, {
+      mk(beat(2), shortName(p.name, 42), `Real product photo showcase: ${p.name}`, {
         productId: p.id,
         priceText: price || undefined,
         transition: 'fade',
       }),
-      mk(3.6, shortName(p.name, 42), `Real product photo detail: ${p.name}`, {
+      mk(beat(3), shortName(p.name, 42), `Real product photo detail: ${p.name}`, {
         productId: p.id,
         highlightText: shortName(highlight, 64) || undefined,
         transition: 'cut',
       }),
     );
   }
+  // Loop bridge — the hook card again at the very end so an auto-replay flows
+  // straight back into the opening without a visible seam.
+  scenes.push(
+    mk(beat(2), `Today's 5 Finds`, `Loop bridge — reprised hook card`, {
+      titleCard: true,
+      highlightText: hookSub,
+      transition: 'cut',
+    }),
+  );
 
   const price = (p: Product) => (priceText(p) ? ` at ${priceText(p)}` : '');
   const voiceoverScript =
     `Today's five finds from ${siteName}. ` +
-    products.map((p) => `${shortName(p.name, 36)}${price(p)}`).join('. ') +
-    `. Everything is live on ${siteName} right now — tap the link and grab yours before it's gone.`;
+    products.map((p) => `${shortName(p.name, 30)}${price(p)}`).join('. ') +
+    `. All live on ${siteName} right now — tap the link and grab yours.`;
 
   return {
     id: hashId(`pack-bp:${products.map((p) => p.id).join(',')}`),
@@ -188,6 +206,26 @@ function buildPackBlueprint(products: Product[], siteName: string): VideoBluepri
     scenes,
     createdAt: new Date().toISOString(),
   };
+}
+
+/** Beat-grid SFX timeline for the generated track (matches scene boundaries). */
+function packSfxTimeline(scenes: VideoScene[], endCardSec: number): Array<{ t: number; type: 'impact' | 'whoosh' | 'pop' | 'riser' }> {
+  const ev: Array<{ t: number; type: 'impact' | 'whoosh' | 'pop' | 'riser' }> = [];
+  ev.push({ t: 0, type: 'impact' }); // hook sound drop
+  let t = 0;
+  for (const sc of scenes) {
+    const start = t;
+    t += sc.durationSec;
+    // whoosh on every product-entry hit (name + price pill scene)
+    if (sc.productId && sc.priceText) ev.push({ t: start, type: 'whoosh' });
+    // pop when the highlight line reveals (the detail beat)
+    if (sc.productId && sc.highlightText) ev.push({ t: start + 0.08, type: 'pop' });
+  }
+  // riser into the CTA end card (the payoff), impact on its arrival
+  ev.push({ t: Math.max(0, t - 0.85), type: 'riser' });
+  ev.push({ t: t + 0.15, type: 'impact' }); // end-card hit
+  void endCardSec;
+  return ev.filter((e) => e.t >= 0);
 }
 
 // ── 3. PDF: captions + hashtags sheet ───────────────────────────────────────
@@ -523,7 +561,16 @@ async function generatePackInner(
         try {
           const musicAbs = path.join(process.cwd(), 'data', 'audio', 'pack-beat.wav');
           await fs.mkdir(path.dirname(musicAbs), { recursive: true });
-          const wav = generateMusicWav({ durationSec: blueprint.totalDurationSec + 8, bpm: 112 });
+          // Beat-synced bed + micro SFX baked at the exact scene boundaries
+          // (impact on the hook, whoosh on product entries, pop on highlight
+          // reveals, riser into the CTA payoff). END_CARD_SEC must match the
+          // assembler's end-card duration.
+          const END_CARD_SEC = 2.15;
+          const wav = generateMusicWav({
+            durationSec: blueprint.totalDurationSec + END_CARD_SEC + 0.6,
+            bpm: 112,
+            sfx: packSfxTimeline(blueprint.scenes, END_CARD_SEC),
+          });
           await fs.writeFile(musicAbs, wav);
           musicRel = path.join('audio', 'pack-beat.wav');
         } catch {
