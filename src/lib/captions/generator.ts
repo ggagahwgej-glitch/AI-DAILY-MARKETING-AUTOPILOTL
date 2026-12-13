@@ -58,8 +58,10 @@ export function composeCaptions(product: Product, config: WebsiteConfig): Captio
   const curiosity: string[] = [
     `There's a reason "${product.name}" keeps catching eyes. 👀`,
   ];
+  if (product.rating) curiosity.push(`★ ${product.rating} rated`);
   if (descBit) curiosity.push(descBit);
   for (const h of highlights) curiosity.push(`• ${h}`);
+  curiosity.push(`Curated from verified real buyer reviews — only 4★+ rated picks make the cut, so you skip the low-quality or defective stuff.`);
   curiosity.push(`See what it's all about on ${site}.`);
   curiosity.push(cta);
   curiosity.push(tagLine);
@@ -67,9 +69,11 @@ export function composeCaptions(product: Product, config: WebsiteConfig): Captio
   // 2. Product-focused
   const productLines: string[] = [`Say hello to "${product.name}".`];
   if (product.brand) productLines.push(`By ${product.brand}.`);
+  if (product.rating) productLines.push(`★ ${product.rating} from verified real buyers.`);
   if (product.price?.value) productLines.push(`Listed at ${product.price.value}${product.price.currency ? ' ' + product.price.currency : ''}.`);
   if (descBit) productLines.push(descBit);
   for (const h of highlights) productLines.push(`✓ ${h}`);
+  productLines.push(`Every pick is curated from verified real buyer reviews (4★+ only) — quality you can trust.`);
   productLines.push(`Full details on ${site}.`);
   productLines.push(cta);
   productLines.push(tagLine);
@@ -77,9 +81,10 @@ export function composeCaptions(product: Product, config: WebsiteConfig): Captio
   // 3. Lifestyle-focused
   const lifeLines: string[] = [`Some finds just fit right into your day. ✨`];
   lifeLines.push(`"${product.name}" is one of them.`);
+  if (product.rating) lifeLines.push(`★ ${product.rating} rated by verified real buyers${product.price?.value ? ` · ${product.price.value}` : ''}.`);
   if (highlights[0]) lifeLines.push(highlights[0]);
   if (descBit) lifeLines.push(descBit);
-  lifeLines.push(`Find it on ${site} — where every listing is picked with care.`);
+  lifeLines.push(`Find it on ${site} — where every listing is curated from verified real buyer reviews (4★+ only).`);
   lifeLines.push(cta);
   lifeLines.push(tagLine);
 

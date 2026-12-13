@@ -31,6 +31,8 @@ export interface MusicOptions {
   sfx?: SfxEvent[];
   /** which of the three tracks to render (0|1|2, default 0) */
   track?: number;
+  /** render only the SFX layer over silence (default true = full bed) */
+  bed?: boolean;
 }
 
 export const BPM = 112;
@@ -357,8 +359,8 @@ export function generateMusicWav(opts: MusicOptions = {}): Buffer {
     }
   };
 
-  // ── Arrangement: 4-bar loops ──────────────────────────────────────────────
-  const nBars = Math.ceil(durationSec / bar) + 1;
+  // ── Arrangement: 4-bar loops (skipped in SFX-only mode) ───────────────────
+  const nBars = opts.bed === false ? 0 : Math.ceil(durationSec / bar) + 1;
   for (let b = 0; b < nBars; b++) {
     const bi = b % 4;
     const chord = spec.chords[bi].map(nf);
@@ -450,13 +452,14 @@ export function generateMusicWav(opts: MusicOptions = {}): Buffer {
         add(s0 + s, v * 0.9, v * 1.0);
       }
     } else if (ev.type === 'riser') {
-      // noise swell + upward sweep — pre-payoff tension
+      // noise swell + upward sweep — pre-payoff tension (swell builds early
+      // enough to be audible mid-riser, not only on the last frame)
       for (let s = 0; s < 0.85 * SR; s++) {
         const t = s / SR;
         const p = t / 0.85;
-        const e = p * p;
+        const e = Math.pow(p, 1.2);
         const sweep = Math.sin(2 * Math.PI * (220 + 620 * p) * t) * 0.4;
-        const v = (noise(seed) * 0.4 + sweep) * e * 0.34;
+        const v = (noise(seed) * 0.4 + sweep) * e * 0.58;
         add(s0 + s, v, v * 1.1);
       }
     }

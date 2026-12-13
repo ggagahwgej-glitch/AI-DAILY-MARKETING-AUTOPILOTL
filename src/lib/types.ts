@@ -52,6 +52,10 @@ export interface Product {
   source: ScanMethod;
   /** Fields that were not available on the website — explicitly marked, never invented */
   missing: string[];
+  /** Exact star rating synced from the Machiavelli store data source (e.g. "4.8"). */
+  rating?: string | null;
+  /** Where the rating/price were synced from (store API / Google Sheet). */
+  syncedFrom?: string | null;
 }
 
 export type PromotionStatus =

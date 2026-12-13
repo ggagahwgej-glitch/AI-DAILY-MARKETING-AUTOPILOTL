@@ -6,6 +6,7 @@
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import path from 'node:path';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 
@@ -155,7 +156,11 @@ async function main() {
     `mean=${st.mean.toFixed(0)}/255 clip=${st.clipPct.toFixed(1)}% sat=${st.sat.toFixed(2)}`);
 
   // ── 5. Audio levels + SFX timing (from the baked track) ──
-  const wav = await fs.readFile(path.join(data, 'audio', 'pack-beat.wav'));
+  const wavPath = ['audio/pack-music.wav', 'audio/pack-beat.wav']
+    .map((p) => path.join(data, p))
+    .find((p) => fsSync.existsSync(p));
+  if (!wavPath) throw new Error('no music bed found (pack-music.wav / pack-beat.wav)');
+  const wav = await fs.readFile(wavPath);
   const { rms, peak } = wavRms(wav);
   check('audio peak safe', peak > 0.5 && peak <= 0.99, `peak=${peak.toFixed(2)} (want 0.5–0.99, no clip)`);
   const at = (sec: number) => rms[Math.min(rms.length - 1, Math.floor(sec * 10))] ?? 0;

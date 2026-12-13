@@ -269,32 +269,42 @@ export async function renderPoster(
   }
   cursorY += W * 0.012;
 
-  // ── Price chip (only if real) ──────────────────────────────────────────────
-  if (product.price?.value) {
-    const priceText = `${product.price.value}${product.price.currency ? ' ' + product.price.currency : ''}`;
+  // ── Price + exact rating chip (only real data from the store source) ───────
+  // Drawn on the product image's top-right (same placement as the video slide
+  // pill) so it never collides with the headline/CTA layout below.
+  const badgeParts: string[] = [];
+  if (product.rating) badgeParts.push(`★ ${product.rating}`);
+  if (product.price?.value) badgeParts.push(`${product.price.value}${product.price.currency ? ' ' + product.price.currency : ''}`);
+  if (badgeParts.length > 0) {
+    const priceText = badgeParts.join('  •  ');
     ctx.font = `600 ${Math.round(W * 0.036)}px Inter`;
     const pw = ctx.measureText(priceText).width + W * 0.06;
     const ph = W * 0.075;
+    const chipX = margin + imgAreaW - pw - W * 0.03;
+    const chipY = imgTop + W * 0.03;
     ctx.fillStyle = style.accent;
-    roundRect(ctx, margin, cursorY, pw, ph, ph / 2);
+    roundRect(ctx, chipX, chipY, pw, ph, ph / 2);
     ctx.fill();
     ctx.fillStyle = style.accentInk;
-    ctx.fillText(priceText, margin + W * 0.03, cursorY + ph * 0.68);
-    cursorY += ph + W * 0.035;
+    ctx.textBaseline = 'middle';
+    ctx.fillText(priceText, chipX + W * 0.03, chipY + ph / 2 + 1);
+    ctx.textBaseline = 'alphabetic';
   }
 
-  // ── Highlights (verbatim from the website) ─────────────────────────────────
+  // ── Highlights (verbatim from the website) — only lines that fit above the CTA
+  const ctaH = W * 0.092;
+  const ctaY = H - margin - ctaH - W * 0.12;
   const highlights = (opts.highlights ?? product.highlights).slice(0, 3);
   if (highlights.length > 0) {
     ctx.font = `500 ${Math.round(W * 0.032)}px ${style.bodyFont}`;
-    for (const h of highlights) {
+    outer: for (const h of highlights) {
       const lines = wrapText(ctx, `• ${h}`, W - margin * 2 - W * 0.02, 2);
       for (const line of lines) {
+        if (cursorY + W * 0.048 > ctaY - W * 0.02) break outer;
         ctx.fillStyle = style.inkSoft;
         ctx.fillText(line, margin, cursorY + W * 0.028);
         cursorY += W * 0.048;
       }
-      if (cursorY > H * (isStory ? 0.78 : 0.76)) break;
     }
     cursorY += W * 0.015;
   }
@@ -303,8 +313,6 @@ export async function renderPoster(
   const ctaText = `Shop now → ${siteName}`;
   ctx.font = `600 ${Math.round(W * 0.038)}px Inter`;
   const ctaW = Math.min(W - margin * 2, ctx.measureText(ctaText).width + W * 0.1);
-  const ctaH = W * 0.092;
-  const ctaY = Math.min(cursorY, H - margin - ctaH - W * 0.12);
   ctx.fillStyle = style.accent;
   roundRect(ctx, margin, ctaY, ctaW, ctaH, ctaH / 2);
   ctx.fill();

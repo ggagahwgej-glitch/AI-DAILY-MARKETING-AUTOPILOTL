@@ -2,6 +2,10 @@ import fs from 'fs/promises';
 import path from 'path';
 import PDFDocument from 'pdfkit';
 import { generateMusicWav, trackIndexForDate, TRACKS } from './music/synth';
+import { resolveBgm } from './music/freeToUse';
+import { runFfmpeg } from './video/assemble';
+import { syncProductData, ratingPriceBadge } from './providers/storeSync';
+import { edgeTtsWithFallback } from './providers/edgeVoice';
 import { dejavuFontBuffer } from './fonts/dejavuB64';
 import {
   readDB,
@@ -157,10 +161,10 @@ function buildPackBlueprint(products: Product[], siteName: string): VideoBluepri
   // flow seamlessly back into the opening).
   const B = 60 / 112;
   const beat = (n: number) => Math.round(B * n * 100) / 100;
-  // Prices are deliberately NOT baked into the video: store prices move, and a
-  // shared video must never go stale or say something untrue. The curation
-  // guarantee is the constant instead — every product is a 4★+ rated pick.
-  const hookSub = `${products.length} live picks · all rated 4★+`;
+  // Exact price + exact star rating come from the Machiavelli store data
+  // source (storeSync) and show together on every slide ("★ 4.8 • ₹999").
+  // The curation claim is the trust line — verified real buyer reviews (4★+).
+  const hookSub = `${products.length} live picks · curated from verified 4★+ reviews`;
 
   scenes.push(
     mk(beat(3), `Today's 5 Finds`, `Hook title card — bold type on gradient`, {
@@ -175,7 +179,7 @@ function buildPackBlueprint(products: Product[], siteName: string): VideoBluepri
     scenes.push(
       mk(beat(pi === 0 ? 2 : 3), shortName(p.name, 42), `Real product photo showcase: ${p.name}`, {
         productId: p.id,
-        priceText: '★ 4+', // quality seal — prices move, this guarantee does not
+        priceText: ratingPriceBadge(p) || '4★+ curated', // exact "★ 4.8 • ₹999" from the store source
         transition: 'fade',
       }),
       mk(beat(pi === 0 ? 3 : 4), shortName(p.name, 42), `Real product photo detail: ${p.name}`, {
@@ -197,8 +201,9 @@ function buildPackBlueprint(products: Product[], siteName: string): VideoBluepri
 
   const voiceoverScript =
     `Today's five finds from ${siteName}. ` +
-    products.map((p) => shortName(p.name, 30)).join('. ') +
-    `. All rated four stars and up — live on ${siteName} right now. Tap the link and grab yours.`;
+    `Every pick is curated from verified real buyer reviews — four stars and up — so you skip the low-quality and defective stuff. ` +
+    products.map((p) => `${shortName(p.name, 30)}${p.price?.value ? ` at ${p.price.value}` : ''}`).join('. ') +
+    `. All live on ${siteName} right now — tap the link and grab yours.`;
 
   return {
     id: hashId(`pack-bp:${products.map((p) => p.id).join(',')}`),
@@ -405,11 +410,31 @@ async function generatePackInner(
   elapsed: () => number,
 ): Promise<DailyPack> {
   const db0 = await readDB();
+
+  // Bind EXACT price + EXACT star rating from the Machiavelli store data
+  // source (Google-Sheet-backed /api/products) before anything renders.
+  // Non-fatal: on network failure the crawled prices stay as-is.
+  try {
+    const { products: synced, matched } = await syncProductData(db0.products);
+    if (matched > 0) {
+      await updateDB((db) => {
+        db.products = synced;
+      });
+      db0.products = synced;
+      await log('pack', `Store sync: exact price + rating bound for ${matched}/${synced.length} products`, 'success');
+    }
+  } catch {
+    /* keep crawled values */
+  }
   let pack = db0.packs.find((p) => p.date === date);
 
   // Step 1 — selection
   let products: Product[];
-  if (!force && pack && pack.productIds.length > 0) {
+  // Same-day rule: once today's five are picked they STAY picked — a force
+  // run regenerates content only, never reshuffles the selection. Fresh
+  // selection happens automatically on each new calendar day (and skips
+  // products inside the no-repeat window).
+  if (pack && pack.productIds.length > 0) {
     products = pack.productIds
       .map((id) => db0.products.find((p) => p.id === id))
       .filter((p): p is Product => Boolean(p));
@@ -499,12 +524,26 @@ async function generatePackInner(
     items.push(it);
   }
 
-  // Step 3 — voiceover: DISABLED by owner request ("voice jarurat nahi").
-  // Videos carry the music bed + SFX only. No TTS attempts, no error noise.
-  let voiceRel: string | null = null;
-  if (pack?.voiceoverRelPath) {
+  // Step 3 — voiceover: FREE Microsoft Edge Neural TTS (no API key).
+  // Indian English voices (Neerja/Prabhat). Failure is non-fatal — the video
+  // ships with the music bed + SFX only and the UI can use the client-side
+  // window.speechSynthesis preview as a fallback.
+  let voiceRel: string | null = pack?.voiceoverRelPath ?? null;
+  if (force || !voiceRel || !(await fileExists(absOf(voiceRel)))) {
+    voiceRel = null;
+    try {
+      const blueprint0 = buildPackBlueprint(products, db0.website.name || 'our store');
+      const { audio, voice } = await edgeTtsWithFallback(blueprint0.voiceoverScript);
+      const fileName = `pack-${date}-voice.mp3`;
+      await fs.mkdir(AUDIO_DIR, { recursive: true });
+      await fs.writeFile(path.join(AUDIO_DIR, fileName), audio);
+      voiceRel = path.join('audio', fileName);
+      await log('pack', `Pack voiceover generated via Edge TTS (${voice})`, 'success');
+    } catch (err) {
+      await log('pack', `Voiceover unavailable (${(err as Error).message}) — music-only video, client TTS fallback in UI`, 'warn');
+    }
     await persistPack((p) => {
-      p.voiceoverRelPath = null;
+      p.voiceoverRelPath = voiceRel;
     }, date);
   }
 
@@ -530,29 +569,47 @@ async function generatePackInner(
         }),
       );
 
-      // Background music: the user's own uploaded track if present, otherwise
-      // one of the three fixed, copyright-free synthesized tracks (chosen
-      // deterministically per day — the same day always gets the same track).
+      // Background music — guaranteed, copyright-free, never a broken/silent
+      // track: (1) Free To Use Music API chill/lofi track (attribution goes
+      // into the social caption), (2) the local royalty-free bundle in
+      // /public/music/, (3) the synthesized 112-BPM bed. Micro-SFX (whoosh/
+      // pop/riser/impact) always layer on top, and the assembler ducks the
+      // music smoothly under the voiceover.
       let musicRel: string | null = db0.settings.video.musicFile ?? null;
+      let musicCredit: string | null = null;
       if (!musicRel) {
         try {
-          const trackIdx = trackIndexForDate(date);
-          const musicAbs = path.join(process.cwd(), 'data', 'audio', 'pack-beat.wav');
-          await fs.mkdir(path.dirname(musicAbs), { recursive: true });
-          // Beat-synced bed + micro SFX baked at the exact scene boundaries
-          // (impact on the hook, whoosh on product entries, pop on highlight
-          // reveals, riser into the CTA payoff). END_CARD_SEC must match the
-          // assembler's end-card duration.
           const END_CARD_SEC = 2.15;
-          const wav = generateMusicWav({
-            durationSec: blueprint.totalDurationSec + END_CARD_SEC + 0.6,
-            bpm: 112,
-            sfx: packSfxTimeline(blueprint.scenes, END_CARD_SEC),
-            track: trackIdx,
-          });
-          await fs.writeFile(musicAbs, wav);
-          musicRel = path.join('audio', 'pack-beat.wav');
-          await log('pack', `Music bed: ${TRACKS[trackIdx].name} (copyright-free)`, 'success');
+          const dur = blueprint.totalDurationSec + END_CARD_SEC + 0.6;
+          const sfx = packSfxTimeline(blueprint.scenes, END_CARD_SEC);
+          const audioDir = path.join(process.cwd(), 'data', 'audio');
+          await fs.mkdir(audioDir, { recursive: true });
+          const bgm = await resolveBgm(date);
+          if (bgm) {
+            const bgmAbs = path.join(audioDir, `pack-bgm.${bgm.ext}`);
+            await fs.writeFile(bgmAbs, bgm.buffer);
+            const sfxAbs = path.join(audioDir, 'pack-sfx.wav');
+            await fs.writeFile(sfxAbs, generateMusicWav({ durationSec: dur, bpm: 112, sfx, bed: false }));
+            const mixAbs = path.join(audioDir, 'pack-music.wav');
+            const mx = await runFfmpeg([
+              '-y', '-stream_loop', '-1', '-i', bgmAbs, '-i', sfxAbs,
+              '-filter_complex',
+              `[0:a]aresample=44100,atrim=0:${dur.toFixed(2)},asetpts=N/SR/TB,volume=0.6[bg];` +
+              `[1:a]aresample=44100,volume=1.1[sfx];[bg][sfx]amix=inputs=2:duration=longest,volume=1.05[out]`,
+              '-map', '[out]', '-ar', '44100', '-ac', '2', mixAbs,
+            ]);
+            if (mx.code !== 0) throw new Error('bgm mix failed');
+            musicRel = path.join('audio', 'pack-music.wav');
+            musicCredit = bgm.credit;
+            await log('pack', `Music: ${bgm.title} (${bgm.source})`, 'success');
+          } else {
+            const tIdx = trackIndexForDate(date);
+            const wav = generateMusicWav({ durationSec: dur, bpm: 112, sfx, track: tIdx });
+            await fs.writeFile(path.join(audioDir, 'pack-beat.wav'), wav);
+            musicRel = path.join('audio', 'pack-beat.wav');
+            musicCredit = `Music: ${TRACKS[tIdx].name} — original composition (copyright-free)`;
+            await log('pack', `Music bed: ${TRACKS[tIdx].name} (copyright-free synth)`, 'success');
+          }
         } catch {
           musicRel = null; // video still builds, just without the bed
         }
@@ -575,6 +632,15 @@ async function generatePackInner(
       await persistPack((p) => {
         p.videoRelPath = videoRel;
         p.videoDurationSec = videoDur;
+        // Music attribution credit lands in every social caption.
+        if (musicCredit) {
+          for (const item of p.items) {
+            item.captionVariants = item.captionVariants.map((v) => ({
+              ...v,
+              caption: v.caption.includes(musicCredit) ? v.caption : `${v.caption}\n\n🎵 ${musicCredit}`,
+            }));
+          }
+        }
       }, date);
       await log('pack', `Combined pack video assembled: ${res.relPath} (${res.durationSec}s)`, 'success');
     } catch (err) {
