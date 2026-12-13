@@ -66,7 +66,21 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  // 2) File or record missing on this instance — heal piece-wise, then serve.
+  // 2) File or record missing on this instance. Probes are STRICTLY read-only:
+  //    they must report state instantly and never start or join generation.
+  if (probe) {
+    return Response.json({
+      ok: false,
+      kind,
+      exists: false,
+      reason: !pack ? 'pack-not-available' : 'not-generated',
+      packStatus: pack?.status ?? 'none',
+      progress: pack?.progress ?? null,
+      errors: pack?.errors ?? [],
+    });
+  }
+
+  // Real file requests heal piece-wise, then serve.
   await ensureDailyPack({});
   const healed = (await getDailyPack()) ?? null;
   if (!healed) {
