@@ -27,12 +27,15 @@ async function main() {
     scenes: [
       { id: 0, durationSec: 4, visualDescription: 'a', cameraAngle: '', cameraMovement: '', lighting: '', background: '', imagePrompt: '', videoPrompt: '', textOverlay: 'AGEasy Wrap-Cross Knee Support', transition: 'fade', priceText: '₹399', highlightText: 'Metal side stabilizers for firm support' },
       { id: 1, durationSec: 4, visualDescription: 'b', cameraAngle: '', cameraMovement: '', lighting: '', background: '', imagePrompt: '', videoPrompt: '', textOverlay: 'AGEasy Wrap-Cross Knee Support', transition: 'cut', highlightText: 'Ships across India' },
+      { id: 2, durationSec: 4, visualDescription: 'c', cameraAngle: '', cameraMovement: '', lighting: '', background: '', imagePrompt: '', videoPrompt: '', textOverlay: 'AGEasy Wrap-Cross Knee Support', transition: 'cut' },
+      { id: 3, durationSec: 4, visualDescription: 'd', cameraAngle: '', cameraMovement: '', lighting: '', background: '', imagePrompt: '', videoPrompt: '', textOverlay: 'AGEasy Wrap-Cross Knee Support', transition: 'cut', priceText: '₹399' },
+      { id: 4, durationSec: 4, visualDescription: 'e', cameraAngle: '', cameraMovement: '', lighting: '', background: '', imagePrompt: '', videoPrompt: '', textOverlay: 'AGEasy Wrap-Cross Knee Support', transition: 'cut', highlightText: 'Everyday comfort' },
     ],
   } as never;
   const res = await assembleVideo(product as never, blueprint as never, SEED_WEBSITE, {
     outDir: 'visual-test',
     sourceMode: 'product',
-    sceneOverrides: [{ imageAbsPath: img }, { imageAbsPath: img }],
+    sceneOverrides: [{ imageAbsPath: img }, { imageAbsPath: img }, { imageAbsPath: img }, { imageAbsPath: img }, { imageAbsPath: img }],
     onProgress: (m: string) => console.log(m),
   });
   console.log('video:', res.relPath, res.durationSec + 's');
@@ -41,7 +44,7 @@ async function main() {
   const ff = installer.path ?? 'ffmpeg';
   const outDir = path.join(process.cwd(), 'data', 'tmp', 'visual-frames');
   await fs.mkdir(outDir, { recursive: true });
-  for (const t of [1.5, 5]) {
+  for (const t of [1.5, 5, 11]) {
     const out = path.join(outDir, `v${String(t).replace('.', '_')}.png`);
     await new Promise<void>((res2, rej) => {
       const p = spawn(ff, ['-ss', String(t), '-i', path.join(process.cwd(), 'data', res.relPath), '-frames:v', '1', '-y', out], { stdio: ['ignore', 'ignore', 'pipe'] });

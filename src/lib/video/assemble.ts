@@ -547,8 +547,9 @@ export async function assembleVideo(
       `crop=1080:1920:x='(iw-1080)*(1-t/${D})':y='(ih-1920)/2'`,
       // 2: pan top → bottom
       `crop=1080:1920:x='(iw-1080)/2':y='(ih-1920)*t/${D}'`,
-      // 3: zoom-in (animated scale-up with fixed center crop)
-      `scale=w='trunc((1350+380*t/${D})/2)*2':h='trunc((2400+676*t/${D})/2)*2':eval=frame,crop=1080:1920:x='(iw-1080)/2':y='(ih-1920)/2'`,
+      // 3: (handled separately via zoompan — a varying scale output size breaks
+      //    the old static ffmpeg with "Error reinitializing filters")
+      `crop=1080:1920:x='(iw-1080)/2':y='(ih-1920)*t/${D}'`,
       // 4: diagonal drift
       `crop=1080:1920:x='(iw-1080)*t/${D}':y='(ih-1920)*(1-t/${D})'`,
     ][i % 5];
@@ -585,8 +586,13 @@ export async function assembleVideo(
     const fades = cut
       ? ''
       : `,fade=t=in:st=0:d=0.18,fade=t=out:st=${(dur - 0.18).toFixed(2)}:d=0.18`;
+    // Scene 4 of every 5 gets a real zoom-in via zoompan (FIXED output size —
+    // a per-frame varying scale output breaks the old static ffmpeg).
+    const isZoomScene = imgPath !== null && i % 5 === 3;
     const motionChain = imgPath
-      ? `scale=1350:2400:force_original_aspect_ratio=increase,crop=1350:2400,${motionVf},${grade}${fades}`
+      ? isZoomScene
+        ? `scale=2160:3840:force_original_aspect_ratio=increase,crop=2160:3840,zoompan=z='min(1.06,1+0.06*on/${frames})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=1080x1920:fps=${FPS},${grade}${fades}`
+        : `scale=1350:2400:force_original_aspect_ratio=increase,crop=1350:2400,${motionVf},${grade}${fades}`
       : `${grade}${fades}`;
 
     const args = textChain
