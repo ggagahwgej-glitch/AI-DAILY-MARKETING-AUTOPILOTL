@@ -37,7 +37,11 @@ function key(k: string): string {
 export async function storageGet(relKey: string): Promise<Buffer | null> {
   if (!sharedStorageEnabled) return null;
   const k = key(relKey);
-  const res = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${k}`, {
+  // Cache-bust every read: the Supabase CDN caches GETs, and a stale
+  // read-after-write here has already wiped pack state once (a "fresh" RMW
+  // read served an old db.json and re-wrote it without the new fields).
+  const bust = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const res = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${k}?cb=${bust}`, {
     headers: auth(),
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
