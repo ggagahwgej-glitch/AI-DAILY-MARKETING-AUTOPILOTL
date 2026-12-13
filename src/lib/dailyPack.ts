@@ -1,7 +1,7 @@
 import fs from 'fs/promises';
 import path from 'path';
 import PDFDocument from 'pdfkit';
-import { generateMusicWav } from './music/synth';
+import { generateMusicWav, trackIndexForDate, TRACKS } from './music/synth';
 import { dejavuFontBuffer } from './fonts/dejavuB64';
 import {
   readDB,
@@ -499,44 +499,12 @@ async function generatePackInner(
     items.push(it);
   }
 
-  // Step 3 — voiceover (free TTS; silent video if unavailable or over budget)
-  let voiceRel: string | null = pack?.voiceoverRelPath ?? null;
-  if (force || !voiceRel || !(await fileExists(absOf(voiceRel)))) {
-    voiceRel = null;
-    if (elapsed() > VOICE_SKIP_MS && !force) {
-      await persistPack((p) => {
-        p.errors.push('Voiceover skipped (time budget) — video has background music only.');
-      }, date);
-    } else {
-      await persistPack((p) => {
-        p.progress = 'Voiceover bana rahe hain…';
-      }, date);
-      const blueprint0 = buildPackBlueprint(products, db0.website.name || 'our store');
-      const settings = { ...db0.settings.voice };
-      try {
-        const result = await executeWithFallback<VoiceOutput & { provider: string }>('voice', [
-          { info: streamElements.info, run: async () => ({ ...(await streamElements.run(blueprint0.voiceoverScript, settings)), provider: 'StreamElements TTS' }) },
-          { info: ttsmaker.info, run: async () => ({ ...(await ttsmaker.run(blueprint0.voiceoverScript, settings)), provider: 'TTSMaker' }) },
-        ]);
-        if (result.ok && result.value) {
-          const fileName = `pack-${date}-${hashId(date).slice(0, 6)}.${result.value.ext || 'mp3'}`;
-          await fs.mkdir(AUDIO_DIR, { recursive: true });
-          await fs.writeFile(path.join(AUDIO_DIR, fileName), result.value.audio);
-          voiceRel = path.join('audio', fileName);
-          await log('pack', `Pack voiceover generated via ${result.value.provider}`, 'success');
-        } else {
-          await persistPack((p) => {
-            p.errors.push('Voiceover unavailable (TTS providers failed) — video has background music only.');
-          }, date);
-        }
-      } catch (err) {
-        await persistPack((p) => {
-          p.errors.push(`Voiceover unavailable: ${(err as Error).message} (video will have background music only)`);
-        }, date);
-      }
-    }
+  // Step 3 — voiceover: DISABLED by owner request ("voice jarurat nahi").
+  // Videos carry the music bed + SFX only. No TTS attempts, no error noise.
+  let voiceRel: string | null = null;
+  if (pack?.voiceoverRelPath) {
     await persistPack((p) => {
-      p.voiceoverRelPath = voiceRel;
+      p.voiceoverRelPath = null;
     }, date);
   }
 
@@ -562,12 +530,13 @@ async function generatePackInner(
         }),
       );
 
-      // Background music: the user's own track if uploaded, otherwise the
-      // procedural royalty-free beat (always present so the video never ships
-      // "fika"/silent-feeling).
+      // Background music: the user's own uploaded track if present, otherwise
+      // one of the three fixed, copyright-free synthesized tracks (chosen
+      // deterministically per day — the same day always gets the same track).
       let musicRel: string | null = db0.settings.video.musicFile ?? null;
       if (!musicRel) {
         try {
+          const trackIdx = trackIndexForDate(date);
           const musicAbs = path.join(process.cwd(), 'data', 'audio', 'pack-beat.wav');
           await fs.mkdir(path.dirname(musicAbs), { recursive: true });
           // Beat-synced bed + micro SFX baked at the exact scene boundaries
@@ -579,9 +548,11 @@ async function generatePackInner(
             durationSec: blueprint.totalDurationSec + END_CARD_SEC + 0.6,
             bpm: 112,
             sfx: packSfxTimeline(blueprint.scenes, END_CARD_SEC),
+            track: trackIdx,
           });
           await fs.writeFile(musicAbs, wav);
           musicRel = path.join('audio', 'pack-beat.wav');
+          await log('pack', `Music bed: ${TRACKS[trackIdx].name} (copyright-free)`, 'success');
         } catch {
           musicRel = null; // video still builds, just without the bed
         }
