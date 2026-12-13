@@ -389,9 +389,9 @@ async function renderEndCard(product: Product, config: WebsiteConfig, outPath: s
     if (!p) continue;
     try {
       const img = await loadImage(p);
-      const size = 520;
+      const size = 500;
       const x = (W - size) / 2;
-      const y = H * 0.18;
+      const y = H * 0.13;
       ctx.save();
       ctx.shadowColor = 'rgba(0,0,0,0.45)';
       ctx.shadowBlur = 60;
@@ -411,40 +411,42 @@ async function renderEndCard(product: Product, config: WebsiteConfig, outPath: s
   }
 
   ctx.fillStyle = '#f4f4ff';
-  ctx.font = '700 72px Poppins, sans-serif';
+  ctx.font = '700 58px Poppins, sans-serif';
   ctx.textAlign = 'center';
-  const nameLines = wrapChars(product.name, 18).slice(0, 2);
-  let ty = H * 0.47; // keeps CTA + URL clear of the bottom UI safe zone
+  // Word-boundary truncate + 3-line wrap so the FULL name reads, cleanly.
+  const nm = product.name.length > 54 ? `${product.name.slice(0, 54).replace(/\s+\S*$/, '')}…` : product.name;
+  const nameLines = wrapChars(nm, 17).slice(0, 3);
+  let ty = H * 0.44; // name stays clear of the thumbnail above and CTA below
   for (const line of nameLines) {
     ctx.fillText(line, W / 2, ty);
-    ty += 88;
+    ty += 70;
   }
 
   ctx.fillStyle = '#b7b8d8';
   ctx.font = '500 44px Inter, sans-serif';
-  ctx.fillText('Available now at', W / 2, ty + 40);
+  ctx.fillText('Available now at', W / 2, ty + 36);
 
   ctx.fillStyle = '#8b7cff';
   ctx.font = '700 56px Inter, sans-serif';
   const site = domainOf(config.ctaUrl || config.url) || config.name || 'our website';
-  ctx.fillText(site, W / 2, ty + 130);
+  ctx.fillText(site, W / 2, ty + 122);
 
   // CTA button
   const btnW = 720;
   const btnH = 130;
   const bx = (W - btnW) / 2;
-  const by = ty + 210;
+  const by = ty + 196;
   ctx.fillStyle = '#8b7cff';
   ctx.beginPath();
   ctx.roundRect(bx, by, btnW, btnH, 65);
   ctx.fill();
   ctx.fillStyle = '#10122b';
   ctx.font = '700 56px Inter, sans-serif';
-  ctx.fillText('SHOP NOW', W / 2, by + 86);
+  ctx.fillText('SHOP NOW', W / 2, by + 84);
 
   ctx.fillStyle = '#b7b8d8';
   ctx.font = '500 36px Inter, sans-serif';
-  ctx.fillText((config.ctaUrl || config.url || '').slice(0, 52), W / 2, by + 230);
+  ctx.fillText((config.ctaUrl || config.url || '').slice(0, 52), W / 2, by + 215);
   ctx.textAlign = 'left';
 
   await fs.writeFile(outPath, canvas.toBuffer('image/png'));
@@ -609,10 +611,14 @@ export async function assembleVideo(
     // a per-frame varying scale output breaks the old static ffmpeg).
     const isZoomScene = imgPath !== null && i % 5 === 3;
     const zoomEase = `pow(on/${frames},2)*(3-2*on/${frames})`;
+    // Title cards carry BAKED text — never crop/pan into them (the moving
+    // window would slice the typography). Product photos get the full motion.
     const motionChain = imgPath
-      ? isZoomScene
-        ? `scale=2160:3840:force_original_aspect_ratio=increase,crop=2160:3840,zoompan=z='min(1.06,1+0.06*${zoomEase})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=1080x1920:fps=${FPS},${grade}${fades}`
-        : `scale=1350:2400:force_original_aspect_ratio=increase,crop=1350:2400,${motionVf},${grade}${fades}`
+      ? isTitleCard
+        ? `scale=1080:1920,${grade}${fades}`
+        : isZoomScene
+          ? `scale=2160:3840:force_original_aspect_ratio=increase,crop=2160:3840,zoompan=z='min(1.06,1+0.06*${zoomEase})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=1080x1920:fps=${FPS},${grade}${fades}`
+          : `scale=1350:2400:force_original_aspect_ratio=increase,crop=1350:2400,${motionVf},${grade}${fades}`
       : `${grade}${fades}`;
 
     const args = textChain
@@ -659,7 +665,7 @@ export async function assembleVideo(
     '-i',
     endCardPng,
     '-vf',
-    `scale=1350:2400,crop=1080:1920:x='(iw-1080)/2':y='(ih-1920)*(1-t/${endDur})',fade=t=in:st=0:d=0.4,format=yuv420p`,
+    'scale=1080:1920,fade=t=in:st=0:d=0.3,eq=saturation=1.30:contrast=1.12:brightness=0.012,vignette=PI/5.5,noise=alls=5,format=yuv420p',
     '-r',
     String(FPS),
     '-c:v',
@@ -674,6 +680,15 @@ export async function assembleVideo(
   if (endRes.code !== 0) throw new Error(`FFmpeg end card failed: ${endRes.stderr.slice(-400)}`);
   sceneFiles.push(endOut);
   logLines.push('CTA end card rendered');
+
+  // A trailing title-card scene (loop bridge) must render AFTER the CTA end
+  // card so the final frame flows straight back into the opening on auto-replay.
+  const lastScene = blueprint.scenes[blueprint.scenes.length - 1] as { titleCard?: boolean } | undefined;
+  if (lastScene?.titleCard && sceneFiles.length >= 3) {
+    const bridgeClip = sceneFiles.splice(sceneFiles.length - 2, 1)[0];
+    sceneFiles.push(bridgeClip);
+    logLines.push('loop bridge moved after end card');
+  }
 
   // ── Concatenate scene clips ────────────────────────────────────────────────
   const listPath = path.join(workDir, 'concat.txt');

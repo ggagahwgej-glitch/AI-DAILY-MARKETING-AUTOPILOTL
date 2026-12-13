@@ -111,7 +111,11 @@ function pickFiveProducts(db: Database, date: string): Product[] {
 // ── 2. Combined video blueprint: intro + 5 product scenes + CTA outro ────────
 
 function shortName(name: string, max = 52): string {
-  return name.length > max ? `${name.slice(0, max - 1)}…` : name;
+  if (name.length <= max) return name;
+  // Cut at a word boundary — never mid-word ("…Vertical St…").
+  const cut = name.slice(0, max);
+  const lastSpace = cut.lastIndexOf(' ');
+  return `${cut.slice(0, lastSpace > 10 ? lastSpace : max - 1).replace(/[,;:\-–]$/, '')}…`;
 }
 
 function priceText(p: Product): string {
@@ -146,14 +150,21 @@ function buildPackBlueprint(products: Product[], siteName: string): VideoBluepri
 
   // ── Beat-synced shorts pacing (112 BPM → 1 beat = 0.536s) ──────────────────
   // Every scene is a whole number of beats so cuts land ON the beat with the
-  // generated track. Rhythm: hook card (3 beats) → fast 2-beat name+price hit,
-  // 3-beat highlight hold per product → CTA end card → 2-beat loop bridge that
-  // reprises the hook card so the replay loops seamlessly.
+  // generated track. Rhythm per the retention playbook: a fast opening (hook
+  // 3 beats + first product hit quick), then readable holds where details live
+  // (name+price 3 beats, highlight 4 beats), CTA payoff, and a loop-bridge
+  // reprise of the hook card that renders AFTER the end card (auto-replays
+  // flow seamlessly back into the opening).
   const B = 60 / 112;
   const beat = (n: number) => Math.round(B * n * 100) / 100;
-  const prices = products.map((p) => p.price?.value).filter(Boolean) as string[];
-  const hookSub = prices.length
-    ? `${prices.length} live picks · from ${prices[0]}`
+  const priceNum = (v: string | undefined): number => {
+    const n = Number((v ?? '').replace(/[^0-9.]/g, ''));
+    return Number.isFinite(n) && n > 0 ? n : Infinity;
+  };
+  const priced = products.filter((p) => p.price?.value);
+  const minPriced = priced.sort((a, b) => priceNum(a.price?.value) - priceNum(b.price?.value))[0];
+  const hookSub = minPriced
+    ? `${products.length} live picks · from ${priceText(minPriced)}`
     : `Hand-picked this morning · ${shortName(siteName, 28)}`;
 
   scenes.push(
@@ -163,24 +174,25 @@ function buildPackBlueprint(products: Product[], siteName: string): VideoBluepri
       transition: 'fade',
     }),
   );
-  for (const p of products) {
+  products.forEach((p, pi) => {
     const price = priceText(p);
     const highlight = (p.highlights?.[0] ?? p.description ?? '').replace(/\s+/g, ' ').trim();
+    // Opening product lands quick (fast-rhythm zone), later ones hold for reading.
     scenes.push(
-      mk(beat(2), shortName(p.name, 42), `Real product photo showcase: ${p.name}`, {
+      mk(beat(pi === 0 ? 2 : 3), shortName(p.name, 42), `Real product photo showcase: ${p.name}`, {
         productId: p.id,
         priceText: price || undefined,
         transition: 'fade',
       }),
-      mk(beat(3), shortName(p.name, 42), `Real product photo detail: ${p.name}`, {
+      mk(beat(pi === 0 ? 3 : 4), shortName(p.name, 42), `Real product photo detail: ${p.name}`, {
         productId: p.id,
         highlightText: shortName(highlight, 64) || undefined,
         transition: 'cut',
       }),
     );
-  }
-  // Loop bridge — the hook card again at the very end so an auto-replay flows
-  // straight back into the opening without a visible seam.
+  });
+  // Loop bridge — the hook card again, rendered AFTER the CTA end card so the
+  // last frame flows straight back into the opening on auto-replay.
   scenes.push(
     mk(beat(2), `Today's 5 Finds`, `Loop bridge — reprised hook card`, {
       titleCard: true,
@@ -208,23 +220,27 @@ function buildPackBlueprint(products: Product[], siteName: string): VideoBluepri
   };
 }
 
-/** Beat-grid SFX timeline for the generated track (matches scene boundaries). */
+/** Beat-grid SFX timeline for the generated track (matches scene boundaries).
+ *  Render order = all scenes except the trailing loop-bridge title card, then
+ *  the CTA end card, then the bridge. The timeline follows that order. */
 function packSfxTimeline(scenes: VideoScene[], endCardSec: number): Array<{ t: number; type: 'impact' | 'whoosh' | 'pop' | 'riser' }> {
   const ev: Array<{ t: number; type: 'impact' | 'whoosh' | 'pop' | 'riser' }> = [];
   ev.push({ t: 0, type: 'impact' }); // hook sound drop
+  const bridge = scenes.length && scenes[scenes.length - 1].titleCard ? scenes[scenes.length - 1] : null;
+  const main = bridge ? scenes.slice(0, -1) : scenes;
   let t = 0;
-  for (const sc of scenes) {
+  for (const sc of main) {
     const start = t;
     t += sc.durationSec;
-    // whoosh on every product-entry hit (name + price pill scene)
-    if (sc.productId && sc.priceText) ev.push({ t: start, type: 'whoosh' });
+    // whoosh on every product-entry hit (the name+price beat)
+    if (sc.productId && !sc.highlightText) ev.push({ t: start, type: 'whoosh' });
     // pop when the highlight line reveals (the detail beat)
     if (sc.productId && sc.highlightText) ev.push({ t: start + 0.08, type: 'pop' });
   }
   // riser into the CTA end card (the payoff), impact on its arrival
   ev.push({ t: Math.max(0, t - 0.85), type: 'riser' });
-  ev.push({ t: t + 0.15, type: 'impact' }); // end-card hit
-  void endCardSec;
+  ev.push({ t: t + 0.02, type: 'impact' }); // end-card hit
+  if (bridge) ev.push({ t: t + endCardSec, type: 'whoosh' }); // sweep into the loop bridge
   return ev.filter((e) => e.t >= 0);
 }
 
