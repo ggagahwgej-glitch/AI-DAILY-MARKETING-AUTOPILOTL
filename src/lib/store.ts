@@ -153,11 +153,14 @@ async function ensureDirs() {
 }
 
 /** Compact atomic-ish write; re-creates the data dir if it vanished (ephemeral storage resets). */
-async function writeDBFile(db: Database) {
+async function writeDBFile(db: Database, opts: { upload?: boolean } = {}) {
   await fs.mkdir(DATA_DIR, { recursive: true });
   const raw = JSON.stringify(db);
   await fs.writeFile(DB_PATH, raw); // compact write
-  if (sharedStorageEnabled) {
+  // Shared storage gets content writes ONLY (updateDB). Seeds and telemetry
+  // flushes must never upload: a cold instance would clobber the real db with
+  // its empty/stale snapshot.
+  if (sharedStorageEnabled && opts.upload !== false) {
     try {
       await storagePut('data/db.json', Buffer.from(raw));
     } catch (err) {
@@ -216,15 +219,12 @@ async function loadDBFromDisk(): Promise<Database> {
     return mergeDB(JSON.parse(raw) as Partial<Database>);
   } catch {
     const fresh = defaultDB();
-    // Persist once so the automation secret and defaults stay stable. When
-    // shared storage is configured but UNREACHABLE right now, write local only
-    // — never upload a pristine seed and clobber the real shared db.
+    // Persist ONCE to LOCAL disk only. Never upload a pristine seed to shared
+    // storage: the first real content write (updateDB) creates the shared db,
+    // and a seeded upload from a cold instance would clobber the live one.
     try {
       await fs.mkdir(DATA_DIR, { recursive: true });
       await fs.writeFile(DB_PATH, JSON.stringify(fresh));
-      if (sharedStorageEnabled && storageEmpty) {
-        await storagePut('data/db.json', Buffer.from(JSON.stringify(fresh)));
-      }
     } catch {
       /* read-only fs — ephemeral mode */
     }
@@ -260,7 +260,9 @@ function persistNow(): Promise<void> {
   const run = writeChain.then(async () => {
     if (!dbCache) return;
     await ensureDirs();
-    await writeDBFile(dbCache);
+    // Telemetry flush = LOCAL ONLY. Blindly uploading a possibly-stale cached
+    // snapshot would clobber shared state written by another instance.
+    await writeDBFile(dbCache, { upload: false });
   });
   writeChain = run.catch(() => undefined);
   return run;
