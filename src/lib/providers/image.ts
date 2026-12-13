@@ -30,7 +30,7 @@ export async function pollinationsImage(prompt: string, aspectRatio: AspectRatio
   const url =
     `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}` +
     `?width=${d.width}&height=${d.height}&nologo=true&model=flux&seed=${Math.floor(Math.random() * 1e6)}`;
-  const res = await fetch(url, { signal: AbortSignal.timeout(90000) });
+  const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
   if (!res.ok) throw new Error(`Pollinations image error ${res.status}: ${(await res.text()).slice(0, 160)}`);
   const buf = Buffer.from(await res.arrayBuffer());
   if (buf.length < 1000) throw new Error('Pollinations returned no usable image data');
