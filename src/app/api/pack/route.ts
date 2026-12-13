@@ -25,8 +25,9 @@ export async function GET(req: NextRequest) {
   // `after()` keeps the function alive AFTER the response is sent, so the
   // pipeline completes even if the tab closes or the client disconnects —
   // this is what makes the pack ready when the user comes back. (?force=1
-  // regenerates everything.)
-  if (sp.get('ensure') === '1') {
+  // regenerates everything; it also implies ensure so a bare ?force=1 can
+  // never be a silent no-op.)
+  if (sp.get('ensure') === '1' || sp.get('force') === '1') {
     const force = sp.get('force') === '1';
     after(() => ensureDailyPack({ force }));
     return ok({ started: true, force, pack: pack ?? null, packSize: PACK_SIZE, ready: pack?.status === 'ready' });
