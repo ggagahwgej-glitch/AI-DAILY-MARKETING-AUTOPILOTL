@@ -384,6 +384,14 @@ export interface VideoScene {
   videoPrompt: string;
   textOverlay: string;
   transition: string;
+  /** Pack videos: which product this shot belongs to (drives image overrides). */
+  productId?: string;
+  /** Canvas-rendered title/outro card instead of a product photo. */
+  titleCard?: boolean;
+  /** Price chip text for the overlay (verbatim, only when listed). */
+  priceText?: string;
+  /** A short verbatim highlight line for the overlay. */
+  highlightText?: string;
 }
 
 export interface VideoBlueprint {

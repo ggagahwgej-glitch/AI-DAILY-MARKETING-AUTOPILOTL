@@ -31,6 +31,19 @@ function registerFonts() {
       /* fall back to system fonts */
     }
   }
+  // Guaranteed floor: the bundled DejaVuSans is git-tracked + traced into every
+  // serverless function. Register it UNDER the design family names when the
+  // Google font files are missing so poster text NEVER renders blank/garbled.
+  const floor = path.join(process.cwd(), 'src', 'lib', 'fonts', 'DejaVuSans.ttf');
+  for (const family of ['Inter', 'Poppins', 'DejaVuSans']) {
+    if (!GlobalFonts.has(family)) {
+      try {
+        GlobalFonts.registerFromPath(floor, family);
+      } catch {
+        /* nothing left to try */
+      }
+    }
+  }
   fontsReady = true;
 }
 

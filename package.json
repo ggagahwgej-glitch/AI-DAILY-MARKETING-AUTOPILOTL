@@ -12,6 +12,7 @@
   "dependencies": {
     "@expo-google-fonts/inter": "^0.4.3",
     "@expo-google-fonts/poppins": "^0.4.1",
+    "@ffmpeg-installer/ffmpeg": "^1.1.0",
     "@napi-rs/canvas": "^0.1.65",
     "cheerio": "^1.0.0",
     "ffmpeg-static": "^5.2.0",

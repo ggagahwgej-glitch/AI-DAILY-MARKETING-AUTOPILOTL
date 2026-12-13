@@ -33,7 +33,12 @@ function ctaLine(config: WebsiteConfig, short = false): string {
 
 function cleanDescription(product: Product, max = 160): string {
   if (!product.description) return '';
-  return product.description.replace(/\s+/g, ' ').trim().slice(0, max);
+  const s = product.description.replace(/\s+/g, ' ').trim();
+  if (s.length <= max) return s;
+  // Truncate at a word boundary — never mid-word ("…pincode-based deliver").
+  const cut = s.slice(0, max);
+  const lastSpace = cut.lastIndexOf(' ');
+  return `${cut.slice(0, lastSpace > 60 ? lastSpace : max).replace(/[,;:\-–]$/, '')}…`;
 }
 
 function firstHighlights(product: Product, n = 2): string[] {

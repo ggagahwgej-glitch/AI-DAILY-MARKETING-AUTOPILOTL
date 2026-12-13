@@ -1,6 +1,7 @@
 import fs from 'fs/promises';
 import path from 'path';
 import PDFDocument from 'pdfkit';
+import { generateMusicWav } from './music/synth';
 import { dejavuFontBuffer } from './fonts/dejavuB64';
 import {
   readDB,
@@ -120,7 +121,12 @@ function priceText(p: Product): string {
 function buildPackBlueprint(products: Product[], siteName: string): VideoBlueprint {
   const scenes: VideoScene[] = [];
   let id = 0;
-  const mk = (durationSec: number, overlay: string, visual: string): VideoScene => ({
+  const mk = (
+    durationSec: number,
+    overlay: string,
+    visual: string,
+    extra?: { productId?: string; titleCard?: boolean; priceText?: string; highlightText?: string; transition?: string },
+  ): VideoScene => ({
     id: id++,
     durationSec,
     visualDescription: visual,
@@ -131,23 +137,45 @@ function buildPackBlueprint(products: Product[], siteName: string): VideoBluepri
     imagePrompt: visual,
     videoPrompt: visual,
     textOverlay: overlay,
-    transition: 'fade',
+    transition: extra?.transition ?? 'cut',
+    productId: extra?.productId,
+    titleCard: extra?.titleCard,
+    priceText: extra?.priceText,
+    highlightText: extra?.highlightText,
   });
 
-  scenes.push(mk(4, `Today's 5 Finds · ${shortName(siteName, 28)}`, 'Branded intro card for the daily picks'));
+  // Punchy shorts pacing: a title card, then TWO fast shots per product
+  // (name+price, then a verbatim highlight) instead of one long slow scene.
+  // The branded CTA end card is added by the assembler.
+  scenes.push(
+    mk(3.2, `Today's 5 Finds`, `Branded intro title card`, {
+      titleCard: true,
+      highlightText: `Hand-picked this morning · ${shortName(siteName, 28)}`,
+      transition: 'fade',
+    }),
+  );
   for (const p of products) {
     const price = priceText(p);
+    const highlight = (p.highlights?.[0] ?? p.description ?? '').replace(/\s+/g, ' ').trim();
     scenes.push(
-      mk(10, `${shortName(p.name)}${price ? ` · ${price}` : ''}`, `Real product photo showcase: ${p.name}`),
+      mk(3.6, shortName(p.name, 42), `Real product photo showcase: ${p.name}`, {
+        productId: p.id,
+        priceText: price || undefined,
+        transition: 'fade',
+      }),
+      mk(3.6, shortName(p.name, 42), `Real product photo detail: ${p.name}`, {
+        productId: p.id,
+        highlightText: shortName(highlight, 64) || undefined,
+        transition: 'cut',
+      }),
     );
   }
-  scenes.push(mk(5, `${shortName(siteName, 28)} · Shop now`, 'Closing call-to-action card'));
 
   const price = (p: Product) => (priceText(p) ? ` at ${priceText(p)}` : '');
   const voiceoverScript =
-    `Today's top five finds from ${siteName}. ` +
-    products.map((p) => `${shortName(p.name, 42)}${price(p)}`).join('. ') +
-    `. Visit ${siteName} and grab yours. Links are below.`;
+    `Today's five finds from ${siteName}. ` +
+    products.map((p) => `${shortName(p.name, 36)}${price(p)}`).join('. ') +
+    `. Everything is live on ${siteName} right now — tap the link and grab yours before it's gone.`;
 
   return {
     id: hashId(`pack-bp:${products.map((p) => p.id).join(',')}`),
@@ -430,7 +458,7 @@ async function generatePackInner(
     voiceRel = null;
     if (elapsed() > VOICE_SKIP_MS && !force) {
       await persistPack((p) => {
-        p.errors.push('Voiceover skipped (time budget) — video is silent this run.');
+        p.errors.push('Voiceover skipped (time budget) — video has background music only.');
       }, date);
     } else {
       await persistPack((p) => {
@@ -451,12 +479,12 @@ async function generatePackInner(
           await log('pack', `Pack voiceover generated via ${result.value.provider}`, 'success');
         } else {
           await persistPack((p) => {
-            p.errors.push('Voiceover unavailable (TTS providers failed) — video is silent this run.');
+            p.errors.push('Voiceover unavailable (TTS providers failed) — video has background music only.');
           }, date);
         }
       } catch (err) {
         await persistPack((p) => {
-          p.errors.push(`Voiceover unavailable: ${(err as Error).message} (video will be silent)`);
+          p.errors.push(`Voiceover unavailable: ${(err as Error).message} (video will have background music only)`);
         }, date);
       }
     }
@@ -474,18 +502,39 @@ async function generatePackInner(
     }, date);
     try {
       const blueprint = buildPackBlueprint(products, db0.website.name || 'our store');
+      // Map every scene to its product's real image (title cards generate their
+      // own artwork inside the assembler).
+      const byId = new Map(products.map((p) => [p.id, p] as const));
       const sceneOverrides = await Promise.all(
-        blueprint.scenes.map(async (sc, i) => {
-          if (i === 0 || i === blueprint.scenes.length - 1) return null; // intro/outro use base product images
-          const prod = products[i - 1];
-          const img = prod ? await cachedImagePath(prod, 0) : null;
+        blueprint.scenes.map(async (sc) => {
+          const prod = sc.productId ? byId.get(sc.productId) : null;
+          if (!prod || sc.titleCard) return null;
+          const shot = sc.transition === 'cut' ? 1 : 0; // vary photo across the two shots
+          const img = await cachedImagePath(prod, shot);
           return img ? { imageAbsPath: img } : null;
         }),
       );
+
+      // Background music: the user's own track if uploaded, otherwise the
+      // procedural royalty-free beat (always present so the video never ships
+      // "fika"/silent-feeling).
+      let musicRel: string | null = db0.settings.video.musicFile ?? null;
+      if (!musicRel) {
+        try {
+          const musicAbs = path.join(process.cwd(), 'data', 'audio', 'pack-beat.wav');
+          await fs.mkdir(path.dirname(musicAbs), { recursive: true });
+          const wav = generateMusicWav({ durationSec: blueprint.totalDurationSec + 8, bpm: 112 });
+          await fs.writeFile(musicAbs, wav);
+          musicRel = path.join('audio', 'pack-beat.wav');
+        } catch {
+          musicRel = null; // video still builds, just without the bed
+        }
+      }
+
       const res = await assembleVideo(products[0], blueprint, db0.website, {
         outDir: `pack-${date}`,
         voiceoverRelPath: voiceRel,
-        musicRelPath: db0.settings.video.musicFile,
+        musicRelPath: musicRel,
         subtitles: db0.settings.video.subtitles,
         sourceMode: 'product',
         sceneOverrides,

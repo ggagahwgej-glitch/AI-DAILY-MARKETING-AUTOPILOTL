@@ -17,6 +17,18 @@ export async function resolveFfmpeg(): Promise<string> {
   if (process.env.FFMPEG_PATH && (await fileExists(process.env.FFMPEG_PATH))) return process.env.FFMPEG_PATH;
   const local = path.join(process.cwd(), 'bin', 'ffmpeg');
   if (await fileExists(local)) return local;
+  // Full static build shipped via npm (eq/zoompan/drawtext filters present) —
+  // deterministic on Vercel because it arrives through node_modules + tracing.
+  try {
+    const installer = (await import('@ffmpeg-installer/ffmpeg')) as unknown as {
+      default?: { path?: string };
+      path?: string;
+    };
+    const p = installer.path ?? installer.default?.path;
+    if (p && (await fileExists(p))) return p;
+  } catch {
+    /* not installed */
+  }
   try {
     const ffmpegStatic = (await import('ffmpeg-static')).default;
     if (ffmpegStatic && (await fileExists(ffmpegStatic))) return ffmpegStatic;
@@ -96,50 +108,234 @@ async function resolveFont(): Promise<string> {
 }
 
 /**
- * Bake a scene text overlay to a transparent PNG with canvas. ffmpeg-static has
- * no drawtext filter, so text travels as pixels and is composited with the
- * always-available `overlay` filter.
+ * Bake a scene overlay to a FULL-FRAME transparent 1080x1920 PNG with canvas:
+ * brand chip (top-right), glass caption card (bottom) with accent bar, an
+ * optional verbatim price pill and an optional highlight line. ffmpeg has no
+ * drawtext on the slim build, so text travels as pixels and is composited with
+ * the always-available `overlay` filter at 0:0.
  */
-async function makeTextOverlayPng(text: string, outPath: string): Promise<void> {
-  // Register the bundled font so canvas text renders on ANY machine.
+async function makeTextOverlayPng(
+  text: string,
+  outPath: string,
+  extra?: { price?: string; highlight?: string; brand?: string },
+): Promise<void> {
+  // Register display fonts — Poppins/Inter from @expo-google-fonts (traced into
+  // the lambda via next.config outputFileTracingIncludes) with the bundled
+  // DejaVuSans as the guaranteed floor.
+  const fonts: Array<[string, string]> = [
+    [path.join(process.cwd(), 'src/lib/fonts/DejaVuSans.ttf'), 'DejaVuSans'],
+    [path.join(process.cwd(), 'node_modules/@expo-google-fonts/poppins/400Regular/Poppins_400Regular.ttf'), 'Poppins'],
+    [path.join(process.cwd(), 'node_modules/@expo-google-fonts/poppins/500Medium/Poppins_500Medium.ttf'), 'Poppins'],
+    [path.join(process.cwd(), 'node_modules/@expo-google-fonts/poppins/600SemiBold/Poppins_600SemiBold.ttf'), 'Poppins'],
+    [path.join(process.cwd(), 'node_modules/@expo-google-fonts/poppins/700Bold/Poppins_700Bold.ttf'), 'Poppins'],
+  ];
+  let hasPoppins = false;
+  for (const [p, family] of fonts) {
+    try {
+      GlobalFonts.registerFromPath(p, family);
+      if (family === 'Poppins') hasPoppins = true;
+    } catch {
+      /* keep the floor font */
+    }
+  }
+  const pop = hasPoppins ? 'Poppins' : 'DejaVuSans';
+
+  const W = 1080;
+  const H = 1920;
+  const c = createCanvas(W, H);
+  const ctx = c.getContext('2d');
+  // Transparent canvas — only the cards are drawn.
+
+  const roundRect = (x: number, y: number, w: number, h: number, r: number) => {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  };
+
+  // ── Brand chip (top-right) ──
+  if (extra?.brand) {
+    ctx.font = `500 38px ${pop}, DejaVuSans, sans-serif`;
+    const bw = ctx.measureText(extra.brand).width + 96;
+    const bh = 78;
+    const bx = W - 72 - bw;
+    const by = 108;
+    ctx.fillStyle = 'rgba(10, 13, 22, 0.55)';
+    roundRect(bx, by, bw, bh, bh / 2);
+    ctx.fill();
+    ctx.fillStyle = '#8b6cff';
+    ctx.beginPath();
+    ctx.arc(bx + 44, by + bh / 2, 12, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(extra.brand, bx + 74, by + bh / 2 + 1);
+    ctx.textBaseline = 'alphabetic';
+  }
+
+  // ── Caption card (bottom) ──
+  const marginX = 64;
+  const cardW = W - marginX * 2;
+  const innerX = marginX + 52;
+  const innerMaxW = cardW - 104;
+  // Width-based wrap + auto-shrink: character counts lie across fonts.
+  const rawLines = wrapOverlay(text, 30).split('\n').slice(0, 3);
+  let fontSize = 58;
+  ctx.font = `600 ${fontSize}px ${pop}, DejaVuSans, sans-serif`;
+  let widest = Math.max(...rawLines.map((l) => ctx.measureText(l).width), 1);
+  if (widest > innerMaxW) {
+    fontSize = Math.max(38, Math.floor(fontSize * (innerMaxW / widest)));
+    ctx.font = `600 ${fontSize}px ${pop}, DejaVuSans, sans-serif`;
+  }
+  const lineH = Math.round(fontSize * 1.32);
+  const hasHighlight = !!extra?.highlight;
+  const priceRowH = extra?.price ? 104 : 0;
+  const cardH = 44 + priceRowH + rawLines.length * lineH + (hasHighlight ? 58 : 0) + 30;
+  const cardY = H - 148 - cardH;
+
+  ctx.fillStyle = 'rgba(10, 13, 22, 0.88)';
+  roundRect(marginX, cardY, cardW, cardH, 34);
+  ctx.fill();
+  const grad = ctx.createLinearGradient(marginX, cardY, marginX, cardY + cardH);
+  grad.addColorStop(0, '#8b6cff');
+  grad.addColorStop(1, '#22d3ee');
+  ctx.fillStyle = grad;
+  roundRect(marginX, cardY, 14, cardH, 7);
+  ctx.fill();
+
+  // price pill — its OWN row at the top of the card (never overlaps the name)
+  let ty = cardY + 44;
+  if (extra?.price) {
+    ctx.font = `700 44px ${pop}, DejaVuSans, sans-serif`;
+    const pw = ctx.measureText(extra.price).width + 58;
+    const ph = 68;
+    const px = marginX + cardW - 30 - pw;
+    const py = cardY + 24;
+    ctx.fillStyle = '#8b6cff';
+    roundRect(px, py, pw, ph, ph / 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(extra.price, px + 29, py + ph / 2 + 1);
+    ctx.textBaseline = 'alphabetic';
+    ty = py + ph + 38; // name starts BELOW the pill row
+  }
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = `600 ${fontSize}px ${pop}, DejaVuSans, sans-serif`;
+  for (const line of rawLines) {
+    ctx.fillText(line, innerX, ty);
+    ty += lineH;
+  }
+  if (hasHighlight) {
+    ty += 6;
+    ctx.fillStyle = '#9aa3b2';
+    ctx.font = `400 36px ${pop}, DejaVuSans, sans-serif`;
+    const hlRaw = wrapOverlay(extra?.highlight ?? '', 46).split('\n')[0] ?? '';
+    const hlW = ctx.measureText(hlRaw).width;
+    const hl = hlW > innerMaxW ? `${hlRaw.slice(0, Math.floor(hlRaw.length * (innerMaxW / hlW)) - 1)}…` : hlRaw;
+    if (hl) ctx.fillText(hl, innerX, ty);
+  }
+
+  await fs.writeFile(outPath, c.toBuffer('image/png'));
+}
+
+/**
+ * Canvas title card for intro/outro beats — saturated gradient, big Poppins type,
+ * brand chip and a thin accent line. Text is baked in, so these scenes skip the
+ * floating overlay card.
+ */
+async function makeTitleCardPng(title: string, subtitle: string, outPath: string, brand: string): Promise<void> {
   try {
     GlobalFonts.registerFromPath(path.join(process.cwd(), 'src/lib/fonts/DejaVuSans.ttf'), 'DejaVuSans');
+    GlobalFonts.registerFromPath(path.join(process.cwd(), 'node_modules/@expo-google-fonts/poppins/500Medium/Poppins_500Medium.ttf'), 'Poppins');
+    GlobalFonts.registerFromPath(path.join(process.cwd(), 'node_modules/@expo-google-fonts/poppins/700Bold/Poppins_700Bold.ttf'), 'Poppins');
   } catch {
-    /* already registered */
+    /* floor font */
   }
-  const lines = wrapOverlay(text, 30).split('\n').slice(0, 3);
-  const fontSize = 58;
-  const lineH = Math.round(fontSize * 1.3);
-  const padX = 34;
-  const padY = 30;
-  const canvasW = 940;
-  const canvasH = padY * 2 + lines.length * lineH;
-  const c = createCanvas(canvasW, canvasH);
+  const hasPoppins = GlobalFonts.has('Poppins');
+  const pop = hasPoppins ? 'Poppins' : 'DejaVuSans';
+  const W = 1080;
+  const H = 1920;
+  const c = createCanvas(W, H);
   const ctx = c.getContext('2d');
-  ctx.font = `700 ${fontSize}px DejaVuSans, sans-serif`;
-  // measure widest line for the box
-  let textW = 0;
-  for (const ln of lines) textW = Math.max(textW, ctx.measureText(ln).width);
-  const boxW = Math.min(canvasW, Math.ceil(textW) + padX * 2);
-  const boxX = Math.round((canvasW - boxW) / 2);
-  // rounded dark card
-  const r = 26;
-  ctx.fillStyle = 'rgba(11, 14, 23, 0.82)';
+
+  const g = ctx.createLinearGradient(0, 0, W, H);
+  g.addColorStop(0, '#120b2e');
+  g.addColorStop(0.55, '#241458');
+  g.addColorStop(1, '#0b0e17');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.strokeStyle = 'rgba(139, 108, 255, 0.35)';
+  ctx.lineWidth = 5;
   ctx.beginPath();
-  ctx.moveTo(boxX + r, 0);
-  ctx.arcTo(boxX + boxW, 0, boxX + boxW, canvasH, r);
-  ctx.arcTo(boxX + boxW, canvasH, boxX, canvasH, r);
-  ctx.arcTo(boxX, canvasH, boxX, 0, r);
-  ctx.arcTo(boxX, 0, boxX + boxW, 0, r);
-  ctx.closePath();
+  ctx.arc(W * 0.82, H * 0.18, 190, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(W * 0.12, H * 0.84, 260, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(34, 211, 238, 0.16)';
+  ctx.beginPath();
+  ctx.arc(W * 0.82, H * 0.18, 120, 0, Math.PI * 2);
   ctx.fill();
-  // white text, centered
-  ctx.fillStyle = '#ffffff';
+
+  if (brand) {
+    ctx.font = `500 42px ${pop}, DejaVuSans, sans-serif`;
+    const bw = ctx.measureText(brand).width + 110;
+    const bh = 92;
+    const bx = (W - bw) / 2;
+    const by = H * 0.30;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.10)';
+    ctx.beginPath();
+    ctx.moveTo(bx + bh / 2, by);
+    ctx.arcTo(bx + bw, by, bx + bw, by + bh, bh / 2);
+    ctx.arcTo(bx + bw, by + bh, bx, by + bh, bh / 2);
+    ctx.arcTo(bx, by + bh, bx, by, bh / 2);
+    ctx.arcTo(bx, by, bx + bw, by, bh / 2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#22d3ee';
+    ctx.beginPath();
+    ctx.arc(bx + 52, by + bh / 2, 13, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(brand, bx + 84, by + bh / 2 + 2);
+    ctx.textBaseline = 'alphabetic';
+  }
+
+  const titleLines = wrapOverlay(title.toUpperCase(), 14).split('\n').slice(0, 3);
   ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  lines.forEach((ln, li) => {
-    ctx.fillText(ln, canvasW / 2, padY + lineH * li + lineH / 2, boxW - padX * 2);
-  });
+  ctx.fillStyle = '#ffffff';
+  let titlePx = titleLines.length > 2 ? 128 : 152;
+  ctx.font = `700 ${titlePx}px ${pop}, DejaVuSans, sans-serif`;
+  const titleMaxW = W - 160;
+  const tWidest = Math.max(...titleLines.map((l) => ctx.measureText(l).width), 1);
+  if (tWidest > titleMaxW) {
+    titlePx = Math.floor(titlePx * (titleMaxW / tWidest));
+    ctx.font = `700 ${titlePx}px ${pop}, DejaVuSans, sans-serif`;
+  }
+  let ty = H * 0.42;
+  for (const line of titleLines) {
+    ctx.fillText(line, W / 2, ty);
+    ty += titlePx * 1.16;
+  }
+  if (subtitle) {
+    ctx.fillStyle = '#c7bfff';
+    ctx.font = `500 56px ${pop}, DejaVuSans, sans-serif`;
+    ty += 46;
+    for (const line of wrapOverlay(subtitle, 30).split('\n').slice(0, 2)) {
+      ctx.fillText(line, W / 2, ty);
+      ty += 76;
+    }
+  }
+  ctx.fillStyle = '#22d3ee';
+  ctx.fillRect(W * 0.38, H * 0.82, W * 0.24, 10);
+  ctx.textAlign = 'left';
   await fs.writeFile(outPath, c.toBuffer('image/png'));
 }
 
@@ -327,7 +523,14 @@ export async function assembleVideo(
   for (let i = 0; i < blueprint.scenes.length; i++) {
     const scene = blueprint.scenes[i];
     const dur = Math.max(3, scene.durationSec - XF); // overlap margin for fades
-    const { imgPath, isPoster } = await sceneSource(i);
+    let { imgPath, isPoster } = await sceneSource(i);
+    const isTitleCard = Boolean((scene as { titleCard?: boolean }).titleCard);
+    if (isTitleCard) {
+      const cardPng = path.join(workDir, `card_${String(i).padStart(2, '0')}.png`);
+      await makeTitleCardPng(scene.textOverlay ?? '', (scene as { highlightText?: string }).highlightText ?? '', cardPng, config.name || 'Machiavelli');
+      imgPath = cardPng;
+      isPoster = true; // text is baked in — skip the floating overlay
+    }
     const sceneOut = path.join(workDir, `scene_${String(i).padStart(2, '0')}.mp4`);
     const frames = Math.round(dur * FPS);
     if (opts.onProgress) {
@@ -351,32 +554,40 @@ export async function assembleVideo(
     ][i % 5];
 
     const overlayText = wrapOverlay(scene.textOverlay);
-    // Text overlay is BAKED to a PNG with canvas and composited via the core
-    // `overlay` filter. ffmpeg-static is built WITHOUT the drawtext filter
-    // (live-verified: "No such filter: 'drawtext'") — and this also removes
-    // every drawtext quoting hazard. The overlay fades in/out in place of the
-    // old enable='between(t,…)' timing.
+    // Text overlay is BAKED to a full-frame PNG with canvas and composited via
+    // the core `overlay` filter at 0:0. ffmpeg-static is built WITHOUT drawtext
+    // (live-verified) — text as pixels also removes every quoting hazard.
     const textInput: string[] = [];
     let textChain = '';
-    if (!isPoster && overlayText.trim()) {
+    if (!isPoster && !isTitleCard && overlayText.trim()) {
       const ovPng = path.join(workDir, `text_${String(i).padStart(2, '0')}.png`);
-      await makeTextOverlayPng(overlayText, ovPng);
+      await makeTextOverlayPng(overlayText, ovPng, {
+        price: (scene as { priceText?: string }).priceText,
+        highlight: (scene as { highlightText?: string }).highlightText,
+        brand: config.name || undefined,
+      });
       textInput.push('-loop', '1', '-t', String(dur), '-i', ovPng);
-      const tIn = 0.6;
-      const tOut = Math.max(tIn + 0.6, dur - 0.4);
+      const tIn = 0.25;
+      const tOut = Math.max(tIn + 0.5, dur - 0.35);
       textChain =
-        `;[1:v]format=rgba,fade=t=in:st=${tIn.toFixed(2)}:d=0.3,fade=t=out:st=${(tOut - 0.3).toFixed(2)}:d=0.3[tov]` +
-        `;[base][tov]overlay=(W-w)/2:H-760:shortest=0,format=yuv420p[outv]`;
+        `;[1:v]format=rgba,fade=t=in:st=${tIn.toFixed(2)}:d=0.25,fade=t=out:st=${(tOut - 0.25).toFixed(2)}:d=0.25[tov]` +
+        `;[base][tov]overlay=0:0:shortest=0,format=yuv420p[outv]`;
     }
 
     const input = imgPath
       ? ['-loop', '1', '-t', String(dur), '-i', imgPath]
       : ['-f', 'lavfi', '-t', String(dur), '-i', `color=c=0x12142b:s=1080x1920:rate=${FPS}`];
 
+    // Color grade kills the washed-out ("fika") look: richer saturation + contrast.
+    const grade = 'eq=saturation=1.30:contrast=1.12:brightness=0.012';
+    // Hard cuts between beats keep the edit punchy; only 'fade' scenes dip to black.
+    const cut = (scene.transition ?? '').toLowerCase().includes('cut');
+    const fades = cut
+      ? ''
+      : `,fade=t=in:st=0:d=0.18,fade=t=out:st=${(dur - 0.18).toFixed(2)}:d=0.18`;
     const motionChain = imgPath
-      ? `scale=1350:2400:force_original_aspect_ratio=increase,crop=1350:2400,${motionVf},` +
-        `fade=t=in:st=0:d=0.35,fade=t=out:st=${(dur - 0.35).toFixed(2)}:d=0.35`
-      : `fade=t=in:st=0:d=0.35,fade=t=out:st=${(dur - 0.35).toFixed(2)}:d=0.35`;
+      ? `scale=1350:2400:force_original_aspect_ratio=increase,crop=1350:2400,${motionVf},${grade}${fades}`
+      : `${grade}${fades}`;
 
     const args = textChain
       ? [
@@ -470,16 +681,21 @@ export async function assembleVideo(
 
   const filters: string[] = [];
   const mixParts: string[] = [];
+  // Real assembled length (scenes are trimmed by XF; the end card adds endDur).
+  const totalSec = blueprint.scenes.reduce((s, sc) => s + Math.max(3, sc.durationSec - XF), 0) + endDur;
+  const fadeStart = Math.max(0, totalSec - 2);
   if (hasVoice && hasMusic) {
-    filters.push(`[${1}:a]aresample=44100,volume=1.0[vo]`);
-    filters.push(`[${2}:a]aresample=44100,volume=0.16,afade=t=out:st=${Math.max(0, blueprint.totalDurationSec + endDur - 2)}:d=2[mu]`);
+    // amix without normalize halves each input — pre-boost so the voice stays
+    // clearly on top of the music bed.
+    filters.push(`[${1}:a]aresample=44100,volume=1.7[vo]`);
+    filters.push(`[${2}:a]aresample=44100,volume=0.30,afade=t=out:st=${fadeStart.toFixed(2)}:d=2[mu]`);
     filters.push(`[vo][mu]amix=inputs=2:duration=first:dropout_transition=3[aout]`);
     mixParts.push('[aout]');
   } else if (hasVoice) {
     filters.push(`[${1}:a]aresample=44100,apad[aout]`);
     mixParts.push('[aout]');
   } else if (hasMusic) {
-    filters.push(`[${1}:a]aresample=44100,volume=0.22,afade=t=out:st=${Math.max(0, blueprint.totalDurationSec + endDur - 2)}:d=2[aout]`);
+    filters.push(`[${1}:a]aresample=44100,volume=0.30,afade=t=out:st=${fadeStart.toFixed(2)}:d=2[aout]`);
     mixParts.push('[aout]');
   } else {
     filters.push(`anullsrc=channel_layout=stereo:sample_rate=44100[si]`);
@@ -491,8 +707,10 @@ export async function assembleVideo(
   args.push('-filter_complex', filters.join(';'));
   args.push('-map', '0:v');
   if (mixParts.length > 0) args.push('-map', '[aout]');
-  else args.push('-map', '[si]', '-shortest');
-  args.push('-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', finalPath);
+  else args.push('-map', '[si]');
+  // -shortest on EVERY path: apad'd voice or a longer music bed must never
+  // stretch the output past the video length.
+  args.push('-shortest', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', finalPath);
 
   const finalRes = await runFfmpeg(args);
   if (finalRes.code !== 0) throw new Error(`FFmpeg final render failed: ${finalRes.stderr.slice(-600)}`);
