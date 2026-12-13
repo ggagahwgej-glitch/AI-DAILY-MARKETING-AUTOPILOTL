@@ -415,7 +415,7 @@ async function renderEndCard(product: Product, config: WebsiteConfig, outPath: s
   ctx.textAlign = 'center';
   // Word-boundary truncate + 3-line wrap so the FULL name reads, cleanly.
   const nm = product.name.length > 54 ? `${product.name.slice(0, 54).replace(/\s+\S*$/, '')}…` : product.name;
-  const nameLines = wrapChars(nm, 17).slice(0, 3);
+  const nameLines = wrapChars(nm, 20).slice(0, 3);
   let ty = H * 0.44; // name stays clear of the thumbnail above and CTA below
   for (const line of nameLines) {
     ctx.fillText(line, W / 2, ty);

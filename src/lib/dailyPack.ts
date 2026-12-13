@@ -157,15 +157,10 @@ function buildPackBlueprint(products: Product[], siteName: string): VideoBluepri
   // flow seamlessly back into the opening).
   const B = 60 / 112;
   const beat = (n: number) => Math.round(B * n * 100) / 100;
-  const priceNum = (v: string | undefined): number => {
-    const n = Number((v ?? '').replace(/[^0-9.]/g, ''));
-    return Number.isFinite(n) && n > 0 ? n : Infinity;
-  };
-  const priced = products.filter((p) => p.price?.value);
-  const minPriced = priced.sort((a, b) => priceNum(a.price?.value) - priceNum(b.price?.value))[0];
-  const hookSub = minPriced
-    ? `${products.length} live picks · from ${priceText(minPriced)}`
-    : `Hand-picked this morning · ${shortName(siteName, 28)}`;
+  // Prices are deliberately NOT baked into the video: store prices move, and a
+  // shared video must never go stale or say something untrue. The curation
+  // guarantee is the constant instead — every product is a 4★+ rated pick.
+  const hookSub = `${products.length} live picks · all rated 4★+`;
 
   scenes.push(
     mk(beat(3), `Today's 5 Finds`, `Hook title card — bold type on gradient`, {
@@ -175,13 +170,12 @@ function buildPackBlueprint(products: Product[], siteName: string): VideoBluepri
     }),
   );
   products.forEach((p, pi) => {
-    const price = priceText(p);
     const highlight = (p.highlights?.[0] ?? p.description ?? '').replace(/\s+/g, ' ').trim();
     // Opening product lands quick (fast-rhythm zone), later ones hold for reading.
     scenes.push(
       mk(beat(pi === 0 ? 2 : 3), shortName(p.name, 42), `Real product photo showcase: ${p.name}`, {
         productId: p.id,
-        priceText: price || undefined,
+        priceText: '★ 4+', // quality seal — prices move, this guarantee does not
         transition: 'fade',
       }),
       mk(beat(pi === 0 ? 3 : 4), shortName(p.name, 42), `Real product photo detail: ${p.name}`, {
@@ -201,11 +195,10 @@ function buildPackBlueprint(products: Product[], siteName: string): VideoBluepri
     }),
   );
 
-  const price = (p: Product) => (priceText(p) ? ` at ${priceText(p)}` : '');
   const voiceoverScript =
     `Today's five finds from ${siteName}. ` +
-    products.map((p) => `${shortName(p.name, 30)}${price(p)}`).join('. ') +
-    `. All live on ${siteName} right now — tap the link and grab yours.`;
+    products.map((p) => shortName(p.name, 30)).join('. ') +
+    `. All rated four stars and up — live on ${siteName} right now. Tap the link and grab yours.`;
 
   return {
     id: hashId(`pack-bp:${products.map((p) => p.id).join(',')}`),
