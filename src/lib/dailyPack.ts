@@ -17,6 +17,8 @@ import {
   DATA_DIR,
   AUDIO_DIR,
   EXPORT_DIR,
+  readDataFile,
+  persistDataFile,
 } from './store';
 import type {
   CaptionVariant,
@@ -495,6 +497,7 @@ async function generatePackInner(
           outDir: `pack-${date}-${product.id}`,
         });
         it.posterRelPath = rendered.relPath;
+        await persistDataFile(rendered.relPath);
         await persistPack((p) => {
           const cur = p.items.find((x) => x.productId === product.id);
           if (cur) cur.posterRelPath = rendered.relPath;
@@ -545,6 +548,7 @@ async function generatePackInner(
     await persistPack((p) => {
       p.voiceoverRelPath = voiceRel;
     }, date);
+    if (voiceRel) await persistDataFile(voiceRel);
   }
 
   // Step 4 — ONE combined video (all 5 products)
@@ -615,6 +619,16 @@ async function generatePackInner(
         }
       }
 
+      // Hydrate audio inputs from shared storage (fresh-instance resume) and
+      // checkpoint what this run produced there.
+      if (voiceRel) {
+        await readDataFile(voiceRel);
+        await persistDataFile(voiceRel);
+      }
+      if (musicRel) {
+        await readDataFile(musicRel);
+        await persistDataFile(musicRel);
+      }
       const res = await assembleVideo(products[0], blueprint, db0.website, {
         outDir: `pack-${date}`,
         voiceoverRelPath: voiceRel,
@@ -642,6 +656,7 @@ async function generatePackInner(
           }
         }
       }, date);
+      await persistDataFile(videoRel); // checkpoint the final video
       await log('pack', `Combined pack video assembled: ${res.relPath} (${res.durationSec}s)`, 'success');
     } catch (err) {
       await persistPack((p) => {
@@ -666,6 +681,7 @@ async function generatePackInner(
         p.pdfRelPath = pdfTarget;
       }, date);
       await log('pack', `Captions PDF generated: ${pdfTarget}`, 'success');
+      await persistDataFile(pdfTarget);
     } catch (err) {
       pdfRel = null;
       await persistPack((p) => {
@@ -763,6 +779,18 @@ export async function ensureDailyPack(opts: { force?: boolean; date?: string } =
       await persistPack((p) => {
         p.progress = 'Pichla run interrupt hua tha — resume kar rahe hain…';
       }, date);
+    }
+
+    // A live run on ANOTHER instance is already generating (shared state) —
+    // don't start a duplicate. force=true always regenerates.
+    if (
+      !opts.force &&
+      existing?.status === 'generating' &&
+      !stale &&
+      existing.heartbeatAt &&
+      Date.now() - Date.parse(existing.heartbeatAt) < 100_000
+    ) {
+      return existing;
     }
 
     if (existing && existing.status === 'ready' && !opts.force) {

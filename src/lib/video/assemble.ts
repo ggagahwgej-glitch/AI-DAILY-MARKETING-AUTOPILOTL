@@ -3,7 +3,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import { createCanvas, loadImage, GlobalFonts } from '@napi-rs/canvas';
 import type { Product, VideoBlueprint, WebsiteConfig } from '../types';
-import { VIDEO_DIR, CACHE_DIR, hashId, fileExists } from '../store';
+import { VIDEO_DIR, CACHE_DIR, hashId, fileExists, readDataFile, persistDataFile } from '../store';
 import { domainOf } from '../scanner/fetcher';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -543,7 +543,22 @@ export async function assembleVideo(
       imgPath = cardPng;
       isPoster = true; // text is baked in — skip the floating overlay
     }
-    const sceneOut = path.join(workDir, `scene_${String(i).padStart(2, '0')}.mp4`);
+    // Scene clips are content-addressed + checkpointed (local disk and shared
+    // storage): a killed lambda resumes from finished scenes instead of
+    // re-rendering everything — this is what keeps the 300s budget safe.
+    const clipKey = hashId(
+      `${scene.textOverlay ?? ''}|${(scene as { highlightText?: string }).highlightText ?? ''}|${(scene as { priceText?: string }).priceText ?? ''}|${dur}|${isTitleCard}|${path.basename(imgPath ?? 'none')}|${imgPath !== null && i % 5 === 3}`,
+    ).slice(0, 10);
+    const clipRel = `videos/${opts.outDir}/sc_${String(i).padStart(2, '0')}_${clipKey}.mp4`;
+    const sceneOut = path.join(VIDEO_DIR, ...clipRel.split('/'));
+    await fs.mkdir(path.dirname(sceneOut), { recursive: true });
+    if (!(await fileExists(sceneOut))) {
+      await readDataFile(clipRel); // pull a finished clip from shared storage
+    }
+    if ((await fileExists(sceneOut)) && (await fs.stat(sceneOut)).size > 5_000) {
+      sceneFiles.push(sceneOut);
+      continue;
+    }
     const frames = Math.round(dur * FPS);
     if (opts.onProgress) {
       await opts.onProgress(`Video scene ${i + 1}/${blueprint.scenes.length + 2} render ho raha hai…`);
@@ -648,6 +663,7 @@ export async function assembleVideo(
       throw new Error(`FFmpeg scene ${i + 1} failed: ${res.stderr.slice(-400)}`);
     }
     sceneFiles.push(sceneOut);
+    await persistDataFile(clipRel); // checkpoint: survives lambda kills + instance switches
     logLines.push(`scene ${i + 1}/${blueprint.scenes.length} rendered (${dur}s)`);
   }
 

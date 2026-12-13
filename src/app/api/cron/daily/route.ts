@@ -1,5 +1,6 @@
 import { ensureDailyPack } from '@/lib/dailyPack';
 import { updateDB, log } from '@/lib/store';
+import { pruneStorage } from '@/lib/storage';
 import { ok, fail } from '@/lib/api';
 import { after } from 'next/server';
 
@@ -45,6 +46,10 @@ export async function GET(req: Request) {
           return undefined;
         });
         await log('cron', `Daily pack ${pack.date}: ${pack.status} (${pack.productIds.length} products, video ${pack.videoDurationSec ?? '?'}s)`, pack.status === 'ready' ? 'success' : 'warn');
+        // Housekeeping: drop artifacts older than 7 days from shared storage
+        // (keeps the free tier comfortably within quota).
+        const pruned = await pruneStorage(7).catch(() => 0);
+        if (pruned > 0) await log('cron', `Storage prune: ${pruned} old artifacts removed`, 'success');
       } catch (err) {
         await log('cron', `Daily pack cron failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
       }

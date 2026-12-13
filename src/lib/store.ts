@@ -5,6 +5,7 @@ import path from 'path';
 import crypto from 'crypto';
 import type { Database, LogEntry } from './types';
 import { SEED_WEBSITE, SEED_PRODUCTS } from './seed';
+import { sharedStorageEnabled, storageGet, storagePut } from './storage';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Persistent JSON store (server-side only).
@@ -154,7 +155,15 @@ async function ensureDirs() {
 /** Compact atomic-ish write; re-creates the data dir if it vanished (ephemeral storage resets). */
 async function writeDBFile(db: Database) {
   await fs.mkdir(DATA_DIR, { recursive: true });
-  await fs.writeFile(DB_PATH, JSON.stringify(db)); // compact write
+  const raw = JSON.stringify(db);
+  await fs.writeFile(DB_PATH, raw); // compact write
+  if (sharedStorageEnabled) {
+    try {
+      await storagePut('data/db.json', Buffer.from(raw));
+    } catch (err) {
+      console.warn('[storage] db.json upload failed:', (err as Error).message);
+    }
+  }
 }
 
 /** Merge a parsed db file over the defaults — nested for settings so newly added fields (e.g. video.sourceMode) always get defaults on old databases. */
@@ -181,14 +190,41 @@ function mergeDB(parsed: Partial<Database>): Database {
 }
 
 async function loadDBFromDisk(): Promise<Database> {
+  // 1) Shared storage is the source of truth when configured — any instance
+  //    sees the same products/packs/progress no matter which lambda it lands on.
+  let storageEmpty = false;
+  if (sharedStorageEnabled) {
+    try {
+      const buf = await storageGet('data/db.json');
+      if (buf) {
+        try {
+          await fs.mkdir(DATA_DIR, { recursive: true });
+          await fs.writeFile(DB_PATH, buf); // local cache for fast FS reads
+        } catch {
+          /* read-only fs — ephemeral mode */
+        }
+        return mergeDB(JSON.parse(buf.toString('utf-8')) as Partial<Database>);
+      }
+      storageEmpty = true; // reachable and empty — safe to seed below
+    } catch (err) {
+      console.warn('[storage] db.json fetch failed, using local disk:', (err as Error).message);
+    }
+  }
+  // 2) Local disk (per-instance cache, or the whole store in FS-only mode).
   try {
     const raw = await fs.readFile(DB_PATH, 'utf-8');
     return mergeDB(JSON.parse(raw) as Partial<Database>);
   } catch {
     const fresh = defaultDB();
-    // Persist once so the automation secret and defaults stay stable.
+    // Persist once so the automation secret and defaults stay stable. When
+    // shared storage is configured but UNREACHABLE right now, write local only
+    // — never upload a pristine seed and clobber the real shared db.
     try {
-      await writeDBFile(fresh);
+      await fs.mkdir(DATA_DIR, { recursive: true });
+      await fs.writeFile(DB_PATH, JSON.stringify(fresh));
+      if (sharedStorageEnabled && storageEmpty) {
+        await storagePut('data/db.json', Buffer.from(JSON.stringify(fresh)));
+      }
     } catch {
       /* read-only fs — ephemeral mode */
     }
@@ -197,6 +233,12 @@ async function loadDBFromDisk(): Promise<Database> {
 }
 
 async function getDB(): Promise<Database> {
+  // Shared-storage mode reads through every time: instance-local caching goes
+  // stale as soon as another instance writes the pack state.
+  if (sharedStorageEnabled) {
+    dbCache = await loadDBFromDisk();
+    return dbCache;
+  }
   if (dbCache) return dbCache;
   if (!dbLoad) {
     dbLoad = loadDBFromDisk()
@@ -252,6 +294,50 @@ export async function updateDB<T>(fn: (db: Database) => Promise<T> | T): Promise
   });
   writeChain = run.catch(() => undefined);
   return run;
+}
+
+// ── Artifact file access (local FS first, shared storage as the fallback) ────
+
+/**
+ * Read a generated artifact by DATA_DIR-relative path ('audio/x.mp3').
+ * Local disk first (warm instance), then shared storage (download + cache
+ * locally). Returns null when the file exists nowhere.
+ */
+export async function readDataFile(rel: string): Promise<Buffer | null> {
+  const abs = path.join(DATA_DIR, rel);
+  try {
+    return await fs.readFile(abs);
+  } catch {
+    /* fall through to shared storage */
+  }
+  if (!sharedStorageEnabled) return null;
+  try {
+    const buf = await storageGet(`data/${rel.replace(/\\/g, '/')}`);
+    if (buf) {
+      try {
+        await fs.mkdir(path.dirname(abs), { recursive: true });
+        await fs.writeFile(abs, buf);
+      } catch {
+        /* read-only fs — serve from memory */
+      }
+    }
+    return buf;
+  } catch (err) {
+    console.warn('[storage] artifact fetch failed:', rel, (err as Error).message);
+    return null;
+  }
+}
+
+/** Upload a locally generated artifact to shared storage (no-op when disabled). */
+export async function persistDataFile(rel: string): Promise<void> {
+  if (!sharedStorageEnabled) return;
+  const abs = path.join(DATA_DIR, rel);
+  try {
+    const buf = await fs.readFile(abs);
+    await storagePut(`data/${rel.replace(/\\/g, '/')}`, buf);
+  } catch (err) {
+    console.warn('[storage] artifact upload failed:', rel, (err as Error).message);
+  }
 }
 
 /**

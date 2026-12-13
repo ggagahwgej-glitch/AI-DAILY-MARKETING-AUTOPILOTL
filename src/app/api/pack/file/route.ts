@@ -1,7 +1,7 @@
 import fs from 'fs/promises';
 import path from 'path';
 import { NextRequest } from 'next/server';
-import { DATA_DIR } from '@/lib/store';
+import { DATA_DIR, readDataFile } from '@/lib/store';
 import { ensureDailyPack, getDailyPack } from '@/lib/dailyPack';
 
 export const dynamic = 'force-dynamic';
@@ -56,13 +56,9 @@ export async function GET(req: NextRequest) {
     else if (kind === 'voice') rel = pack.voiceoverRelPath;
     else if (kind === 'poster') rel = pack.items.find((i) => i.productId === productId)?.posterRelPath ?? null;
     if (rel) {
-      const abs = path.join(DATA_DIR, rel);
-      try {
-        const buf = await fs.readFile(abs);
-        return respond(buf, abs, kind, pack.date, productId, inline, probe);
-      } catch {
-        /* fall through to heal */
-      }
+      // Local disk first, then shared storage — any instance can serve any file.
+      const buf = await readDataFile(rel);
+      if (buf) return respond(buf, rel, kind, pack.date, productId, inline, probe);
     }
   }
 
@@ -100,13 +96,9 @@ export async function GET(req: NextRequest) {
       : new Response(`Not available: ${kind}`, { status: 404 });
   }
 
-  const abs = path.join(DATA_DIR, rel);
-  try {
-    const buf = await fs.readFile(abs);
-    return respond(buf, abs, kind, healed.date, productId, inline, probe);
-  } catch {
-    return probe
-      ? Response.json({ ok: false, kind, exists: false, reason: 'file-missing' })
-      : new Response('File missing after regeneration', { status: 404 });
-  }
+  const buf = await readDataFile(rel);
+  if (buf) return respond(buf, rel, kind, healed.date, productId, inline, probe);
+  return probe
+    ? Response.json({ ok: false, kind, exists: false, reason: 'file-missing' })
+    : new Response('File missing after regeneration', { status: 404 });
 }
