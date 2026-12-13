@@ -736,6 +736,26 @@ async function generatePackInner(
     return undefined;
   });
 
+  // BGM attribution credit in EVERY caption — also on resume runs where the
+  // video step was skipped (the credit must never be missing). The track is
+  // deterministic per date, so the credit can be reconstructed exactly.
+  try {
+    const bgm = await resolveBgm(date);
+    const credit = bgm
+      ? bgm.credit
+      : `Music: ${TRACKS[trackIndexForDate(date)].name} — original composition (copyright-free)`;
+    await persistPack((p) => {
+      for (const item of p.items) {
+        item.captionVariants = item.captionVariants.map((v) => ({
+          ...v,
+          caption: v.caption.includes(credit) ? v.caption : `${v.caption}\n\n🎵 ${credit}`,
+        }));
+      }
+    }, date);
+  } catch {
+    /* credit is cosmetic — never fail the pack over it */
+  }
+
   // Final state — always 'ready' (never stuck at 'generating'); any skipped or
   // failed piece is listed in errors[] and heals on the next ensure run.
   let final: DailyPack | null = null;
