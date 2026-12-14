@@ -49,6 +49,62 @@ type SeedInput = {
   highlights: string[];
 };
 
+// ── EXACT star ratings, verbatim from the store feed (/api/products) ──
+// The site publishes a real rating per product ("4.5", "4.3", …). These are
+// those numbers — nothing invented. At runtime the live store sync refreshes
+// them; this map is the floor so a badge NEVER degrades to "4+" while the
+// site has a real rating.
+export const SEED_RATINGS: Record<string, string> = {
+  'ageasy-massage-gun': '4.8',
+  'ageasy-bp-monitor': '4.9',
+  'mcaffeine-coffee-face-wash': '4.8',
+  'mcaffeine-by-the-blues-lotion': '4.7',
+  'mcaffeine-vitc-serum': '4.8',
+  'coffee-body-scrub': '4.8',
+  'mcaffeine-coffee-lip-scrub': '4.8',
+  'muscleblaze-biozyme-whey': '4.7',
+  'fraganote-drunken-cake': '4.7',
+  'snitch-white-striped-shirt': '4.5',
+  'lp-black-overshirt': '4.4',
+  'rarerabbit-navy-shirt': '4.5',
+  'herenow-printed-shirt': '4.4',
+  'puma-black-polo': '4.4',
+  'ageasy-knee-support': '4.5',
+  'hrx-oversized-training-tee': '4.3',
+  'bershka-crop-tee': '4.6',
+  'dillinger-brown-oversized-tee': '4.4',
+  'jahida-floral-kurti': '4.5',
+  'kalamir-ethnic-top': '4.6',
+  'mcaffeine-sweet-escape-lotion': '4.6',
+  'mcaffeine-choco-body-butter': '4.7',
+  'mcaffeine-coffee-sunscreen': '4.7',
+  'mcaffeine-caramel-body-wash': '4.8',
+  'fossil-ch2600': '4.6',
+  'fossil-bq2261': '4.5',
+  'mk-mk3897': '4.6',
+  'carlton-clsscgrn': '4.5',
+  'fossil-es3590i': '4.6',
+  'titan-regalia-nt1830ym02': '4.5',
+  'milton-aura-1000': '4.4',
+  'go24-pink-bottle': '4.5',
+  'chumbak-terrino-mug': '4.6',
+  'earthcraft-sleeping-panda-lamp': '4.5',
+  'earthcraft-panda-lamp': '4.5',
+};
+
+/** Rating floor for an EXISTING db product (matched by slug id or name). */
+export function seedRatingFor(product: { id?: string; name?: string }): string | null {
+  const slug = (product.id ?? '').replace(/^mch-/, '');
+  const bySlug = SEED_RATINGS[slug];
+  if (bySlug) return bySlug;
+  const norm = (product.name ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  for (const raw of RAW) {
+    const rn = raw.name.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    if (rn === norm && SEED_RATINGS[raw.slug]) return SEED_RATINGS[raw.slug];
+  }
+  return null;
+}
+
 function p(s: SeedInput): Product {
   return {
     id: `mch-${s.slug}`,
@@ -61,6 +117,7 @@ function p(s: SeedInput): Product {
     highlights: s.highlights,
     availability: s.availability,
     brand: s.brand,
+    rating: SEED_RATINGS[s.slug] ?? null,
     scrapedAt: SEED_TIME,
     source: 'manual',
     missing: [],

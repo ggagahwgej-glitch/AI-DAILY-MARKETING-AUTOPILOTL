@@ -68,6 +68,7 @@ export function runFfmpeg(args: string[], timeoutMs = 150000): Promise<{ code: n
 // The legacy ffmpeg filter-chain path below stays as the graceful fallback.
 import { renderMotionClip, loadSceneImages } from './motion/engine';
 import { accentFor, transitionFor, TIMING, BEAT } from './motion/stylePack';
+import { SEED_WEBSITE_URL } from '../seed';
 import type { MotionSceneSpec } from './motion/scenes';
 import { wrapWords } from './motion/draw';
 import { extractCutout } from './motion/cutout';
@@ -747,17 +748,19 @@ export async function assembleVideo(
   }
 
   // ── End card scene ─────────────────────────────────────────────────────────
-  const endDur = 2.15; // 4 beats at 112 BPM — keep in sync with dailyPack's END_CARD_SEC
+  const endDur = 3.22; // loop-bridge 2 beats + 2.15s CTA hold — keep in sync with dailyPack's END_CARD_SEC
   const endOut = path.join(workDir, 'scene_end.mp4');
   let endcardDone = false;
   if (process.env.MOTION_ENGINE !== '0') {
     try {
+      const siteUrl = config.url ?? config.ctaUrl ?? SEED_WEBSITE_URL;
       const endSpec: MotionSceneSpec = {
         kind: 'endcard',
         durationSec: endDur,
         title: 'Shop Now',
         sub: `${config.name || 'Machiavelli'} · 5 live picks · verified 4★+`,
         badge: '★ 4+ · Curated picks',
+        url: siteUrl,
         images: [],
         accent: accentFor(0),
         brand: config.name || 'Machiavelli',
@@ -806,15 +809,6 @@ export async function assembleVideo(
     logLines.push('CTA end card rendered');
   }
   sceneFiles.push(endOut);
-
-  // A trailing title-card scene (loop bridge) must render AFTER the CTA end
-  // card so the final frame flows straight back into the opening on auto-replay.
-  const lastScene = blueprint.scenes[blueprint.scenes.length - 1] as { titleCard?: boolean } | undefined;
-  if (lastScene?.titleCard && sceneFiles.length >= 3) {
-    const bridgeClip = sceneFiles.splice(sceneFiles.length - 2, 1)[0];
-    sceneFiles.push(bridgeClip);
-    logLines.push('loop bridge moved after end card');
-  }
 
   // ── Concatenate scene clips ────────────────────────────────────────────────
   const listPath = path.join(workDir, 'concat.txt');

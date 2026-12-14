@@ -5,6 +5,7 @@ import { generateMusicWav, trackIndexForDate, TRACKS } from './music/synth';
 import { resolveBgm } from './music/freeToUse';
 import { runFfmpeg } from './video/assemble';
 import { syncProductData, ratingPriceBadge } from './providers/storeSync';
+import { seedRatingFor } from './seed';
 import { edgeTtsWithFallback } from './providers/edgeVoice';
 import { dejavuFontBuffer } from './fonts/dejavuB64';
 import {
@@ -193,15 +194,9 @@ function buildPackBlueprint(products: Product[], siteName: string): VideoBluepri
       }),
     );
   });
-  // Loop bridge — the hook card again, rendered AFTER the CTA end card so the
-  // last frame flows straight back into the opening on auto-replay.
-  scenes.push(
-    mk(beat(2), `Today's 5 Finds`, `Loop bridge — reprised hook card`, {
-      titleCard: true,
-      highlightText: hookSub,
-      transition: 'cut',
-    }),
-  );
+  // (Loop bridge REMOVED per owner: the video ends on the SHOP NOW CTA card
+  // only — no reprise of "Today's 5 Finds" at the tail. The 2 beats it used to
+  // take now hold the end card, keeping the 30.0s shape exact.)
 
   const voiceoverScript =
     `Today's five finds from ${siteName}. ` +
@@ -414,6 +409,26 @@ async function generatePackInner(
   elapsed: () => number,
 ): Promise<DailyPack> {
   const db0 = await readDB();
+  // Rating floor FIRST: the store feed publishes exact ratings ("4.5", "4.3",
+  // …). Products that carry no rating yet get the store's own number (verbatim
+  // seed data) — a badge must never show a generic "4+" while the site has a
+  // real rating. The live sync below can still refresh these values.
+  let floorApplied = 0;
+  for (const p of db0.products) {
+    if (!p.rating) {
+      const r = seedRatingFor(p);
+      if (r) {
+        p.rating = r;
+        floorApplied++;
+      }
+    }
+  }
+  if (floorApplied > 0) {
+    await updateDB((db) => {
+      db.products = db0.products;
+    });
+    await log('pack', `Rating floor: exact store ratings applied to ${floorApplied} products`, 'success');
+  }
 
   // Bind EXACT price + EXACT star rating from the Machiavelli store data
   // source (Google-Sheet-backed /api/products) before anything renders.
@@ -588,7 +603,7 @@ async function generatePackInner(
       let musicCredit: string | null = null;
       if (!musicRel) {
         try {
-          const END_CARD_SEC = 2.15;
+          const END_CARD_SEC = 3.22; // 2 beats + old 2.15s CTA hold — keep in sync with assemble's endDur
           const dur = blueprint.totalDurationSec + END_CARD_SEC + 0.6;
           const sfx = packSfxTimeline(blueprint.scenes, END_CARD_SEC);
           const audioDir = path.join(process.cwd(), 'data', 'audio');

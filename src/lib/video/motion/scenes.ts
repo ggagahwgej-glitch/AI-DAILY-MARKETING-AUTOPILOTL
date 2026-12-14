@@ -35,6 +35,8 @@ export interface MotionSceneSpec {
   sub?: string;
   /** "★ 4.8 • ₹999" pill. */
   badge?: string;
+  /** Full website URL shown on the CTA end card. */
+  url?: string;
   /** Benefit callout lines (productB). */
   callouts?: string[];
   images: (Image | null)[];
@@ -404,6 +406,15 @@ function drawEndcard(ctx: SKRSContext2D, spec: MotionSceneSpec, t: number, dur: 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     fillStarText(ctx, spec.sub, cx, 1140, PALETTE.subText);
+    ctx.restore();
+  }
+  if (spec.url) {
+    ctx.save();
+    ctx.globalAlpha = clamp((t - 0.52) / 0.4, 0, 1);
+    ctx.font = bodyFont(TYPE.subSize + 2, 600);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    fillStarText(ctx, spec.url, cx, 1222, spec.accent);
     ctx.restore();
   }
   if (spec.badge) badgePill(ctx, spec.badge, cx, 1300, t, 0.5, spec.accent);

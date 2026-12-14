@@ -48,19 +48,22 @@ export async function fetchStoreCatalog(): Promise<StoreProduct[]> {
   } catch {
     /* fall through to fresh fetch */
   }
-  try {
-    const res = await fetch(STORE_API, { signal: AbortSignal.timeout(12000), cache: 'no-store' });
-    if (!res.ok) return [];
-    const body = (await res.json()) as { products?: StoreProduct[] } | StoreProduct[];
-    const items = Array.isArray(body) ? body : Array.isArray(body?.products) ? body.products : [];
-    if (items.length > 0) {
-      await fs.mkdir(path.dirname(CACHE_PATH), { recursive: true });
-      await fs.writeFile(CACHE_PATH, JSON.stringify({ at: Date.now(), items }));
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(STORE_API, { signal: AbortSignal.timeout(20000), cache: 'no-store' });
+      if (!res.ok) continue;
+      const body = (await res.json()) as { products?: StoreProduct[] } | StoreProduct[];
+      const items = Array.isArray(body) ? body : Array.isArray(body?.products) ? body.products : [];
+      if (items.length > 0) {
+        await fs.mkdir(path.dirname(CACHE_PATH), { recursive: true });
+        await fs.writeFile(CACHE_PATH, JSON.stringify({ at: Date.now(), items }));
+      }
+      return items;
+    } catch {
+      /* retry once */
     }
-    return items;
-  } catch {
-    return [];
   }
+  return [];
 }
 
 /**
@@ -74,15 +77,21 @@ export async function syncProductData(products: Product[]): Promise<{ products: 
 
   const byUrl = new Map<string, StoreProduct>();
   const byName = new Map<string, StoreProduct>();
+  const byNamePrefix = new Map<string, StoreProduct>();
   for (const it of items) {
     const u = it.link || it.url;
     if (u) byUrl.set(normUrl(u), it);
-    if (it.name) byName.set(normName(it.name), it);
+    if (it.name) {
+      const n = normName(it.name);
+      byName.set(n, it);
+      if (!byNamePrefix.has(n.slice(0, 36))) byNamePrefix.set(n.slice(0, 36), it);
+    }
   }
 
   let matched = 0;
   const out = products.map((p): Product => {
-    const hit = byUrl.get(normUrl(p.url)) ?? byName.get(normName(p.name));
+    const hit =
+      byUrl.get(normUrl(p.url)) ?? byName.get(normName(p.name)) ?? byNamePrefix.get(normName(p.name).slice(0, 36));
     if (!hit) return p;
     matched++;
     const priceVal =
