@@ -1,9 +1,9 @@
 import { spawn } from 'child_process';
 import fs from 'fs/promises';
 import path from 'path';
-import { createCanvas, loadImage } from '@napi-rs/canvas';
+import { createCanvas, loadImage, GlobalFonts } from '@napi-rs/canvas';
 import type { Product, VideoBlueprint, WebsiteConfig } from '../types';
-import { VIDEO_DIR, CACHE_DIR, hashId, fileExists } from '../store';
+import { VIDEO_DIR, CACHE_DIR, hashId, fileExists, readDataFile, persistDataFile } from '../store';
 import { domainOf } from '../scanner/fetcher';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -17,6 +17,18 @@ export async function resolveFfmpeg(): Promise<string> {
   if (process.env.FFMPEG_PATH && (await fileExists(process.env.FFMPEG_PATH))) return process.env.FFMPEG_PATH;
   const local = path.join(process.cwd(), 'bin', 'ffmpeg');
   if (await fileExists(local)) return local;
+  // Full static build shipped via npm (eq/zoompan/drawtext filters present) —
+  // deterministic on Vercel because it arrives through node_modules + tracing.
+  try {
+    const installer = (await import('@ffmpeg-installer/ffmpeg')) as unknown as {
+      default?: { path?: string };
+      path?: string;
+    };
+    const p = installer.path ?? installer.default?.path;
+    if (p && (await fileExists(p))) return p;
+  } catch {
+    /* not installed */
+  }
   try {
     const ffmpegStatic = (await import('ffmpeg-static')).default;
     if (ffmpegStatic && (await fileExists(ffmpegStatic))) return ffmpegStatic;
@@ -26,7 +38,7 @@ export async function resolveFfmpeg(): Promise<string> {
   return 'ffmpeg'; // hope it is on PATH (production containers)
 }
 
-export function runFfmpeg(args: string[], timeoutMs = 240000): Promise<{ code: number; stderr: string }> {
+export function runFfmpeg(args: string[], timeoutMs = 150000): Promise<{ code: number; stderr: string }> {
   return new Promise((resolve, reject) => {
     void resolveFfmpeg().then((bin) => {
       const proc = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
@@ -51,10 +63,21 @@ export function runFfmpeg(args: string[], timeoutMs = 240000): Promise<{ code: n
   });
 }
 
+// ── PRO MOTION ENGINE (v2) — canvas frame renderer with real motion design ──
+// (kinetic type, whip/zoomPunch/slideUp/glitch transitions, camera presets).
+// The legacy ffmpeg filter-chain path below stays as the graceful fallback.
+import { renderMotionClip, loadSceneImages } from './motion/engine';
+import { accentFor, transitionFor, TIMING, BEAT } from './motion/stylePack';
+import { SEED_WEBSITE_URL } from '../seed';
+import type { MotionSceneSpec } from './motion/scenes';
+import { wrapWords } from './motion/draw';
+import { extractCutout } from './motion/cutout';
+import { camFor } from './motion/camera';
+
 function escDrawText(text: string): string {
   return text
     .replace(/\\/g, '\\\\')
-    .replace(/'/g, "\\'")
+    .replace(/'/g, "'\\''") // ffmpeg quote idiom: ' → '\''
     .replace(/:/g, '\\:')
     .replace(/%/g, '\\%')
     .replace(/\[/g, '\\[')
@@ -78,7 +101,11 @@ function wrapOverlay(text: string, maxChars = 22): string {
 }
 
 const FONT_CANDIDATES = [
-  'node_modules/@expo-google-fonts/poppins/700Bold/Poppins_700Bold.ttf',
+  // Bundled in git AND explicitly traced into every serverless function —
+  // this is the only font guaranteed to exist on Vercel (system fonts and
+  // dynamically-accessed package .ttf files are invisible to file tracing).
+  path.join(process.cwd(), 'src/lib/fonts/DejaVuSans.ttf'),
+  path.join(process.cwd(), 'node_modules/@expo-google-fonts/poppins/700Bold/Poppins_700Bold.ttf'),
   '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
   '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
 ];
@@ -91,8 +118,240 @@ async function resolveFont(): Promise<string> {
   return FONT_CANDIDATES[FONT_CANDIDATES.length - 1];
 }
 
-async function cachedImagePath(product: Product, index: number): Promise<string | null> {
-  const url = product.images[index % product.images.length];
+/**
+ * Bake a scene overlay to a FULL-FRAME transparent 1080x1920 PNG with canvas:
+ * brand chip (top-right), glass caption card (bottom) with accent bar, an
+ * optional verbatim price pill and an optional highlight line. ffmpeg has no
+ * drawtext on the slim build, so text travels as pixels and is composited with
+ * the always-available `overlay` filter at 0:0.
+ */
+async function makeTextOverlayPng(
+  text: string,
+  outPath: string,
+  extra?: { price?: string; highlight?: string; brand?: string },
+): Promise<void> {
+  // Register display fonts — Poppins/Inter from @expo-google-fonts (traced into
+  // the lambda via next.config outputFileTracingIncludes) with the bundled
+  // DejaVuSans as the guaranteed floor.
+  const fonts: Array<[string, string]> = [
+    [path.join(process.cwd(), 'src/lib/fonts/DejaVuSans.ttf'), 'DejaVuSans'],
+    [path.join(process.cwd(), 'node_modules/@expo-google-fonts/poppins/400Regular/Poppins_400Regular.ttf'), 'Poppins'],
+    [path.join(process.cwd(), 'node_modules/@expo-google-fonts/poppins/500Medium/Poppins_500Medium.ttf'), 'Poppins'],
+    [path.join(process.cwd(), 'node_modules/@expo-google-fonts/poppins/600SemiBold/Poppins_600SemiBold.ttf'), 'Poppins'],
+    [path.join(process.cwd(), 'node_modules/@expo-google-fonts/poppins/700Bold/Poppins_700Bold.ttf'), 'Poppins'],
+  ];
+  let hasPoppins = false;
+  for (const [p, family] of fonts) {
+    try {
+      GlobalFonts.registerFromPath(p, family);
+      if (family === 'Poppins') hasPoppins = true;
+    } catch {
+      /* keep the floor font */
+    }
+  }
+  const pop = hasPoppins ? 'Poppins' : 'DejaVuSans';
+
+  const W = 1080;
+  const H = 1920;
+  const c = createCanvas(W, H);
+  const ctx = c.getContext('2d');
+  // Transparent canvas — only the cards are drawn.
+
+  const roundRect = (x: number, y: number, w: number, h: number, r: number) => {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  };
+
+  // ── Brand chip (top-right) ──
+  if (extra?.brand) {
+    ctx.font = `500 38px ${pop}, DejaVuSans, sans-serif`;
+    const bw = ctx.measureText(extra.brand).width + 96;
+    const bh = 78;
+    const bx = W - 72 - bw;
+    const by = 300; // safe zone — below the Reels/Shorts top UI strip
+    ctx.fillStyle = 'rgba(10, 13, 22, 0.55)';
+    roundRect(bx, by, bw, bh, bh / 2);
+    ctx.fill();
+    ctx.fillStyle = '#8b6cff';
+    ctx.beginPath();
+    ctx.arc(bx + 44, by + bh / 2, 12, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(extra.brand, bx + 74, by + bh / 2 + 1);
+    ctx.textBaseline = 'alphabetic';
+  }
+
+  // ── Caption card (bottom) ──
+  const marginX = 64;
+  const cardW = W - marginX * 2;
+  const innerX = marginX + 52;
+  const innerMaxW = cardW - 104;
+  // Width-based wrap + auto-shrink: character counts lie across fonts.
+  const rawLines = wrapOverlay(text, 30).split('\n').slice(0, 3);
+  let fontSize = 58;
+  ctx.font = `600 ${fontSize}px ${pop}, DejaVuSans, sans-serif`;
+  let widest = Math.max(...rawLines.map((l) => ctx.measureText(l).width), 1);
+  if (widest > innerMaxW) {
+    fontSize = Math.max(38, Math.floor(fontSize * (innerMaxW / widest)));
+    ctx.font = `600 ${fontSize}px ${pop}, DejaVuSans, sans-serif`;
+  }
+  const lineH = Math.round(fontSize * 1.32);
+  const hasHighlight = !!extra?.highlight;
+  const priceRowH = extra?.price ? 104 : 0;
+  const cardH = 44 + priceRowH + rawLines.length * lineH + (hasHighlight ? 58 : 0) + 30;
+  const cardY = H - 400 - cardH; // safe zone — clear of the bottom UI strip
+
+  ctx.fillStyle = 'rgba(10, 13, 22, 0.88)';
+  roundRect(marginX, cardY, cardW, cardH, 34);
+  ctx.fill();
+  const grad = ctx.createLinearGradient(marginX, cardY, marginX, cardY + cardH);
+  grad.addColorStop(0, '#8b6cff');
+  grad.addColorStop(1, '#22d3ee');
+  ctx.fillStyle = grad;
+  roundRect(marginX, cardY, 14, cardH, 7);
+  ctx.fill();
+
+  // price pill — its OWN row at the top of the card (never overlaps the name)
+  let ty = cardY + 44;
+  if (extra?.price) {
+    ctx.font = `700 44px ${pop}, DejaVuSans, sans-serif`;
+    const pw = ctx.measureText(extra.price).width + 58;
+    const ph = 68;
+    const px = marginX + cardW - 30 - pw;
+    const py = cardY + 24;
+    ctx.fillStyle = '#8b6cff';
+    roundRect(px, py, pw, ph, ph / 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(extra.price, px + 29, py + ph / 2 + 1);
+    ctx.textBaseline = 'alphabetic';
+    ty = py + ph + 38; // name starts BELOW the pill row
+  }
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = `600 ${fontSize}px ${pop}, DejaVuSans, sans-serif`;
+  for (const line of rawLines) {
+    ctx.fillText(line, innerX, ty);
+    ty += lineH;
+  }
+  if (hasHighlight) {
+    ty += 6;
+    ctx.fillStyle = '#9aa3b2';
+    ctx.font = `400 36px ${pop}, DejaVuSans, sans-serif`;
+    const hlRaw = wrapOverlay(extra?.highlight ?? '', 46).split('\n')[0] ?? '';
+    const hlW = ctx.measureText(hlRaw).width;
+    const hl = hlW > innerMaxW ? `${hlRaw.slice(0, Math.floor(hlRaw.length * (innerMaxW / hlW)) - 1)}…` : hlRaw;
+    if (hl) ctx.fillText(hl, innerX, ty);
+  }
+
+  await fs.writeFile(outPath, c.toBuffer('image/png'));
+}
+
+/**
+ * Canvas title card for intro/outro beats — saturated gradient, big Poppins type,
+ * brand chip and a thin accent line. Text is baked in, so these scenes skip the
+ * floating overlay card.
+ */
+async function makeTitleCardPng(title: string, subtitle: string, outPath: string, brand: string): Promise<void> {
+  try {
+    GlobalFonts.registerFromPath(path.join(process.cwd(), 'src/lib/fonts/DejaVuSans.ttf'), 'DejaVuSans');
+    GlobalFonts.registerFromPath(path.join(process.cwd(), 'node_modules/@expo-google-fonts/poppins/500Medium/Poppins_500Medium.ttf'), 'Poppins');
+    GlobalFonts.registerFromPath(path.join(process.cwd(), 'node_modules/@expo-google-fonts/poppins/700Bold/Poppins_700Bold.ttf'), 'Poppins');
+  } catch {
+    /* floor font */
+  }
+  const hasPoppins = GlobalFonts.has('Poppins');
+  const pop = hasPoppins ? 'Poppins' : 'DejaVuSans';
+  const W = 1080;
+  const H = 1920;
+  const c = createCanvas(W, H);
+  const ctx = c.getContext('2d');
+
+  const g = ctx.createLinearGradient(0, 0, W, H);
+  g.addColorStop(0, '#120b2e');
+  g.addColorStop(0.55, '#241458');
+  g.addColorStop(1, '#0b0e17');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.strokeStyle = 'rgba(139, 108, 255, 0.35)';
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.arc(W * 0.82, H * 0.18, 190, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(W * 0.12, H * 0.84, 260, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(34, 211, 238, 0.16)';
+  ctx.beginPath();
+  ctx.arc(W * 0.82, H * 0.18, 120, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (brand) {
+    ctx.font = `500 42px ${pop}, DejaVuSans, sans-serif`;
+    const bw = ctx.measureText(brand).width + 110;
+    const bh = 92;
+    const bx = (W - bw) / 2;
+    const by = H * 0.30;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.10)';
+    ctx.beginPath();
+    ctx.moveTo(bx + bh / 2, by);
+    ctx.arcTo(bx + bw, by, bx + bw, by + bh, bh / 2);
+    ctx.arcTo(bx + bw, by + bh, bx, by + bh, bh / 2);
+    ctx.arcTo(bx, by + bh, bx, by, bh / 2);
+    ctx.arcTo(bx, by, bx + bw, by, bh / 2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#22d3ee';
+    ctx.beginPath();
+    ctx.arc(bx + 52, by + bh / 2, 13, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(brand, bx + 84, by + bh / 2 + 2);
+    ctx.textBaseline = 'alphabetic';
+  }
+
+  const titleLines = wrapOverlay(title.toUpperCase(), 14).split('\n').slice(0, 3);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffffff';
+  let titlePx = titleLines.length > 2 ? 128 : 152;
+  ctx.font = `700 ${titlePx}px ${pop}, DejaVuSans, sans-serif`;
+  const titleMaxW = W - 160;
+  const tWidest = Math.max(...titleLines.map((l) => ctx.measureText(l).width), 1);
+  if (tWidest > titleMaxW) {
+    titlePx = Math.floor(titlePx * (titleMaxW / tWidest));
+    ctx.font = `700 ${titlePx}px ${pop}, DejaVuSans, sans-serif`;
+  }
+  let ty = H * 0.42;
+  for (const line of titleLines) {
+    ctx.fillText(line, W / 2, ty);
+    ty += titlePx * 1.16;
+  }
+  if (subtitle) {
+    ctx.fillStyle = '#c7bfff';
+    ctx.font = `500 56px ${pop}, DejaVuSans, sans-serif`;
+    ty += 46;
+    for (const line of wrapOverlay(subtitle, 30).split('\n').slice(0, 2)) {
+      ctx.fillText(line, W / 2, ty);
+      ty += 76;
+    }
+  }
+  ctx.fillStyle = '#22d3ee';
+  ctx.fillRect(W * 0.38, H * 0.82, W * 0.24, 10);
+  ctx.textAlign = 'left';
+  await fs.writeFile(outPath, c.toBuffer('image/png'));
+}
+
+export async function cachedImagePath(product: Product, index: number): Promise<string | null> {
+  const url = product.images[index % (product.images.length || 1)];
   if (!url) return null;
   const cachePath = path.join(CACHE_DIR, `${hashId(url)}.img`);
   if (await fileExists(cachePath)) return cachePath;
@@ -111,6 +370,15 @@ async function cachedImagePath(product: Product, index: number): Promise<string 
 
 /** Render the branded CTA end card as a PNG (real product thumbnail if available). */
 async function renderEndCard(product: Product, config: WebsiteConfig, outPath: string): Promise<void> {
+  // Register display fonts — the end card may render before any overlay has.
+  try {
+    GlobalFonts.registerFromPath(path.join(process.cwd(), 'src/lib/fonts/DejaVuSans.ttf'), 'DejaVuSans');
+    GlobalFonts.registerFromPath(path.join(process.cwd(), 'node_modules/@expo-google-fonts/poppins/700Bold/Poppins_700Bold.ttf'), 'Poppins');
+    GlobalFonts.registerFromPath(path.join(process.cwd(), 'node_modules/@expo-google-fonts/inter/400Regular/Inter_400Regular.ttf'), 'Inter');
+    GlobalFonts.registerFromPath(path.join(process.cwd(), 'node_modules/@expo-google-fonts/inter/700Bold/Inter_700Bold.ttf'), 'Inter');
+  } catch {
+    /* floor font */
+  }
   const W = 1080;
   const H = 1920;
   const canvas = createCanvas(W, H);
@@ -132,9 +400,9 @@ async function renderEndCard(product: Product, config: WebsiteConfig, outPath: s
     if (!p) continue;
     try {
       const img = await loadImage(p);
-      const size = 520;
+      const size = 500;
       const x = (W - size) / 2;
-      const y = H * 0.18;
+      const y = H * 0.13;
       ctx.save();
       ctx.shadowColor = 'rgba(0,0,0,0.45)';
       ctx.shadowBlur = 60;
@@ -154,40 +422,42 @@ async function renderEndCard(product: Product, config: WebsiteConfig, outPath: s
   }
 
   ctx.fillStyle = '#f4f4ff';
-  ctx.font = '700 72px Poppins, sans-serif';
+  ctx.font = '700 58px Poppins, sans-serif';
   ctx.textAlign = 'center';
-  const nameLines = wrapChars(product.name, 18).slice(0, 2);
-  let ty = H * 0.52;
+  // Word-boundary truncate + 3-line wrap so the FULL name reads, cleanly.
+  const nm = product.name.length > 54 ? `${product.name.slice(0, 54).replace(/\s+\S*$/, '')}…` : product.name;
+  const nameLines = wrapChars(nm, 20).slice(0, 3);
+  let ty = H * 0.44; // name stays clear of the thumbnail above and CTA below
   for (const line of nameLines) {
     ctx.fillText(line, W / 2, ty);
-    ty += 88;
+    ty += 70;
   }
 
   ctx.fillStyle = '#b7b8d8';
   ctx.font = '500 44px Inter, sans-serif';
-  ctx.fillText('Available now at', W / 2, ty + 40);
+  ctx.fillText('Available now at', W / 2, ty + 36);
 
   ctx.fillStyle = '#8b7cff';
   ctx.font = '700 56px Inter, sans-serif';
   const site = domainOf(config.ctaUrl || config.url) || config.name || 'our website';
-  ctx.fillText(site, W / 2, ty + 130);
+  ctx.fillText(site, W / 2, ty + 122);
 
   // CTA button
   const btnW = 720;
   const btnH = 130;
   const bx = (W - btnW) / 2;
-  const by = ty + 210;
+  const by = ty + 196;
   ctx.fillStyle = '#8b7cff';
   ctx.beginPath();
   ctx.roundRect(bx, by, btnW, btnH, 65);
   ctx.fill();
   ctx.fillStyle = '#10122b';
   ctx.font = '700 56px Inter, sans-serif';
-  ctx.fillText('SHOP NOW', W / 2, by + 86);
+  ctx.fillText('SHOP NOW', W / 2, by + 84);
 
   ctx.fillStyle = '#b7b8d8';
   ctx.font = '500 36px Inter, sans-serif';
-  ctx.fillText((config.ctaUrl || config.url || '').slice(0, 52), W / 2, by + 230);
+  ctx.fillText((config.ctaUrl || config.url || '').slice(0, 52), W / 2, by + 215);
   ctx.textAlign = 'left';
 
   await fs.writeFile(outPath, canvas.toBuffer('image/png'));
@@ -219,6 +489,16 @@ interface AssembleOptions {
   sourceMode?: 'product' | 'posters' | 'mixed';
   /** Absolute paths of the designed posters (used when sourceMode includes posters) */
   posterAbsPaths?: string[];
+  /**
+   * Per-scene image overrides (absolute paths). Used by the daily multi-product
+   * pack where each scene shows a DIFFERENT product. Null/undefined entries fall
+   * back to the normal product/poster source logic.
+   */
+  sceneOverrides?: ({ imageAbsPath?: string | null; isPoster?: boolean } | null | undefined)[];
+  /** Resolve a scene's productId to its product (multi-product packs). */
+  resolveProduct?: (productId: string) => Product | undefined;
+  /** Called before each scene renders — lets the caller write progress + heartbeat. */
+  onProgress?: (msg: string) => Promise<void> | void;
 }
 
 export interface AssembleResult {
@@ -249,6 +529,10 @@ export async function assembleVideo(
   const mode = opts.sourceMode ?? 'product';
   const posters = (opts.posterAbsPaths ?? []).filter(Boolean);
   const sceneSource = async (i: number): Promise<{ imgPath: string | null; isPoster: boolean }> => {
+    const ov = opts.sceneOverrides?.[i];
+    if (ov?.imageAbsPath && (await fileExists(ov.imageAbsPath))) {
+      return { imgPath: ov.imageAbsPath, isPoster: ov.isPoster ?? false };
+    }
     if (mode === 'posters' && posters.length > 0) {
       return { imgPath: posters[i % posters.length], isPoster: true };
     }
@@ -256,104 +540,275 @@ export async function assembleVideo(
       // Alternate: product photos on even scenes, posters on odd scenes
       if (i % 2 === 1) return { imgPath: posters[Math.floor(i / 2) % posters.length], isPoster: true };
     }
-    return { imgPath: await cachedImagePath(product, i), isPoster: false };
+    // Per-scene product first (multi-product packs) — never leak product #0's
+    // photo into another product's scene when an override is missing.
+    const scenePid = (blueprint.scenes[i] as { productId?: string } | undefined)?.productId;
+    const sceneProduct = scenePid ? opts.resolveProduct?.(scenePid) : undefined;
+    const base = sceneProduct ?? product;
+    const n = Math.max(1, base.images?.length ?? 1);
+    return { imgPath: await cachedImagePath(base, i % n), isPoster: false };
   };
 
   const sceneFiles: string[] = [];
+  const specChain: MotionSceneSpec[] = [];
+  let motionClock = 0;
   for (let i = 0; i < blueprint.scenes.length; i++) {
     const scene = blueprint.scenes[i];
-    const dur = Math.max(3, scene.durationSec - XF); // overlap margin for fades
-    const { imgPath, isPoster } = await sceneSource(i);
-    const sceneOut = path.join(workDir, `scene_${String(i).padStart(2, '0')}.mp4`);
+    // Exact beat-synced length (scene durations are whole beats of the music).
+    const dur = Math.max(0.5, scene.durationSec);
+    let { imgPath, isPoster } = await sceneSource(i);
+    const isTitleCard = Boolean((scene as { titleCard?: boolean }).titleCard);
+    if (isTitleCard) {
+      const cardPng = path.join(workDir, `card_${String(i).padStart(2, '0')}.png`);
+      await makeTitleCardPng(scene.textOverlay ?? '', (scene as { highlightText?: string }).highlightText ?? '', cardPng, config.name || 'Machiavelli');
+      imgPath = cardPng;
+      isPoster = true; // text is baked in — skip the floating overlay
+    }
+    // Scene clips are content-addressed + checkpointed (local disk and shared
+    // storage): a killed lambda resumes from finished scenes instead of
+    // re-rendering everything — this is what keeps the 300s budget safe.
+    const clipKey = hashId(
+      `motion-v3|${scene.textOverlay ?? ''}|${(scene as { highlightText?: string }).highlightText ?? ''}|${(scene as { priceText?: string }).priceText ?? ''}|${dur}|${isTitleCard}|${path.basename(imgPath ?? 'none')}|${imgPath !== null && i % 5 === 3}`,
+    ).slice(0, 10);
+    const clipRel = `videos/${opts.outDir}/sc_${String(i).padStart(2, '0')}_${clipKey}.mp4`;
+    const sceneOut = path.join(VIDEO_DIR, ...clipRel.split('/'));
+    await fs.mkdir(path.dirname(sceneOut), { recursive: true });
+    if (!(await fileExists(sceneOut))) {
+      await readDataFile(clipRel); // pull a finished clip from shared storage
+    }
+    if ((await fileExists(sceneOut)) && (await fs.stat(sceneOut)).size > 5_000) {
+      sceneFiles.push(sceneOut);
+      continue;
+    }
     const frames = Math.round(dur * FPS);
+    if (opts.onProgress) {
+      await opts.onProgress(`Video scene ${i + 1}/${blueprint.scenes.length + 2} render ho raha hai…`);
+    }
+
+    // ── PRO MOTION ENGINE: full motion-design frames (canvas → rawvideo) ──
+    if (process.env.MOTION_ENGINE !== '0') {
+      try {
+        const scenePid = (scene as { productId?: string }).productId;
+        const sceneProduct = scenePid ? opts.resolveProduct?.(scenePid) : undefined;
+        const extraImg = await cachedImagePath(sceneProduct ?? product, 1);
+        const isBridgeCard = isTitleCard && i === blueprint.scenes.length - 1;
+        const hl = (scene as { highlightText?: string }).highlightText;
+        const price = (scene as { priceText?: string }).priceText;
+        const kind: MotionSceneSpec['kind'] = isTitleCard
+          ? isBridgeCard
+            ? 'loop'
+            : 'hook'
+          : hl
+            ? 'productB'
+            : 'productA';
+        const productIdx = Math.max(0, Math.floor((i - 1) / 2));
+        // Title cards: the motion engine draws its own kinetic type — it needs
+        // the real product photo (or its cutout), not a pre-baked card PNG.
+        const heroImg = isTitleCard
+          ? (opts.sceneOverrides?.[i]?.imageAbsPath ?? (await cachedImagePath(product, 0)))
+          : imgPath;
+        // Photoroom-style cutout (cached, never fails hard — null = card mode).
+        const cutoutPath =
+          heroImg && !(isPoster && !isTitleCard) ? await extractCutout(heroImg, path.join(process.cwd(), 'data', 'cutouts')) : null;
+        const spec: MotionSceneSpec = {
+          kind,
+          durationSec: dur,
+          title: scene.textOverlay ?? '',
+          sub: kind === 'hook' || kind === 'loop' ? hl ?? undefined : undefined,
+          badge: price ?? undefined,
+          callouts: kind === 'productB' && hl ? wrapWords(hl, 26).slice(0, 3) : undefined,
+          images: await loadSceneImages([heroImg, isPoster ? null : extraImg]),
+          cutout: cutoutPath ? (await loadSceneImages([cutoutPath]))[0] : null,
+          camera: camFor(productIdx, kind === 'productB'),
+          accent: accentFor(kind === 'hook' || kind === 'loop' ? 0 : productIdx),
+          brand: config.name || 'Machiavelli',
+          clock: motionClock,
+        };
+        motionClock += dur;
+        const prev = specChain.length > 0 ? specChain[specChain.length - 1] : null;
+        specChain.push(spec);
+        await renderMotionClip({
+          spec,
+          prevSpec: i > 0 ? prev : null,
+          transitionIn: i > 0 ? transitionFor(i) : null,
+          outPath: sceneOut,
+          ffmpeg,
+          posterMode: isPoster && !isTitleCard,
+        });
+        sceneFiles.push(sceneOut);
+        await persistDataFile(clipRel); // checkpoint: survives lambda kills + instance switches
+        logLines.push(`scene ${i + 1}/${blueprint.scenes.length} motion-rendered (${dur}s)`);
+        continue;
+      } catch (err) {
+        logLines.push(`motion engine scene ${i + 1} fallback: ${(err as Error).message.slice(0, 140)}`);
+      }
+    }
 
     // Ken Burns-style motion via animated crop windows (fast, smooth, no zoompan):
-    // pans and zooms cycle per scene for visual interest.
+    // pans and zooms cycle per scene for visual interest. Every move uses a
+    // smoothstep ease (fast start, gentle settle) — the "graph editor" curve
+    // that kills robotic linear motion.
     const D = dur;
+    const E = `pow(t/${D},2)*(3-2*t/${D})`; // smoothstep(t/D)
     const motionVf = [
-      // 0: pan left → right
-      `crop=1080:1920:x='(iw-1080)*t/${D}':y='(ih-1920)/2'`,
-      // 1: pan right → left
-      `crop=1080:1920:x='(iw-1080)*(1-t/${D})':y='(ih-1920)/2'`,
-      // 2: pan top → bottom
-      `crop=1080:1920:x='(iw-1080)/2':y='(ih-1920)*t/${D}'`,
-      // 3: zoom-in (animated scale-up with fixed center crop)
-      `scale=w='trunc((1350+380*t/${D})/2)*2':h='trunc((2400+676*t/${D})/2)*2':eval=frame,crop=1080:1920:x='(iw-1080)/2':y='(ih-1920)/2'`,
-      // 4: diagonal drift
-      `crop=1080:1920:x='(iw-1080)*t/${D}':y='(ih-1920)*(1-t/${D})'`,
+      // 0: pan left → right (eased)
+      `crop=1080:1920:x='(iw-1080)*${E}':y='(ih-1920)/2'`,
+      // 1: pan right → left (eased)
+      `crop=1080:1920:x='(iw-1080)*(1-${E})':y='(ih-1920)/2'`,
+      // 2: pan top → bottom (eased)
+      `crop=1080:1920:x='(iw-1080)/2':y='(ih-1920)*${E}'`,
+      // 3: (handled separately via zoompan — a varying scale output size breaks
+      //    the old static ffmpeg with "Error reinitializing filters")
+      `crop=1080:1920:x='(iw-1080)/2':y='(ih-1920)*${E}'`,
+      // 4: diagonal drift (eased)
+      `crop=1080:1920:x='(iw-1080)*${E}':y='(ih-1920)*(1-${E})'`,
     ][i % 5];
 
     const overlayText = wrapOverlay(scene.textOverlay);
-    const drawText =
-      `drawtext=fontfile='${font}':text='${escDrawText(overlayText)}':fontcolor=white:fontsize=72:` +
-      `box=1:boxcolor=0x0b0e17cc:boxborderw=28:x=(w-text_w)/2:y=h-700:` +
-      `enable='between(t,0.6,${(dur - 0.4).toFixed(2)})'`;
-    // Poster scenes already carry their own typography — no extra overlay
-    const textVf = isPoster ? '' : `,${drawText}`;
+    // Text overlay is BAKED to a full-frame PNG with canvas and composited via
+    // the core `overlay` filter at 0:0. ffmpeg-static is built WITHOUT drawtext
+    // (live-verified) — text as pixels also removes every quoting hazard.
+    const textInput: string[] = [];
+    let textChain = '';
+    if (!isPoster && !isTitleCard && overlayText.trim()) {
+      const ovPng = path.join(workDir, `text_${String(i).padStart(2, '0')}.png`);
+      await makeTextOverlayPng(overlayText, ovPng, {
+        price: (scene as { priceText?: string }).priceText,
+        highlight: (scene as { highlightText?: string }).highlightText,
+        brand: config.name || undefined,
+      });
+      textInput.push('-loop', '1', '-t', String(dur), '-i', ovPng);
+      // Text animation: quick ease-out slide-up + fade in. On fast beat cuts the
+      // text RIDES the cut (no fade-out — the edit removes it, punchier); only
+      // longer holds fade out gently.
+      const tIn = 0.2;
+      const slide = `70*(1-pow(min(1,t/0.30),2)*(3-2*min(1,t/0.30)))`;
+      const fadeOut = dur >= 1.5 ? `,fade=t=out:st=${(dur - 0.25).toFixed(2)}:d=0.25` : '';
+      textChain =
+        `;[1:v]format=rgba,fade=t=in:st=${tIn.toFixed(2)}:d=0.2${fadeOut}[tov]` +
+        `;[base][tov]overlay=x=0:y='${slide}':eval=frame:shortest=0,format=yuv420p[outv]`;
+    }
 
     const input = imgPath
       ? ['-loop', '1', '-t', String(dur), '-i', imgPath]
       : ['-f', 'lavfi', '-t', String(dur), '-i', `color=c=0x12142b:s=1080x1920:rate=${FPS}`];
 
-    const vf = imgPath
-      ? `scale=1350:2400:force_original_aspect_ratio=increase,crop=1350:2400,${motionVf},` +
-        `fade=t=in:st=0:d=0.35,fade=t=out:st=${(dur - 0.35).toFixed(2)}:d=0.35${textVf},format=yuv420p`
-      : `fade=t=in:st=0:d=0.35,fade=t=out:st=${(dur - 0.35).toFixed(2)}:d=0.35${textVf},format=yuv420p`;
+    // Color grade kills the washed-out ("fika") look: richer saturation +
+    // contrast, a soft vignette focuses the eye on the subject, and a whisper
+    // of film grain unifies mixed-source photos into one aesthetic.
+    const grade = 'eq=saturation=1.30:contrast=1.12:brightness=0.012,vignette=PI/5.5,noise=alls=5';
+    // Hard cuts between beats keep the edit punchy; only 'fade' scenes dip to black.
+    const cut = (scene.transition ?? '').toLowerCase().includes('cut');
+    const fades = cut
+      ? ''
+      : `,fade=t=in:st=0:d=0.18,fade=t=out:st=${(dur - 0.18).toFixed(2)}:d=0.18`;
+    // Scene 4 of every 5 gets a real zoom-in via zoompan (FIXED output size —
+    // a per-frame varying scale output breaks the old static ffmpeg).
+    const isZoomScene = imgPath !== null && i % 5 === 3;
+    const zoomEase = `pow(on/${frames},2)*(3-2*on/${frames})`;
+    // Title cards carry BAKED text — never crop/pan into them (the moving
+    // window would slice the typography). Product photos get the full motion.
+    const motionChain = imgPath
+      ? isTitleCard
+        ? `scale=1080:1920,${grade}${fades}`
+        : isZoomScene
+          ? `scale=2160:3840:force_original_aspect_ratio=increase,crop=2160:3840,zoompan=z='min(1.06,1+0.06*${zoomEase})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=1080x1920:fps=${FPS},${grade}${fades}`
+          : `scale=1350:2400:force_original_aspect_ratio=increase,crop=1350:2400,${motionVf},${grade}${fades}`
+      : `${grade}${fades}`;
 
-    const args = [
-      '-y',
-      ...input,
-      '-vf',
-      vf,
-      '-r',
-      String(FPS),
-      '-c:v',
-      'libx264',
-      '-preset',
-      'veryfast',
-      '-crf',
-      '23',
-      '-an',
-      sceneOut,
-    ];
+    const args = textChain
+      ? [
+          '-y',
+          ...input,
+          ...textInput,
+          '-filter_complex',
+          `[0:v]${motionChain}[base]${textChain}`,
+          '-map',
+          '[outv]',
+          '-r',
+          String(FPS),
+          '-c:v',
+          'libx264',
+          '-preset',
+          'ultrafast',
+          '-crf',
+          '26',
+          '-an',
+          sceneOut,
+        ]
+      : ['-y', ...input, '-vf', `${motionChain},format=yuv420p`, '-r', String(FPS), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '26', '-an', sceneOut];
     const res = await runFfmpeg(args);
     if (res.code !== 0) {
       logLines.push(`scene ${i + 1} failed: ${res.stderr.slice(-400)}`);
       throw new Error(`FFmpeg scene ${i + 1} failed: ${res.stderr.slice(-400)}`);
     }
     sceneFiles.push(sceneOut);
+    await persistDataFile(clipRel); // checkpoint: survives lambda kills + instance switches
     logLines.push(`scene ${i + 1}/${blueprint.scenes.length} rendered (${dur}s)`);
   }
 
   // ── End card scene ─────────────────────────────────────────────────────────
-  const endCardPng = path.join(workDir, 'endcard.png');
-  await renderEndCard(product, config, endCardPng);
-  const endDur = 3.5;
+  const endDur = 3.22; // loop-bridge 2 beats + 2.15s CTA hold — keep in sync with dailyPack's END_CARD_SEC
   const endOut = path.join(workDir, 'scene_end.mp4');
-  const endRes = await runFfmpeg([
-    '-y',
-    '-loop',
-    '1',
-    '-t',
-    String(endDur),
-    '-i',
-    endCardPng,
-    '-vf',
-    `scale=1350:2400,crop=1080:1920:x='(iw-1080)/2':y='(ih-1920)*(1-t/${endDur})',fade=t=in:st=0:d=0.4,format=yuv420p`,
-    '-r',
-    String(FPS),
-    '-c:v',
-    'libx264',
-    '-preset',
-    'veryfast',
-    '-crf',
-    '23',
-    '-an',
-    endOut,
-  ]);
-  if (endRes.code !== 0) throw new Error(`FFmpeg end card failed: ${endRes.stderr.slice(-400)}`);
+  let endcardDone = false;
+  if (process.env.MOTION_ENGINE !== '0') {
+    try {
+      const siteUrl = config.url ?? config.ctaUrl ?? SEED_WEBSITE_URL;
+      const endSpec: MotionSceneSpec = {
+        kind: 'endcard',
+        durationSec: endDur,
+        title: 'Shop Now',
+        sub: `${config.name || 'Machiavelli'} · 5 live picks · verified 4★+`,
+        badge: '★ 4+ · Curated picks',
+        url: siteUrl,
+        images: [],
+        accent: accentFor(0),
+        brand: config.name || 'Machiavelli',
+        clock: motionClock,
+      };
+      const prev = specChain.length > 0 ? specChain[specChain.length - 1] : null;
+      specChain.push(endSpec);
+      await renderMotionClip({
+        spec: endSpec,
+        prevSpec: prev,
+        transitionIn: transitionFor(blueprint.scenes.length),
+        outPath: endOut,
+        ffmpeg,
+      });
+      endcardDone = true;
+      logLines.push('CTA end card motion-rendered');
+    } catch (err) {
+      logLines.push(`motion endcard fallback: ${(err as Error).message.slice(0, 140)}`);
+    }
+  }
+  if (!endcardDone) {
+    const endCardPng = path.join(workDir, 'endcard.png');
+    await renderEndCard(product, config, endCardPng);
+    const endRes = await runFfmpeg([
+      '-y',
+      '-loop',
+      '1',
+      '-t',
+      String(endDur),
+      '-i',
+      endCardPng,
+      '-vf',
+      'scale=1080:1920,fade=t=in:st=0:d=0.3,eq=saturation=1.30:contrast=1.12:brightness=0.012,vignette=PI/5.5,noise=alls=5,format=yuv420p',
+      '-r',
+      String(FPS),
+      '-c:v',
+      'libx264',
+      '-preset',
+      'ultrafast',
+      '-crf',
+      '26',
+      '-an',
+      endOut,
+    ]);
+    if (endRes.code !== 0) throw new Error(`FFmpeg end card failed: ${endRes.stderr.slice(-400)}`);
+    logLines.push('CTA end card rendered');
+  }
   sceneFiles.push(endOut);
-  logLines.push('CTA end card rendered');
 
   // ── Concatenate scene clips ────────────────────────────────────────────────
   const listPath = path.join(workDir, 'concat.txt');
@@ -387,60 +842,38 @@ export async function assembleVideo(
 
   const filters: string[] = [];
   const mixParts: string[] = [];
+  // Real assembled length = exact scene beats + the CTA end card.
+  const totalSec = blueprint.scenes.reduce((s, sc) => s + Math.max(0.5, sc.durationSec), 0) + endDur;
+  const fadeStart = Math.max(0, totalSec - 0.3); // tiny tail fade — the beat must stay on-grid for loops
   if (hasVoice && hasMusic) {
-    filters.push(`[${1}:a]aresample=44100,volume=1.0[vo]`);
-    filters.push(`[${2}:a]aresample=44100,volume=0.16,afade=t=out:st=${Math.max(0, blueprint.totalDurationSec + endDur - 2)}:d=2[mu]`);
-    filters.push(`[vo][mu]amix=inputs=2:duration=first:dropout_transition=3[aout]`);
+    // Voice rides above the bed; sidechain ducking drops the music while the
+    // voice speaks (the professional "audio ducking" move). Voice-only gets the
+    // 200ms headroom delay — the MUSIC stays locked at t=0 so beats sync with cuts.
+    filters.push(`[${1}:a]aresample=44100,volume=1.7,adelay=200|200[vo]`);
+    filters.push(`[${2}:a]aresample=44100,volume=0.30[mu]`);
+    filters.push(`[mu][vo]sidechaincompress=threshold=0.06:ratio=10:attack=25:release=350[mud]`);
+    filters.push(`[vo][mud]amix=inputs=2:duration=first:dropout_transition=3[aout]`);
     mixParts.push('[aout]');
   } else if (hasVoice) {
-    filters.push(`[${1}:a]aresample=44100,apad[aout]`);
+    filters.push(`[${1}:a]aresample=44100,apad,adelay=200|200[aout]`);
     mixParts.push('[aout]');
   } else if (hasMusic) {
-    filters.push(`[${1}:a]aresample=44100,volume=0.22,afade=t=out:st=${Math.max(0, blueprint.totalDurationSec + endDur - 2)}:d=2[aout]`);
+    filters.push(`[${1}:a]aresample=44100,volume=0.30,afade=t=out:st=${fadeStart.toFixed(2)}:d=0.3[aout]`);
     mixParts.push('[aout]');
   } else {
     filters.push(`anullsrc=channel_layout=stereo:sample_rate=44100[si]`);
   }
 
-  // Burn scene-synced subtitles from the voiceover script (before the end card)
-  if (opts.subtitles && blueprint.voiceoverScript) {
-    const chunks = splitScript(blueprint.voiceoverScript, blueprint.scenes.length + 1);
-    let t = 0.6;
-    const total = blueprint.scenes.reduce((s, sc) => s + Math.max(3, sc.durationSec - XF), 0);
-    chunks.forEach((chunk, ci) => {
-      const start = t;
-      const end = Math.min(total - 0.3, t + (total / chunks.length) * 0.92);
-      if (chunk.trim()) {
-        filters.push(
-          `[0:v]drawtext=fontfile='${font}':text='${escDrawText(wrapOverlay(chunk, 26))}':` +
-            `fontcolor=white:fontsize=52:box=1:boxcolor=0x000000AA:boxborderw=18:` +
-            `x=(w-text_w)/2:y=h-320:enable='between(t,${start.toFixed(2)},${end.toFixed(2)})'[v${ci}]`,
-        );
-      }
-      t = end + 0.15;
-    });
-    // chain the subtitle overlays
-    if (chunks.length > 0 && filters.some((f) => f.includes('drawtext'))) {
-      const subIdx = filters.map((f, i) => (f.includes('drawtext') ? i : -1)).filter((i) => i >= 0);
-      let prev = '[0:v]';
-      subIdx.forEach((fi, k) => {
-        const tag = `[v${k}]`;
-        filters[fi] = filters[fi].replace('[0:v]', prev).replace(/\[v\d+\]$/, tag);
-        prev = tag;
-      });
-      filters.push(`${prev}copy[vout]`);
-    } else {
-      filters.push(`[0:v]copy[vout]`);
-    }
-  } else {
-    filters.push(`[0:v]copy[vout]`);
-  }
-
+  // Scene text is already composited per-scene via canvas overlays. ffmpeg-static
+  // has NO drawtext filter (live-verified), so there is no final burn-in pass —
+  // the video stream is copied and only audio is mixed: near-instant.
   args.push('-filter_complex', filters.join(';'));
-  args.push('-map', '[vout]');
+  args.push('-map', '0:v');
   if (mixParts.length > 0) args.push('-map', '[aout]');
-  else args.push('-map', '[si]', '-shortest');
-  args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', '-r', String(FPS), finalPath);
+  else args.push('-map', '[si]');
+  // -shortest on EVERY path: apad'd voice or a longer music bed must never
+  // stretch the output past the video length.
+  args.push('-shortest', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', finalPath);
 
   const finalRes = await runFfmpeg(args);
   if (finalRes.code !== 0) throw new Error(`FFmpeg final render failed: ${finalRes.stderr.slice(-600)}`);
@@ -449,7 +882,7 @@ export async function assembleVideo(
   const stat = await fs.stat(finalPath);
   // Scene clips are trimmed by the fade-overlap margin (XF) before concatenation
   const durationSec =
-    blueprint.scenes.reduce((s, sc) => s + Math.max(3, sc.durationSec - XF), 0) + endDur;
+    blueprint.scenes.reduce((s, sc) => s + Math.max(0.5, sc.durationSec), 0) + endDur;
 
   return {
     videoPath: finalPath,

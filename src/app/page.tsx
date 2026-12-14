@@ -1,26 +1,39 @@
 'use client';
 
 import Link from 'next/link';
-import { useState } from 'react';
-import { useAppState, api, fileUrl, Card, StatusPill, Spinner, EmptyState, LogConsole, Toggle } from '@/components/ui';
-
-const PIPELINE = [
-  { key: 'product_selected', label: 'Product selected', test: (c: Record<string, unknown>) => !!c },
-  { key: 'product_approved', label: 'Product approved', test: (c: Record<string, unknown>, s: string) => s !== 'suggested' && s !== 'rejected' },
-  { key: 'poster_generated', label: 'Poster generated', test: (c: Record<string, unknown>) => !!c.posterGenerated },
-  { key: 'captions_generated', label: 'Caption generated', test: (c: Record<string, unknown>) => !!c.captionsGenerated },
-  { key: 'video_script', label: 'Video script generated', test: (c: Record<string, unknown>) => !!c.videoScriptGenerated },
-  { key: 'video_generated', label: 'Video generated', test: (c: Record<string, unknown>) => !!c.videoGenerated },
-  { key: 'voiceover_generated', label: 'Voiceover generated', test: (c: Record<string, unknown>) => !!c.voiceoverGenerated },
-  { key: 'final_video', label: 'Final video assembled', test: (c: Record<string, unknown>) => !!c.finalVideoAssembled },
-  { key: 'downloaded', label: 'Content downloaded', test: (c: Record<string, unknown>) => !!c.downloaded },
-  { key: 'published', label: 'Published', test: (c: Record<string, unknown>, s: string) => s === 'published' },
-];
+import { useEffect, useState } from 'react';
+import { useAppState, api, fileUrl, Card, StatusPill, Spinner, EmptyState } from '@/components/ui';
 
 export default function DashboardPage() {
   const { state, loading, refresh } = useAppState();
   const [busy, setBusy] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [mon, setMon] = useState<{
+    monitor?: { lastRunAt: string | null; lastStatus: string; feedCount: number; trackedCount: number };
+    events?: { at: string; type: string; productName: string; detail: string }[];
+  } | null>(null);
+  const [visits, setVisits] = useState<{
+    unique: number;
+    totalVisits: number;
+    lastAt: string | null;
+    recent: { at: string; vid: string }[];
+  } | null>(null);
+
+  // Visit ping (unique visitors) + store-monitor snapshot.
+  useEffect(() => {
+    const g = globalThis as typeof globalThis & { __mchVisitPinged?: boolean };
+    if (!g.__mchVisitPinged) {
+      g.__mchVisitPinged = true;
+      fetch('/api/visit', { credentials: 'same-origin' })
+        .then((r) => r.json())
+        .then((j) => setVisits({ unique: j.unique, totalVisits: j.totalVisits, lastAt: j.lastAt, recent: j.recent ?? [] }))
+        .catch(() => undefined);
+    }
+    fetch('/api/monitor')
+      .then((r) => r.json())
+      .then((j) => setMon({ monitor: j.monitor, events: j.events }))
+      .catch(() => undefined);
+  }, []);
 
   if (loading || !state) {
     return (
@@ -32,8 +45,6 @@ export default function DashboardPage() {
 
   const promo = state.todayPromo;
   const product = state.todayProduct;
-  const content = (promo?.content ?? {}) as unknown as Record<string, unknown>;
-  const status = promo?.status ?? '';
 
   const run = async (label: string, fn: () => Promise<{ ok: boolean; message?: string }>) => {
     setBusy(label);
@@ -47,217 +58,187 @@ export default function DashboardPage() {
   return (
     <div className="space-y-6 animate-fade-in">
       {/* Header */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="font-display text-2xl font-bold text-white sm:text-3xl">
-            Daily Content <span className="gradient-text">Control Center</span>
-          </h1>
-          <p className="muted mt-1">
-            {new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })} ·
-            one product, one campaign, every day
-          </p>
-        </div>
-        <div className="flex gap-2">
-          <Link href="/daily" className="btn-ghost">Daily Product →</Link>
-          <button
-            className="btn-primary"
-            disabled={busy !== null}
-            onClick={() => run('automation', () => api('/api/automation', 'POST', { trigger: 'manual' }))}
-          >
-            {busy === 'automation' ? <Spinner label="Running…" /> : '▶ Run today’s workflow'}
-          </button>
-        </div>
+      <div>
+        <h1 className="font-display text-2xl font-bold text-white sm:text-3xl">
+          Daily Content <span className="gradient-text">Control Center</span>
+        </h1>
+        <p className="muted mt-1">
+          {new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })} ·
+          5 products, 1 video, posters + PDF — fully automatic
+        </p>
       </div>
 
       {toast && (
         <div className="card border-accent/40 bg-accent/10 px-4 py-3 text-sm text-white animate-slide-up">{toast}</div>
       )}
 
-      {/* Today's product */}
-      <div className="grid gap-6 lg:grid-cols-3">
-        <Card
-          className="lg:col-span-2"
-          title="Today’s Product"
-          subtitle={promo ? `Selected ${promo.selectionDate} · ${promo.reason}` : 'No product selected yet for today'}
-          actions={
-            promo && (
-              <div className="flex gap-2">
-                {promo.status === 'suggested' ? (
-                  <>
-                    <button
-                      className="btn-primary btn-sm"
-                      disabled={busy !== null}
-                      onClick={() => run('approve', () => api('/api/selection', 'POST', { action: 'approve', promotionId: promo.id }))}
-                    >
-                      ✓ Approve Product
-                    </button>
-                    <button
-                      className="btn-ghost btn-sm"
-                      disabled={busy !== null}
-                      onClick={() => run('regen', () => api('/api/selection', 'POST', { action: 'regenerate' }))}
-                    >
-                      ↻ Regenerate
-                    </button>
-                    <button
-                      className="btn-danger btn-sm"
-                      disabled={busy !== null}
-                      onClick={() => run('reject', () => api('/api/selection', 'POST', { action: 'reject', promotionId: promo.id }))}
-                    >
-                      ✕ Reject
-                    </button>
-                  </>
-                ) : (
-                  <StatusPill kind={promo.status === 'published' ? 'ok' : 'info'}>Status: {promo.status}</StatusPill>
+      {/* Today's Selection — the ONLY card. Preview + quick actions live inside it. */}
+      <Card
+        title="Today’s Selection"
+        subtitle={promo ? `Selected ${promo.selectionDate} · ${promo.reason}` : 'Nothing selected today'}
+        actions={
+          <Link href="/pack" className="btn-primary btn-sm">📦 Open Daily Pack</Link>
+        }
+      >
+        {product ? (
+          <div className="flex flex-col gap-5 sm:flex-row">
+            <div className="h-56 w-full overflow-hidden rounded-2xl border border-white/10 bg-ink-900 sm:w-64">
+              {product.images[0] ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={product.images[0]} alt={product.name} className="h-full w-full object-cover" />
+              ) : (
+                <div className="flex h-full items-center justify-center text-xs text-gray-500">No image on website</div>
+              )}
+            </div>
+            <div className="flex-1 space-y-3">
+              <h2 className="text-xl font-semibold text-white">{product.name}</h2>
+              <div className="flex flex-wrap gap-2">
+                {(product as { rating?: string | null }).rating && (
+                  <StatusPill kind="ok">★ {(product as { rating?: string | null }).rating}</StatusPill>
                 )}
-              </div>
-            )
-          }
-        >
-          {product ? (
-            <div className="flex flex-col gap-5 sm:flex-row">
-              <div className="h-56 w-full overflow-hidden rounded-2xl border border-white/10 bg-ink-900 sm:w-64">
-                {product.images[0] ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={product.images[0]} alt={product.name} className="h-full w-full object-cover" />
-                ) : (
-                  <div className="flex h-full items-center justify-center text-xs text-gray-500">No image on website</div>
+                {product.price && (
+                  <StatusPill kind="info">
+                    {product.price.value} {product.price.currency ?? ''}
+                  </StatusPill>
                 )}
+                {product.category && <StatusPill kind="idle">{product.category}</StatusPill>}
+                {product.brand && <StatusPill kind="idle">{product.brand}</StatusPill>}
               </div>
-              <div className="flex-1 space-y-3">
-                <h2 className="text-xl font-semibold text-white">{product.name}</h2>
-                <div className="flex flex-wrap gap-2">
-                  {product.price && (
-                    <StatusPill kind="info">
-                      {product.price.value} {product.price.currency ?? ''}
-                    </StatusPill>
-                  )}
-                  {product.category && <StatusPill kind="idle">{product.category}</StatusPill>}
-                  {product.brand && <StatusPill kind="idle">{product.brand}</StatusPill>}
-                  {product.missing.length > 0 && (
-                    <StatusPill kind="warn">Unavailable on site: {product.missing.join(', ')}</StatusPill>
-                  )}
+              {product.description && <p className="muted line-clamp-2">{product.description}</p>}
+
+              {/* AI Video Studio — the in-house video tool (Pro Motion Engine). */}
+              <div className="flex items-center gap-2 flex-wrap" style={{ padding: '8px 12px', borderRadius: 12, background: 'rgba(122,162,255,0.08)', border: '1px solid rgba(122,162,255,0.22)' }}>
+                <span style={{ fontSize: 15 }}>🎬</span>
+                <strong style={{ fontSize: 12.5, letterSpacing: 0.2 }}>AI VIDEO STUDIO</strong>
+                <StatusPill kind="ok">Pro Motion v2</StatusPill>
+                <StatusPill kind="ok">30s · 9:16</StatusPill>
+                <StatusPill kind="idle">Cutout · Kinetic Type · 4 Transitions · Camera Presets</StatusPill>
+              </div>
+
+              {/* Quick download / generate actions */}
+              <div className="flex flex-wrap gap-2">
+                <a href={fileUrl('/api/pack/file?kind=video')} className="btn-primary btn-sm" download>
+                  ↓ Download Video
+                </a>
+                <a href={fileUrl('/api/pack/file?kind=pdf')} className="btn-ghost btn-sm" download>
+                  ↓ Download PDF
+                </a>
+                <button
+                  className="btn-ghost btn-sm"
+                  disabled={busy !== null}
+                  onClick={() => run('gen', () => api('/api/pack?ensure=1&force=1', 'GET'))}
+                >
+                  {busy === 'gen' ? 'Generating…' : '↻ Generate / Refresh'}
+                </button>
+                <Link href="/creative" className="btn-ghost btn-sm">✎ Poster</Link>
+                <Link href="/video" className="btn-ghost btn-sm">▶ Video</Link>
+                <a href={product.url} target="_blank" rel="noreferrer" className="btn-ghost btn-sm">
+                  View ↗
+                </a>
+              </div>
+              {promo && promo.status === 'suggested' && (
+                <div className="flex gap-2">
+                  <button
+                    className="btn-primary btn-sm"
+                    disabled={busy !== null}
+                    onClick={() => run('approve', () => api('/api/selection', 'POST', { action: 'approve', promotionId: promo.id }))}
+                  >
+                    ✓ Approve
+                  </button>
+                  <button
+                    className="btn-danger btn-sm"
+                    disabled={busy !== null}
+                    onClick={() => run('reject', () => api('/api/selection', 'POST', { action: 'reject', promotionId: promo.id }))}
+                  >
+                    ✕ Reject
+                  </button>
                 </div>
-                {product.description && <p className="muted line-clamp-3">{product.description}</p>}
-                <div className="flex flex-wrap gap-2">
-                  <a href={product.url} target="_blank" rel="noreferrer" className="btn-ghost btn-sm">
-                    View on website ↗
-                  </a>
-                  <Link href="/creative" className="btn-ghost btn-sm">Creative Studio →</Link>
-                  <Link href="/video" className="btn-ghost btn-sm">Video Studio →</Link>
-                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <EmptyState
+            icon="✦"
+            title="Nothing selected today"
+            detail={
+              state.products.length === 0
+                ? 'Connect your website and run a product scan first — the AI selects five products per day from YOUR catalogue only.'
+                : 'Today’s fresh five are picked automatically every morning — open the Daily Pack to see them.'
+            }
+            action={
+              state.products.length === 0 ? (
+                <Link href="/website" className="btn-primary">Connect website</Link>
+              ) : (
+                <Link href="/pack" className="btn-primary">📦 Open Daily Pack</Link>
+              )
+            }
+          />
+        )}
+      </Card>
+
+      {/* Agentic Machiavelli store monitor — what changed on the store, so the
+          next poster/video always builds from fresh product data. */}
+      <Card title="🛒 Machiavelli Monitor" subtitle="Agentic watch — new products, price & rating changes">
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusPill kind={mon?.monitor?.lastStatus === 'ok' ? 'ok' : 'idle'}>
+            {mon?.monitor?.lastStatus === 'ok' ? 'Store connected' : mon?.monitor?.lastStatus === 'unreachable' ? 'Feed unreachable' : 'Checking…'}
+          </StatusPill>
+          {mon?.monitor && (
+            <>
+              <StatusPill kind="ok">{mon.monitor.feedCount} on feed</StatusPill>
+              <StatusPill kind="idle">{mon.monitor.trackedCount} tracked</StatusPill>
+              <StatusPill kind="idle">
+                last check {mon.monitor.lastRunAt ? new Date(mon.monitor.lastRunAt).toLocaleString() : '—'}
+              </StatusPill>
+            </>
+          )}
+          <button
+            className="btn-ghost btn-sm"
+            disabled={busy !== null}
+            onClick={() => run('mon', () => api('/api/monitor?run=1', 'GET'))}
+          >
+            {busy === 'mon' ? 'Checking…' : '↻ Check now'}
+          </button>
+        </div>
+        <div className="mt-3 space-y-2">
+          {(mon?.events ?? []).slice(0, 4).map((e, i) => (
+            <div key={i} className="flex items-start gap-2 text-sm">
+              <StatusPill kind={e.type === 'added' ? 'ok' : 'idle'}>
+                {e.type === 'added' ? 'NEW' : e.type === 'updated' ? 'CHANGED' : 'OFF'}
+              </StatusPill>
+              <div>
+                <strong>{e.productName}</strong>
+                <span className="muted"> — {e.detail}</span>
+                <div className="muted text-xs">{new Date(e.at).toLocaleString()}</div>
               </div>
             </div>
-          ) : (
-            <EmptyState
-              icon="✦"
-              title="Nothing selected today"
-              detail={
-                state.products.length === 0
-                  ? 'Connect your website and run a product scan first — the AI selects one product per day from YOUR catalogue only.'
-                  : 'Run today’s workflow to let the AI pick a product, or choose one manually from the Daily Product page.'
-              }
-              action={
-                state.products.length === 0 ? (
-                  <Link href="/website" className="btn-primary">Connect website</Link>
-                ) : (
-                  <Link href="/daily" className="btn-primary">Open Daily Product</Link>
-                )
-              }
-            />
-          )}
-        </Card>
-
-        {/* Content status pipeline */}
-        <Card title="Content Status" subtitle="Today’s production pipeline">
-          <div className="space-y-2">
-            {PIPELINE.map((step, i) => {
-              const done = promo ? step.test(content as Record<string, unknown>, status) : false;
-              return (
-                <div
-                  key={step.key}
-                  className={`flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm ${
-                    done ? 'step-done text-mint' : i === (promo ? PIPELINE.findIndex((s) => !promo || !s.test(content as Record<string, unknown>, status)) : 0) ? 'step-active text-white' : 'step-pending text-gray-400'
-                  }`}
-                >
-                  <span className="flex h-6 w-6 items-center justify-center rounded-full border border-current text-[11px]">
-                    {done ? '✓' : i + 1}
-                  </span>
-                  {step.label}
-                </div>
-              );
-            })}
-          </div>
-        </Card>
-      </div>
-
-      {/* Action buttons */}
-      <Card title="Generate & Produce" subtitle="Each action uses real product data only — nothing is invented">
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-          {[
-            { label: 'Generate Poster', href: '/creative', icon: '✎' },
-            { label: 'Generate Caption', href: '/creative', icon: '✍' },
-            { label: 'Generate Video', href: '/video', icon: '▶' },
-            { label: 'Generate Voiceover', href: '/voice', icon: '♪' },
-            { label: 'Assemble Video', href: '/video', icon: '⧉' },
-            { label: 'Download All', href: '/publishing', icon: '↓' },
-          ].map((a) => (
-            <Link key={a.label} href={a.href} className="card card-hover flex flex-col items-center gap-2 px-3 py-5 text-center">
-              <span className="text-2xl">{a.icon}</span>
-              <span className="text-sm font-medium text-gray-200">{a.label}</span>
-            </Link>
           ))}
+          {(mon?.events ?? []).length === 0 && (
+            <p className="muted text-sm">Koi change nahi — main store ko continuously monitor kar raha hoon. Naya product add ya price/rating badalte hi yahan dikhega.</p>
+          )}
         </div>
       </Card>
 
-      {/* Checklist + activity */}
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Card title="Daily Checklist" subtitle="Your publishing routine for today" actions={<Link href="/publishing" className="btn-ghost btn-sm">Full checklist →</Link>}>
-          <div className="space-y-2">
-            {state.checklist.items && Object.keys(state.checklist.items).length > 0 ? (
-              Object.entries(state.checklist.items).map(([k, v]) => (
-                <div key={k} className="flex items-center justify-between rounded-xl bg-white/[0.03] px-4 py-2.5">
-                  <span className={`text-sm ${v ? 'text-mint line-through' : 'text-gray-200'}`}>{k}</span>
-                  <StatusPill kind={v ? 'ok' : 'idle'}>{v ? 'done' : 'pending'}</StatusPill>
-                </div>
-              ))
-            ) : (
-              <p className="muted">Open the Publishing Checklist to track today’s steps.</p>
-            )}
-          </div>
-        </Card>
-
-        <Card title="Recent Activity" subtitle="Scanner, generation and provider events">
-          <LogConsole logs={state.logs} />
-        </Card>
-      </div>
-
-      {/* Quick settings strip */}
-      <Card title="Quick Settings">
-        <div className="grid gap-4 sm:grid-cols-3">
-          <div className="flex items-center justify-between rounded-xl bg-white/[0.03] px-4 py-3">
-            <div>
-              <div className="text-sm font-medium text-white">Auto content drafts</div>
-              <div className="text-xs text-gray-500">Generate captions/posters automatically after selection</div>
-            </div>
-            <Toggle
-              checked={state.settings.automation.autoContent}
-              onChange={async (v) => {
-                await api('/api/settings', 'PUT', { automation: { autoContent: v } });
-                await refresh();
-              }}
-            />
-          </div>
-          <div className="rounded-xl bg-white/[0.03] px-4 py-3">
-            <div className="text-sm font-medium text-white">No-repeat window</div>
-            <div className="text-xs text-gray-500">{state.settings.noRepeatDays} days before a product can repeat</div>
-          </div>
-          <div className="rounded-xl bg-white/[0.03] px-4 py-3">
-            <div className="text-sm font-medium text-white">Catalogue</div>
-            <div className="text-xs text-gray-500">
-              {state.products.length} products from {state.website.name || state.website.url || 'no website yet'}
-            </div>
-          </div>
+      {/* Unique visitors — people counted ONCE, no matter how many times they
+          return. Repeat visits only bump the secondary total. */}
+      <Card title="👥 Visitors" subtitle="Unique log — ek insaan 10 baar aaye toh bhi count 1">
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusPill kind="ok">{visits ? `${visits.unique} unique` : '—'}</StatusPill>
+          <StatusPill kind="idle">{visits ? `${visits.totalVisits} total visits` : 'counting…'}</StatusPill>
+          <StatusPill kind="idle">
+            last visit {visits?.lastAt ? new Date(visits.lastAt).toLocaleString() : '—'}
+          </StatusPill>
         </div>
+        {(visits?.recent ?? []).length > 0 && (
+          <div className="mt-3 space-y-1">
+            {(visits?.recent ?? []).slice(0, 4).map((v, i) => (
+              <div key={i} className="muted flex items-center gap-2 text-xs">
+                <span>#{v.vid}</span>
+                <span>{new Date(v.at).toLocaleString()}</span>
+              </div>
+            ))}
+          </div>
+        )}
       </Card>
     </div>
   );

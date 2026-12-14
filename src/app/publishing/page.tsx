@@ -58,6 +58,8 @@ export default function PublishingPage() {
             await api('/api/promotions', 'POST', {
               action: 'published',
               promotionId: promo.id,
+              productId: product?.id,
+              productName: product?.name,
               platforms: selectedPlats,
             });
             await api('/api/checklist', 'POST', { key: 'publish', done: true, promotionId: promo.id });
@@ -128,7 +130,7 @@ export default function PublishingPage() {
               <div className="pt-2">
                 <a
                   className="btn-ghost w-full"
-                  href={`/api/exports/manifest?promotionId=${promo.id}`}
+                  href={`/api/exports/manifest?promotionId=${promo.id}&productId=${product?.id ?? ''}`}
                   target="_blank"
                   rel="noreferrer"
                 >
@@ -154,6 +156,8 @@ export default function PublishingPage() {
                 fd.append('file', file);
                 fd.append('kind', 'video');
                 fd.append('promotionId', promo.id);
+                if (product?.id) fd.append('productId', product.id);
+                if (product?.name) fd.append('productName', product.name);
                 const res = await fetch('/api/upload', { method: 'POST', body: fd });
                 const data = await res.json();
                 setToast(data.message ?? 'Uploaded');

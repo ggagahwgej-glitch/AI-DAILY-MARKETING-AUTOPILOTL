@@ -95,7 +95,7 @@ export default function VideoPage() {
             disabled={busy !== null}
             onClick={async () => {
               setBusy('bp');
-              const res = await api('/api/video', 'POST', { action: 'blueprint', promotionId: promo.id, style, durationSec: duration });
+              const res = await api('/api/video', 'POST', { action: 'blueprint', promotionId: promo.id, productId: product.id, productName: product.name, style, durationSec: duration });
               setToast(res.message as string);
               if (res.ok) setBlueprint(res.blueprint as Blueprint);
               await refresh();
@@ -160,7 +160,7 @@ export default function VideoPage() {
             disabled={busy !== null}
             onClick={async () => {
               setBusy('gen');
-              const res = await api('/api/video', 'POST', { action: 'generate', promotionId: promo.id });
+              const res = await api('/api/video', 'POST', { action: 'generate', promotionId: promo.id, productId: product.id, productName: product.name });
               setToast(res.message as string);
               setGenResult(res as unknown as { manualPrompt?: string });
               await refresh();
@@ -203,7 +203,7 @@ export default function VideoPage() {
             onClick={async () => {
               setBusy('asm');
               setAsmLog(null);
-              const res = await api('/api/video', 'POST', { action: 'assemble', promotionId: promo.id });
+              const res = await api('/api/video', 'POST', { action: 'assemble', promotionId: promo.id, productId: product.id, productName: product.name });
               setToast(res.message as string);
               if (res.ok) setAsmLog(res.log as string[]);
               await refresh();

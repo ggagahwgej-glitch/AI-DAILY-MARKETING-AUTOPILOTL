@@ -67,7 +67,7 @@ export default function CreativePage() {
 
   const generatePosters = async () => {
     setBusy('posters');
-    const res = await api('/api/posters', 'POST', { promotionId: promo.id, styleId });
+    const res = await api('/api/posters', 'POST', { promotionId: promo.id, productId: product.id, productName: product.name, styleId });
     setToast(res.message as string);
     if (res.ok && Array.isArray(res.posters)) {
       setPosterFiles(res.posters as { format: string; relPath: string; width: number; height: number }[]);
@@ -78,7 +78,7 @@ export default function CreativePage() {
 
   const generateCaptions = async () => {
     setBusy('captions');
-    const res = await api('/api/captions', 'POST', { promotionId: promo.id });
+    const res = await api('/api/captions', 'POST', { promotionId: promo.id, productId: product.id, productName: product.name });
     setToast(res.message as string);
     if (res.ok) {
       setCaptions(res.variants as CaptionVariant[]);
@@ -204,7 +204,7 @@ export default function CreativePage() {
                       <button
                         className="btn-primary btn-sm"
                         onClick={async () => {
-                          await api('/api/captions', 'POST', { promotionId: promo.id, edit: { style: c.style, caption: editText } });
+                          await api('/api/captions', 'POST', { promotionId: promo.id, productId: product.id, productName: product.name, edit: { style: c.style, caption: editText } });
                           setCaptions((prev) => prev?.map((x) => (x.style === c.style ? { ...x, caption: editText } : x)) ?? null);
                           setEditing(null);
                         }}

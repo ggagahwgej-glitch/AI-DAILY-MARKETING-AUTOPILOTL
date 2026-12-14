@@ -4,6 +4,8 @@ import os from 'os';
 import path from 'path';
 import crypto from 'crypto';
 import type { Database, LogEntry } from './types';
+import { SEED_WEBSITE, SEED_PRODUCTS } from './seed';
+import { sharedStorageEnabled, storageGet, storagePut } from './storage';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Persistent JSON store (server-side only).
@@ -59,26 +61,14 @@ export function emptyContent(): Database['promotions'][number]['content'] {
 
 function defaultDB(): Database {
   return {
-    website: {
-      url: '',
-      ctaUrl: '',
-      name: '',
-      autoDetectName: true,
-      scanFrequency: 'daily',
-      categoryFilters: [],
-      selectionPreferences: {
-        preferCategories: [],
-        avoidCategories: [],
-        minImages: 1,
-        preferComplete: true,
-      },
-      maxPagesPerScan: 40,
-      lastScan: null,
-      totalProducts: 0,
-      robotsRespected: true,
-    },
-    products: [],
+    // DIRECT CONNECTION: fresh boot is pre-connected to the owner's website
+    // (machiavelli-in.vercel.app) with its real 35-product catalogue seeded
+    // verbatim. Scans/manual edits merge over this and always win; a
+    // persisted DB is never overwritten by this seed.
+    website: structuredClone(SEED_WEBSITE),
+    products: structuredClone(SEED_PRODUCTS),
     promotions: [],
+    packs: [],
     providers: {},
     settings: {
       noRepeatDays: 30,
@@ -162,6 +152,23 @@ async function ensureDirs() {
   return dirsReady;
 }
 
+/** Compact atomic-ish write; re-creates the data dir if it vanished (ephemeral storage resets). */
+async function writeDBFile(db: Database, opts: { upload?: boolean } = {}) {
+  await fs.mkdir(DATA_DIR, { recursive: true });
+  const raw = JSON.stringify(db);
+  await fs.writeFile(DB_PATH, raw); // compact write
+  // Shared storage gets content writes ONLY (updateDB). Seeds and telemetry
+  // flushes must never upload: a cold instance would clobber the real db with
+  // its empty/stale snapshot.
+  if (sharedStorageEnabled && opts.upload !== false) {
+    try {
+      await storagePut('data/db.json', Buffer.from(raw));
+    } catch (err) {
+      console.warn('[storage] db.json upload failed:', (err as Error).message);
+    }
+  }
+}
+
 /** Merge a parsed db file over the defaults — nested for settings so newly added fields (e.g. video.sourceMode) always get defaults on old databases. */
 function mergeDB(parsed: Partial<Database>): Database {
   const base = defaultDB();
@@ -181,17 +188,42 @@ function mergeDB(parsed: Partial<Database>): Database {
       automationSecret: s.automationSecret || base.settings.automationSecret,
     },
     providers: parsed.providers ?? {},
+    packs: Array.isArray(parsed.packs) ? parsed.packs : [],
   };
 }
 
 async function loadDBFromDisk(): Promise<Database> {
+  // 1) Shared storage is the source of truth when configured — any instance
+  //    sees the same products/packs/progress no matter which lambda it lands on.
+  let storageEmpty = false;
+  if (sharedStorageEnabled) {
+    try {
+      const buf = await storageGet('data/db.json');
+      if (buf) {
+        try {
+          await fs.mkdir(DATA_DIR, { recursive: true });
+          await fs.writeFile(DB_PATH, buf); // local cache for fast FS reads
+        } catch {
+          /* read-only fs — ephemeral mode */
+        }
+        return mergeDB(JSON.parse(buf.toString('utf-8')) as Partial<Database>);
+      }
+      storageEmpty = true; // reachable and empty — safe to seed below
+    } catch (err) {
+      console.warn('[storage] db.json fetch failed, using local disk:', (err as Error).message);
+    }
+  }
+  // 2) Local disk (per-instance cache, or the whole store in FS-only mode).
   try {
     const raw = await fs.readFile(DB_PATH, 'utf-8');
     return mergeDB(JSON.parse(raw) as Partial<Database>);
   } catch {
     const fresh = defaultDB();
-    // Persist once so the automation secret and defaults stay stable.
+    // Persist ONCE to LOCAL disk only. Never upload a pristine seed to shared
+    // storage: the first real content write (updateDB) creates the shared db,
+    // and a seeded upload from a cold instance would clobber the live one.
     try {
+      await fs.mkdir(DATA_DIR, { recursive: true });
       await fs.writeFile(DB_PATH, JSON.stringify(fresh));
     } catch {
       /* read-only fs — ephemeral mode */
@@ -201,6 +233,12 @@ async function loadDBFromDisk(): Promise<Database> {
 }
 
 async function getDB(): Promise<Database> {
+  // Shared-storage mode reads through every time: instance-local caching goes
+  // stale as soon as another instance writes the pack state.
+  if (sharedStorageEnabled) {
+    dbCache = await loadDBFromDisk();
+    return dbCache;
+  }
   if (dbCache) return dbCache;
   if (!dbLoad) {
     dbLoad = loadDBFromDisk()
@@ -222,7 +260,9 @@ function persistNow(): Promise<void> {
   const run = writeChain.then(async () => {
     if (!dbCache) return;
     await ensureDirs();
-    await fs.writeFile(DB_PATH, JSON.stringify(dbCache)); // compact — much faster than pretty-printing
+    // Telemetry flush = LOCAL ONLY. Blindly uploading a possibly-stale cached
+    // snapshot would clobber shared state written by another instance.
+    await writeDBFile(dbCache, { upload: false });
   });
   writeChain = run.catch(() => undefined);
   return run;
@@ -251,11 +291,55 @@ export async function updateDB<T>(fn: (db: Database) => Promise<T> | T): Promise
     const db = structuredClone(await getDB());
     const result = await fn(db);
     dbCache = db;
-    await fs.writeFile(DB_PATH, JSON.stringify(db)); // compact write
+    await writeDBFile(db);
     return result;
   });
   writeChain = run.catch(() => undefined);
   return run;
+}
+
+// ── Artifact file access (local FS first, shared storage as the fallback) ────
+
+/**
+ * Read a generated artifact by DATA_DIR-relative path ('audio/x.mp3').
+ * Local disk first (warm instance), then shared storage (download + cache
+ * locally). Returns null when the file exists nowhere.
+ */
+export async function readDataFile(rel: string): Promise<Buffer | null> {
+  const abs = path.join(DATA_DIR, rel);
+  try {
+    return await fs.readFile(abs);
+  } catch {
+    /* fall through to shared storage */
+  }
+  if (!sharedStorageEnabled) return null;
+  try {
+    const buf = await storageGet(`data/${rel.replace(/\\/g, '/')}`);
+    if (buf) {
+      try {
+        await fs.mkdir(path.dirname(abs), { recursive: true });
+        await fs.writeFile(abs, buf);
+      } catch {
+        /* read-only fs — serve from memory */
+      }
+    }
+    return buf;
+  } catch (err) {
+    console.warn('[storage] artifact fetch failed:', rel, (err as Error).message);
+    return null;
+  }
+}
+
+/** Upload a locally generated artifact to shared storage (no-op when disabled). */
+export async function persistDataFile(rel: string): Promise<void> {
+  if (!sharedStorageEnabled) return;
+  const abs = path.join(DATA_DIR, rel);
+  try {
+    const buf = await fs.readFile(abs);
+    await storagePut(`data/${rel.replace(/\\/g, '/')}`, buf);
+  } catch (err) {
+    console.warn('[storage] artifact upload failed:', rel, (err as Error).message);
+  }
 }
 
 /**

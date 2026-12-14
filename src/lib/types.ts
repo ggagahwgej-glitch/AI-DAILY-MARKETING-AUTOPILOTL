@@ -2,7 +2,7 @@
 // Core domain types for the AI Daily Marketing Autopilot
 // ─────────────────────────────────────────────────────────────────────────────
 
-export type ScanMethod = 'api' | 'sitemap' | 'jsonld' | 'listing' | 'html' | 'manual';
+export type ScanMethod = 'api' | 'sitemap' | 'jsonld' | 'listing' | 'html' | 'manual' | 'monitor';
 
 export interface ScanSummary {
   at: string;
@@ -52,6 +52,10 @@ export interface Product {
   source: ScanMethod;
   /** Fields that were not available on the website — explicitly marked, never invented */
   missing: string[];
+  /** Exact star rating synced from the Machiavelli store data source (e.g. "4.8"). */
+  rating?: string | null;
+  /** Where the rating/price were synced from (store API / Google Sheet). */
+  syncedFrom?: string | null;
 }
 
 export type PromotionStatus =
@@ -384,6 +388,14 @@ export interface VideoScene {
   videoPrompt: string;
   textOverlay: string;
   transition: string;
+  /** Pack videos: which product this shot belongs to (drives image overrides). */
+  productId?: string;
+  /** Canvas-rendered title/outro card instead of a product photo. */
+  titleCard?: boolean;
+  /** Price chip text for the overlay (verbatim, only when listed). */
+  priceText?: string;
+  /** A short verbatim highlight line for the overlay. */
+  highlightText?: string;
 }
 
 export interface VideoBlueprint {
@@ -398,10 +410,76 @@ export interface VideoBlueprint {
   createdAt: string;
 }
 
+/** One product entry inside the daily auto-pack. */
+export interface PackItem {
+  productId: string;
+  productName: string;
+  productUrl: string;
+  posterRelPath: string | null;
+  captionVariants: CaptionVariant[];
+}
+
+/**
+ * The fully-automatic daily content pack: AI picks 5 products, renders 5
+ * posters + captions, and assembles ONE combined vertical video — ready to
+ * download before 7 AM, zero manual steps.
+ */
+export interface DailyPack {
+  date: string; // YYYY-MM-DD
+  status: 'generating' | 'ready' | 'failed';
+  productIds: string[];
+  items: PackItem[];
+  videoRelPath: string | null;
+  voiceoverRelPath: string | null;
+  pdfRelPath: string | null;
+  videoDurationSec: number | null;
+  createdAt: string;
+  readyAt: string | null;
+  errors: string[];
+  /** Human-readable current step, e.g. "Poster 3/5…" (for the UI). */
+  progress?: string | null;
+  /** Liveness marker — a 'generating' pack with an old heartbeat is dead. */
+  heartbeatAt?: string | null;
+}
+
+/** A change the agentic Machiavelli monitor detected on the store feed. */
+export interface StoreEvent {
+  at: string;
+  type: 'added' | 'updated' | 'delisted';
+  productId: string;
+  productName: string;
+  detail: string;
+}
+
+export interface MonitorState {
+  lastRunAt: string | null;
+  lastStatus: 'ok' | 'unreachable' | 'never';
+  feedCount: number;
+  trackedCount: number;
+  added: number;
+  updated: number;
+}
+
+/** One dashboard visit (anonymised visitor id = first-party cookie uuid). */
+export interface VisitEvent {
+  at: string;
+  vid: string; // short anonymised id
+  path: string;
+}
+
+/** Unique-visitor stats — repeats by the same visitor NEVER inflate `unique`. */
+export interface VisitorStats {
+  visitorIds: string[]; // every distinct visitor, all time
+  totalVisits: number; // repeat visits counted here only
+  events: VisitEvent[]; // recent activity ("kab aaye") — pruned
+  updatedAt: string | null;
+}
+
 export interface Database {
   website: WebsiteConfig;
   products: Product[];
   promotions: PromotionRecord[];
+  packs: DailyPack[]; // newest first — one auto-generated pack per day
   providers: Record<string, ProviderRuntimeState>;
   settings: AppSettings;
   checklist: ChecklistState;
@@ -418,4 +496,9 @@ export interface Database {
   brainLog: BrainDecision[];
   memory: MarketingMemory;
   usage: Record<string, ProviderUsage>; // providerId -> usage counters
+  /** Agentic Machiavelli store monitor — recent change events (newest first). */
+  storeEvents?: StoreEvent[];
+  monitor?: MonitorState;
+  /** Unique visitor tracking (dashboard). */
+  visitors?: VisitorStats;
 }

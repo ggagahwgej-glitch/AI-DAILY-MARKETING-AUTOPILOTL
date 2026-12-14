@@ -1,6 +1,8 @@
-import { runDailyPipeline } from '@/lib/agents/cmia';
+import { ensureDailyPack } from '@/lib/dailyPack';
 import { updateDB, log } from '@/lib/store';
+import { pruneStorage } from '@/lib/storage';
 import { ok, fail } from '@/lib/api';
+import { after } from 'next/server';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -30,20 +32,31 @@ export async function GET(req: Request) {
   }
 
   try {
-    const report = await runDailyPipeline({ includeScan: true });
-    await updateDB((db) => {
-      db.settings.lastAutomationRun = new Date().toISOString();
-      return undefined;
+    // The fully-automatic daily 5-pack: AI picks 5 products, writes captions,
+    // renders 5 posters, assembles ONE combined video with voiceover, and
+    // builds the captions PDF. Idempotent — the safety cron re-run only fills
+    // missing pieces. Nothing is ever auto-published.
+    // Runs via after() so the pipeline completes even if the cron HTTP client
+    // cuts the connection — the pack is generated in the true background.
+    after(async () => {
+      try {
+        const pack = await ensureDailyPack({});
+        await updateDB((db) => {
+          db.settings.lastAutomationRun = new Date().toISOString();
+          return undefined;
+        });
+        await log('cron', `Daily pack ${pack.date}: ${pack.status} (${pack.productIds.length} products, video ${pack.videoDurationSec ?? '?'}s)`, pack.status === 'ready' ? 'success' : 'warn');
+        // Housekeeping: drop artifacts older than 7 days from shared storage
+        // (keeps the free tier comfortably within quota).
+        const pruned = await pruneStorage(7).catch(() => 0);
+        if (pruned > 0) await log('cron', `Storage prune: ${pruned} old artifacts removed`, 'success');
+      } catch (err) {
+        await log('cron', `Daily pack cron failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
+      }
     });
-    await log('cron', `Daily auto-run complete: ${report.product?.name ?? 'no product'} (${report.steps.filter((s) => s.ok).length}/${report.steps.length} steps)`, 'success');
-    return ok({
-      message: `Daily package generated for ${report.product?.name ?? 'no eligible product'} — ready for your approval (never auto-published).`,
-      product: report.product,
-      promotionId: report.promotionId,
-      steps: report.steps,
-    });
+    return ok({ message: 'Daily pack generation started in the background (runs to completion even with no client attached).' });
   } catch (err) {
-    await log('cron', `Daily auto-run failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
+    await log('cron', `Daily pack cron failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
     return fail(err instanceof Error ? err.message : String(err));
   }
 }
