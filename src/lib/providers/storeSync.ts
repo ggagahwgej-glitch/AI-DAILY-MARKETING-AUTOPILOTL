@@ -71,8 +71,14 @@ export async function fetchStoreCatalog(): Promise<StoreProduct[]> {
       const body = (await res.json()) as { products?: StoreProduct[] } | StoreProduct[];
       const items = Array.isArray(body) ? body : Array.isArray(body?.products) ? body.products : [];
       if (items.length > 0) {
-        await fs.mkdir(path.dirname(CACHE_PATH), { recursive: true });
-        await fs.writeFile(CACHE_PATH, JSON.stringify({ at: Date.now(), items }));
+        // Cache is a nicety — never let it fail the fetch (Vercel's /var/task is
+        // read-only, so this write throws there; the live feed still succeeds).
+        try {
+          await fs.mkdir(path.dirname(CACHE_PATH), { recursive: true });
+          await fs.writeFile(CACHE_PATH, JSON.stringify({ at: Date.now(), items }));
+        } catch {
+          /* read-only FS — skip cache */
+        }
         lastFetchError = null;
       }
       return items;
