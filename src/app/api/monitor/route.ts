@@ -1,8 +1,10 @@
 import { NextRequest } from 'next/server';
 import { runStoreMonitor } from '@/lib/monitor';
+import { getStoreFetchDiag } from '@/lib/providers/storeSync';
 import { ok, fail } from '@/lib/api';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 120;
 
 /**
  * GET /api/monitor — Machiavelli store monitor status + recent change events.
@@ -15,7 +17,7 @@ export async function GET(req: NextRequest) {
   try {
     const force = req.nextUrl.searchParams.get('run') === '1';
     const { monitor, events } = await runStoreMonitor(force);
-    return ok({ monitor, events });
+    return ok({ monitor, events, diag: getStoreFetchDiag() });
   } catch (err) {
     return fail((err as Error).message, 500);
   }

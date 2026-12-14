@@ -37,6 +37,12 @@ const normUrl = (u: string): string =>
 const normName = (n: string): string =>
   n.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
+/** Last store-fetch failure reason (for /api/monitor diagnostics). */
+let lastFetchError: string | null = null;
+export function getStoreFetchDiag(): string | null {
+  return lastFetchError;
+}
+
 /** Fetch the store catalog (cached). Returns [] on any failure — never throws. */
 export async function fetchStoreCatalog(): Promise<StoreProduct[]> {
   try {
@@ -48,19 +54,30 @@ export async function fetchStoreCatalog(): Promise<StoreProduct[]> {
   } catch {
     /* fall through to fresh fetch */
   }
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      const res = await fetch(STORE_API, { signal: AbortSignal.timeout(20000), cache: 'no-store' });
-      if (!res.ok) continue;
+      const res = await fetch(STORE_API, {
+        signal: AbortSignal.timeout(30000),
+        cache: 'no-store',
+        headers: {
+          accept: 'application/json',
+          'user-agent': 'Mozilla/5.0 (compatible; AIDailyMarketingMonitor/1.0)',
+        },
+      });
+      if (!res.ok) {
+        lastFetchError = `HTTP ${res.status}`;
+        continue;
+      }
       const body = (await res.json()) as { products?: StoreProduct[] } | StoreProduct[];
       const items = Array.isArray(body) ? body : Array.isArray(body?.products) ? body.products : [];
       if (items.length > 0) {
         await fs.mkdir(path.dirname(CACHE_PATH), { recursive: true });
         await fs.writeFile(CACHE_PATH, JSON.stringify({ at: Date.now(), items }));
+        lastFetchError = null;
       }
       return items;
-    } catch {
-      /* retry once */
+    } catch (err) {
+      lastFetchError = String(err);
     }
   }
   return [];
