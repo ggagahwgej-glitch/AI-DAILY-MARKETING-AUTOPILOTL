@@ -80,6 +80,15 @@ export default function DashboardPage() {
               </div>
               {product.description && <p className="muted line-clamp-2">{product.description}</p>}
 
+              {/* AI Video Studio — the in-house video tool (Pro Motion Engine). */}
+              <div className="flex items-center gap-2 flex-wrap" style={{ padding: '8px 12px', borderRadius: 12, background: 'rgba(122,162,255,0.08)', border: '1px solid rgba(122,162,255,0.22)' }}>
+                <span style={{ fontSize: 15 }}>🎬</span>
+                <strong style={{ fontSize: 12.5, letterSpacing: 0.2 }}>AI VIDEO STUDIO</strong>
+                <StatusPill kind="ok">Pro Motion v2</StatusPill>
+                <StatusPill kind="ok">30s · 9:16</StatusPill>
+                <StatusPill kind="idle">Cutout · Kinetic Type · 4 Transitions · Camera Presets</StatusPill>
+              </div>
+
               {/* Quick download / generate actions */}
               <div className="flex flex-wrap gap-2">
                 <a href={fileUrl('/api/pack/file?kind=video')} className="btn-primary btn-sm" download>

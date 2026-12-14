@@ -44,9 +44,10 @@ async function main() {
   };
   console.log('sizes: video', await sizes(pack.videoRelPath), '| pdf', await sizes(pack.pdfRelPath));
   const beat = path.join(data, 'audio', 'pack-beat.wav');
+  const mix = path.join(data, 'audio', 'pack-music.wav');
   try {
-    const st = await fs.stat(beat);
-    console.log('music: audio/pack-beat.wav', (st.size / 1024).toFixed(1) + 'KB');
+    const st = (await fs.stat(mix).catch(() => fs.stat(beat)));
+    console.log('music:', st.size > 2000 ? 'ok ' + (st.size / 1024).toFixed(1) + 'KB' : 'MISSING');
   } catch {
     console.log('music: MISSING');
   }

@@ -1,5 +1,5 @@
 import type { SKRSContext2D, Image } from '@napi-rs/canvas';
-import { clamp, lerp, easeOutExpo, easeOutQuint, easeInOutCubic, shake, seg, smoothstep } from './easing';
+import { clamp, lerp, easeOutExpo, easeOutQuint, easeInOutCubic, easeInOutQuint, easeOutCubic, shake, seg, smoothstep } from './easing';
 import { PALETTE, TYPE, MOTION, SAFE, W, H, type TransitionKind } from './stylePack';
 import {
   gradientWash,
@@ -22,6 +22,8 @@ import {
   type Box,
 } from './draw';
 import { displayFont, bodyFont } from './fonts';
+import { groundShadow } from './cutout';
+import { cameraTransform, applyCam, type CameraPreset } from './camera';
 
 export interface MotionSceneSpec {
   kind: 'hook' | 'productA' | 'productB' | 'endcard' | 'loop';
@@ -35,6 +37,10 @@ export interface MotionSceneSpec {
   /** Benefit callout lines (productB). */
   callouts?: string[];
   images: (Image | null)[];
+  /** Photoroom-style transparent cutout — floats on the animated background. */
+  cutout?: Image | null;
+  /** Higgsfield-style camera move for this shot. */
+  camera?: CameraPreset;
   accent: string;
   brand: string;
   /** Global clock offset (for continuous background drift across scenes). */
@@ -85,23 +91,28 @@ function drawHook(ctx: SKRSContext2D, spec: MotionSceneSpec, t: number, dur: num
   const fast = spec.kind === 'loop';
   const img = spec.images[0] ?? null;
 
-  // Product card SLAMS in (scale overshoot) then floats.
-  const box = cardBox();
-  const u = seg(t, 0, fast ? 0.32 : MOTION.punchSec);
-  const slam = easeOutExpo(u);
-  const scale = lerp(1.22, 1, slam);
-  const floatLift = Math.sin((T(spec, t) * Math.PI * 2) / MOTION.floatPeriod) * MOTION.floatAmp;
-  ctx.save();
-  ctx.translate(box.x + box.w / 2, box.y + box.h / 2);
-  ctx.scale(scale, scale);
-  ctx.translate(-(box.x + box.w / 2), -(box.y + box.h / 2));
-  productCard(ctx, img, box, { tilt: Math.sin(t * 0.9) * 0.012, lift: floatLift, accent: spec.accent });
-  lightSweep(ctx, seg(t, fast ? 0.12 : 0.34, MOTION.sweepSec), box);
-  ctx.restore();
+  if (spec.cutout) {
+    drawHeroCutout(ctx, spec, t, dur, { cx: W / 2, cy: 1010, maxW: 660, maxH: 660 });
+  } else {
+    // Product card SLAMS in (scale overshoot) then floats.
+    const box = cardBox();
+    const u = seg(t, 0, fast ? 0.32 : MOTION.punchSec);
+    const slam = easeOutExpo(u);
+    const scale = lerp(1.22, 1, slam);
+    const floatLift = Math.sin((T(spec, t) * Math.PI * 2) / MOTION.floatPeriod) * MOTION.floatAmp;
+    ctx.save();
+    ctx.translate(box.x + box.w / 2, box.y + box.h / 2);
+    ctx.scale(scale, scale);
+    ctx.translate(-(box.x + box.w / 2), -(box.y + box.h / 2));
+    productCard(ctx, img, box, { tilt: Math.sin(t * 0.9) * 0.012, lift: floatLift, accent: spec.accent });
+    lightSweep(ctx, seg(t, fast ? 0.12 : 0.34, MOTION.sweepSec), box);
+    ctx.restore();
+  }
 
   // Headline SLAMS word-by-word over the top area.
   const { size, lines } = fitDisplay(spec.title, W - SAFE.side * 2, TYPE.hookSize, 2);
   slamText(ctx, lines, W / 2, SAFE.top - 30, size, t, fast ? 0.1 : 0.16);
+  textShine(ctx, lines, W / 2, SAFE.top - 30, size, t, fast ? 0.3 : 0.56, spec.accent);
 
   if (spec.sub) {
     highlightLine(ctx, spec.sub, W / 2, SAFE.bottom - 172, TYPE.subSize, t, fast ? 0.24 : 0.52, spec.accent);
@@ -110,63 +121,252 @@ function drawHook(ctx: SKRSContext2D, spec: MotionSceneSpec, t: number, dur: num
 
 function drawProductA(ctx: SKRSContext2D, spec: MotionSceneSpec, t: number, dur: number): void {
   const img = spec.images[0] ?? null;
-  // Zones: name TOP (never over the photo) → card → badge BELOW on dark bg.
+  // Zones: name TOP (never over the photo) → hero → badge BELOW on dark bg.
   const box: Box = { x: SAFE.side + 18, y: 560, w: W - (SAFE.side + 18) * 2, h: 790, r: 44 };
-
-  // Whip-in camera: card enters from right with a settle overshoot.
-  const u = seg(t, 0, MOTION.punchSec);
-  const e = easeOutExpo(u);
-  const enterX = lerp(120, 0, e);
-  const push = 1 + MOTION.pushIn * (t / dur); // continuous slow push-in
-  const floatLift = Math.sin((T(spec, t) * Math.PI * 2) / MOTION.floatPeriod) * MOTION.floatAmp;
 
   // Name slams FIRST, top zone.
   const { size, lines } = fitDisplay(spec.title, W - SAFE.side * 2, TYPE.nameSize, 2);
   slamText(ctx, lines, W / 2, SAFE.top + 36, size, t, 0.12);
+  textShine(ctx, lines, W / 2, SAFE.top + 36, size, t, 0.5, spec.accent);
 
-  ctx.save();
-  ctx.translate(enterX, 0);
-  ctx.translate(box.x + box.w / 2, box.y + box.h / 2);
-  ctx.scale(push, push);
-  ctx.translate(-(box.x + box.w / 2), -(box.y + box.h / 2));
-  productCard(ctx, img, box, { tilt: lerp(0.035, 0.012, e), lift: floatLift, accent: spec.accent });
-  lightSweep(ctx, seg(t, 0.22, MOTION.sweepSec), box);
-  ctx.restore();
+  if (spec.cutout) {
+    drawHeroCutout(ctx, spec, t, dur, { cx: W / 2, cy: 985, maxW: 720, maxH: 720 });
+  } else {
+    // Whip-in camera: card enters from right with a settle overshoot.
+    const u = seg(t, 0, MOTION.punchSec);
+    const e = easeOutExpo(u);
+    const enterX = lerp(120, 0, e);
+    const push = 1 + MOTION.pushIn * (t / dur); // continuous slow push-in
+    const floatLift = Math.sin((T(spec, t) * Math.PI * 2) / MOTION.floatPeriod) * MOTION.floatAmp;
 
-  // Price/rating sticker pops with spring — BELOW the card, dark bg, full contrast.
+    ctx.save();
+    ctx.translate(enterX, 0);
+    ctx.translate(box.x + box.w / 2, box.y + box.h / 2);
+    ctx.scale(push, push);
+    ctx.translate(-(box.x + box.w / 2), -(box.y + box.h / 2));
+    productCard(ctx, img, box, { tilt: lerp(0.035, 0.012, e), lift: floatLift, accent: spec.accent });
+    lightSweep(ctx, seg(t, 0.22, MOTION.sweepSec), box);
+    ctx.restore();
+  }
+
+  // Price/rating sticker pops with spring — BELOW the hero, dark bg, full contrast.
   if (spec.badge) badgePill(ctx, spec.badge, W / 2, 1478, t, 0.42, spec.accent);
+  if (spec.badge) snapBurst(ctx, W / 2, 1478, t, 0.42, spec.accent);
+}
+
+/** Photoroom-style hero: cutout floats over an accent halo + ground shadow,
+ *  driven by the Higgsfield camera preset. */
+function drawHeroCutout(
+  ctx: SKRSContext2D,
+  spec: MotionSceneSpec,
+  t: number,
+  dur: number,
+  lay: { cx: number; cy: number; maxW: number; maxH: number },
+): void {
+  const img = spec.cutout!;
+  const cam = cameraTransform(spec.camera ?? 'crashZoom', t, dur);
+  const floatLift = Math.sin((T(spec, t) * Math.PI * 2) / MOTION.floatPeriod) * MOTION.floatAmp;
+
+  const ir = img.width / img.height;
+  let dw = lay.maxW;
+  let dh = dw / ir;
+  if (dh > lay.maxH) {
+    dh = lay.maxH;
+    dw = dh * ir;
+  }
+  const dx = lay.cx - dw / 2;
+  const dy = lay.cy - dh / 2 + floatLift;
+
+  // Accent halo (breathing) behind the product.
+  const halo = ctx.createRadialGradient(lay.cx, lay.cy, 0, lay.cx, lay.cy, lay.maxW * 0.86);
+  const pulse = 0.22 + 0.05 * Math.sin(T(spec, t) * 1.7);
+  halo.addColorStop(0, hexA(spec.accent, pulse));
+  halo.addColorStop(1, hexA(spec.accent, 0));
+  ctx.fillStyle = halo;
+  ctx.fillRect(0, 0, W, H);
+
+  // Ground shadow + cutout under the camera move.
+  ctx.save();
+  applyCam(ctx, cam, lay.cx, lay.cy);
+  groundShadow(ctx, lay.cx, dy + dh + 26, dw * 0.92, 0.4);
+  ctx.drawImage(img, dx, dy, dw, dh);
+  // Top glint on the product — source-atop so it only lands on product pixels.
+  const glint = ctx.createLinearGradient(dx, dy, dx + dw, dy + dh * 0.35);
+  glint.addColorStop(0, 'rgba(255,255,255,0)');
+  glint.addColorStop(clamp(seg(t, 0.28, MOTION.sweepSec), 0, 1), 'rgba(255,255,255,0.16)');
+  glint.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.globalCompositeOperation = 'source-atop';
+  ctx.fillStyle = glint;
+  ctx.fillRect(dx, dy, dw, dh);
+  ctx.restore();
 }
 
 function drawProductB(ctx: SKRSContext2D, spec: MotionSceneSpec, t: number, dur: number): void {
   const img = spec.images[1] ?? spec.images[0] ?? null;
-  // Zones: name top → card → callout panel → badge (no overlaps).
+  // Zones: name top → hero → callouts → badge (no overlaps).
   const box: Box = { x: SAFE.side + 18, y: 430, w: W - (SAFE.side + 18) * 2, h: 770, r: 44 };
-
-  // Crash-zoom settle (Higgsfield signature).
-  const u = seg(t, 0, 0.46);
-  const z = lerp(1.14, 1, easeOutQuint(u));
-  const push = 1 + MOTION.pushIn * 1.25 * (t / dur);
-  const floatLift = Math.sin((T(spec, t) * Math.PI * 2) / MOTION.floatPeriod) * MOTION.floatAmp;
 
   // Small product name above the card.
   if (spec.title) {
     const { size, lines } = fitDisplay(spec.title, W - SAFE.side * 2 - 60, 54, 2);
     slamText(ctx, lines, W / 2, SAFE.top + 14, size, t, 0.06);
+    textShine(ctx, lines, W / 2, SAFE.top + 14, size, t, 0.42, spec.accent);
   }
 
-  ctx.save();
-  ctx.translate(box.x + box.w / 2, box.y + box.h / 2);
-  ctx.scale(z * push, z * push);
-  ctx.translate(-(box.x + box.w / 2), -(box.y + box.h / 2));
-  productCard(ctx, img, box, { tilt: Math.sin(t * 0.7 + 1) * 0.012, lift: floatLift, accent: spec.accent });
-  lightSweep(ctx, seg(t, 0.3, MOTION.sweepSec), box);
-  ctx.restore();
+  if (spec.cutout) {
+    // ASYMMETRIC COMPOSITION (Creatify): cutout LEFT, feature chips RIGHT
+    // with drawing connector lines.
+    drawHeroCutout(ctx, spec, t, dur, { cx: 372, cy: 975, maxW: 640, maxH: 720 });
+    if (spec.callouts && spec.callouts.length) drawCalloutChips(ctx, spec, t, { x: 574, y: 540, w: 434 }, 400, 900);
+  } else {
+    const u = seg(t, 0, 0.46);
+    const z = lerp(1.14, 1, easeOutQuint(u));
+    const push = 1 + MOTION.pushIn * 1.25 * (t / dur);
+    const floatLift = Math.sin((T(spec, t) * Math.PI * 2) / MOTION.floatPeriod) * MOTION.floatAmp;
 
-  // Benefit callouts in a glass panel.
-  if (spec.callouts && spec.callouts.length) {
-    calloutPanel(ctx, spec.callouts, W / 2, 1238, TYPE.highlightSize, t, 0.2, spec.accent);
+    ctx.save();
+    ctx.translate(box.x + box.w / 2, box.y + box.h / 2);
+    ctx.scale(z * push, z * push);
+    ctx.translate(-(box.x + box.w / 2), -(box.y + box.h / 2));
+    productCard(ctx, img, box, { tilt: Math.sin(t * 0.7 + 1) * 0.012, lift: floatLift, accent: spec.accent });
+    lightSweep(ctx, seg(t, 0.3, MOTION.sweepSec), box);
+    ctx.restore();
+
+    if (spec.callouts && spec.callouts.length) {
+      calloutPanel(ctx, spec.callouts, W / 2, 1238, TYPE.highlightSize, t, 0.2, spec.accent);
+    }
   }
   if (spec.badge) badgePill(ctx, spec.badge, W / 2, 1532, t, 0.5, spec.accent);
+  if (spec.badge) snapBurst(ctx, W / 2, 1532, t, 0.5, spec.accent);
+}
+
+/** Feature chips + self-drawing connector lines (the Creatify ad move). */
+function drawCalloutChips(
+  ctx: SKRSContext2D,
+  spec: MotionSceneSpec,
+  t: number,
+  lay: { x: number; y: number; w: number },
+  anchorX: number,
+  anchorY: number,
+): void {
+  const lines = spec.callouts!;
+  const chipH = 96;
+  const gap = 58;
+  for (let i = 0; i < lines.length; i++) {
+    const cu = seg(t, 0.22 + i * 0.16, 0.42);
+    if (cu <= 0) continue;
+    const e = easeOutQuint(cu);
+    const cy = lay.y + i * (chipH + gap) + chipH / 2;
+    const cx0 = lay.x + lay.w / 2;
+    const slideX = lerp(90, 0, e);
+
+    // Connector line: chip edge → product anchor, drawn progressively.
+    const lineU = seg(t, 0.3 + i * 0.16, 0.5);
+    if (lineU > 0) {
+      const sx = lay.x - 6 + slideX;
+      const sy = cy;
+      const mx = (sx + anchorX) / 2 + 26;
+      const my = (sy + anchorY) / 2 - 90 + i * 46;
+      ctx.save();
+      ctx.strokeStyle = hexA(spec.accent, 0.85);
+      ctx.lineWidth = 4.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      const steps = 26;
+      for (let s = 0; s <= steps * easeOutQuint(lineU); s++) {
+        const k = s / steps;
+        const x = (1 - k) * (1 - k) * sx + 2 * (1 - k) * k * mx + k * k * anchorX;
+        const y = (1 - k) * (1 - k) * sy + 2 * (1 - k) * k * my + k * k * anchorY;
+        if (s === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+      // endpoint dot
+      const k = easeOutQuint(lineU);
+      const ex = (1 - k) * (1 - k) * sx + 2 * (1 - k) * k * mx + k * k * anchorX;
+      const ey = (1 - k) * (1 - k) * sy + 2 * (1 - k) * k * my + k * k * anchorY;
+      ctx.fillStyle = spec.accent;
+      ctx.beginPath();
+      ctx.arc(ex, ey, 9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Chip pill sliding in from the right.
+    ctx.save();
+    ctx.translate(slideX, 0);
+    ctx.globalAlpha = clamp(cu * 1.6, 0, 1);
+    ctx.font = bodyFont(36, 500);
+    const tw = ctx.measureText(lines[i]).width;
+    const pad = 34;
+    const bw = tw + pad * 2 + 18;
+    roundRectPath(ctx, lay.x + lay.w - bw, cy - chipH / 2, bw, chipH, chipH / 2);
+    ctx.fillStyle = 'rgba(12,16,38,0.82)';
+    ctx.fill();
+    ctx.strokeStyle = hexA(spec.accent, 0.75);
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    // accent dot
+    ctx.fillStyle = spec.accent;
+    ctx.beginPath();
+    ctx.arc(lay.x + lay.w - bw + 30, cy, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = PALETTE.text;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(lines[i], lay.x + lay.w - bw + 52, cy + 1);
+    ctx.restore();
+  }
+}
+
+/** CapCut micro-effect: a glint band sweeping across the finished headline. */
+function textShine(
+  ctx: SKRSContext2D,
+  lines: string[],
+  cx: number,
+  topY: number,
+  size: number,
+  t: number,
+  t0: number,
+  accent: string,
+): void {
+  const u = seg(t, t0, 0.55);
+  if (u <= 0 || u >= 1) return;
+  const lh = size * 1.06;
+  const totalH = lines.length * lh;
+  const x = lerp(cx - W * 0.55, cx + W * 0.55, easeInOutQuint(u));
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+  ctx.globalAlpha = 0.5 * Math.sin(Math.PI * u);
+  const g = ctx.createLinearGradient(x - 150, topY, x + 150, topY + totalH);
+  g.addColorStop(0, hexA(accent, 0));
+  g.addColorStop(0.5, 'rgba(255,255,255,0.55)');
+  g.addColorStop(1, hexA(accent, 0));
+  ctx.fillStyle = g;
+  ctx.fillRect(cx - W / 2, topY - 8, W, totalH + 16);
+  ctx.restore();
+}
+
+/** CapCut sticker burst: short rays flash out when a badge pops. */
+function snapBurst(ctx: SKRSContext2D, cx: number, cy: number, t: number, t0: number, accent: string): void {
+  const u = seg(t, t0, 0.28);
+  if (u <= 0 || u >= 1) return;
+  const e = easeOutCubic(u);
+  ctx.save();
+  ctx.globalAlpha = (1 - u) * 0.85;
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 5;
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 10; i++) {
+    const a = (Math.PI * 2 * i) / 10 + 0.31;
+    const r0 = lerp(58, 118, e);
+    const r1 = r0 + lerp(34, 8, e);
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0 * 0.72);
+    ctx.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1 * 0.72);
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 function drawEndcard(ctx: SKRSContext2D, spec: MotionSceneSpec, t: number, dur: number): void {

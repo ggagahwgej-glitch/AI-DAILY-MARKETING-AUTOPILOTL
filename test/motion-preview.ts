@@ -8,6 +8,7 @@ import path from 'node:path';
 import { createCanvas } from '@napi-rs/canvas';
 import { renderSceneFrame, compositeTransition, type MotionSceneSpec } from '../src/lib/video/motion/scenes';
 import { loadSceneImages } from '../src/lib/video/motion/engine';
+import { extractCutout } from '../src/lib/video/motion/cutout';
 import { registerMotionFonts } from '../src/lib/video/motion/fonts';
 import { W, H, accentFor, transitionFor } from '../src/lib/video/motion/stylePack';
 
@@ -25,25 +26,31 @@ async function main() {
   await fs.mkdir(outDir, { recursive: true });
 
   const imgs = await loadSceneImages([path.join(process.cwd(), STANDINS[1]), path.join(process.cwd(), STANDINS[0])]);
+  const cut1 = await extractCutout(path.join(process.cwd(), STANDINS[1]), path.join(process.cwd(), 'data', 'cutouts'));
+  const cut2 = await extractCutout(path.join(process.cwd(), STANDINS[0]), path.join(process.cwd(), 'data', 'cutouts'));
+  const cutImgs = await loadSceneImages([cut1, cut2]);
   const brand = 'Machiavelli';
 
   const hook: MotionSceneSpec = {
     kind: 'hook', durationSec: 2.68, title: "Today's 5 Finds",
     sub: '5 live picks · curated from verified 4★+ reviews',
-    images: imgs, accent: accentFor(0), brand, clock: 0,
+    images: imgs, cutout: cutImgs[0], camera: 'crashZoom',
+    accent: accentFor(0), brand, clock: 0,
   };
   const pA: MotionSceneSpec = {
     kind: 'productA', durationSec: 2.14,
     title: 'Fossil CH2600 Black Dial Watch',
     badge: '★ 4.6 • ₹6,122',
-    images: imgs, accent: accentFor(1), brand, clock: 2.68,
+    images: imgs, cutout: cutImgs[0], camera: 'orbit',
+    accent: accentFor(1), brand, clock: 2.68,
   };
   const pB: MotionSceneSpec = {
     kind: 'productB', durationSec: 2.68,
     title: 'Fossil CH2600 Black Dial Watch',
     badge: '★ 4.6 • ₹6,122',
     callouts: ['Chronograph movement', 'Stainless steel case', '2-year warranty'],
-    images: imgs, accent: accentFor(1), brand, clock: 4.82,
+    images: imgs, cutout: cutImgs[0], camera: 'dollZoom',
+    accent: accentFor(1), brand, clock: 4.82,
   };
   const end: MotionSceneSpec = {
     kind: 'endcard', durationSec: 2.14, title: 'Shop Now',

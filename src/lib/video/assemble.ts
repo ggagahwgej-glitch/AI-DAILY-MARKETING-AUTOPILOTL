@@ -70,6 +70,8 @@ import { renderMotionClip, loadSceneImages } from './motion/engine';
 import { accentFor, transitionFor, TIMING, BEAT } from './motion/stylePack';
 import type { MotionSceneSpec } from './motion/scenes';
 import { wrapWords } from './motion/draw';
+import { extractCutout } from './motion/cutout';
+import { camFor } from './motion/camera';
 
 function escDrawText(text: string): string {
   return text
@@ -589,6 +591,14 @@ export async function assembleVideo(
             ? 'productB'
             : 'productA';
         const productIdx = Math.max(0, Math.floor((i - 1) / 2));
+        // Title cards: the motion engine draws its own kinetic type — it needs
+        // the real product photo (or its cutout), not a pre-baked card PNG.
+        const heroImg = isTitleCard
+          ? (opts.sceneOverrides?.[i]?.imageAbsPath ?? (await cachedImagePath(product, 0)))
+          : imgPath;
+        // Photoroom-style cutout (cached, never fails hard — null = card mode).
+        const cutoutPath =
+          heroImg && !(isPoster && !isTitleCard) ? await extractCutout(heroImg, path.join(process.cwd(), 'data', 'cutouts')) : null;
         const spec: MotionSceneSpec = {
           kind,
           durationSec: dur,
@@ -596,7 +606,9 @@ export async function assembleVideo(
           sub: kind === 'hook' || kind === 'loop' ? hl ?? undefined : undefined,
           badge: price ?? undefined,
           callouts: kind === 'productB' && hl ? wrapWords(hl, 26).slice(0, 3) : undefined,
-          images: await loadSceneImages([imgPath, isPoster ? null : extraImg]),
+          images: await loadSceneImages([heroImg, isPoster ? null : extraImg]),
+          cutout: cutoutPath ? (await loadSceneImages([cutoutPath]))[0] : null,
+          camera: camFor(productIdx, kind === 'productB'),
           accent: accentFor(kind === 'hook' || kind === 'loop' ? 0 : productIdx),
           brand: config.name || 'Machiavelli',
           clock: motionClock,
