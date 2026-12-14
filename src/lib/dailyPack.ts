@@ -570,7 +570,10 @@ async function generatePackInner(
           const prod = sc.productId ? byId.get(sc.productId) : null;
           if (!prod || sc.titleCard) return null;
           const shot = sc.transition === 'cut' ? 1 : 0; // vary photo across the two shots
-          const img = await cachedImagePath(prod, shot);
+          // NEVER fall through to another product: prefer the varied shot, then
+          // the same product's first image. (A null here used to make the scene
+          // show product #0's photo — every B scene became the first product.)
+          const img = (await cachedImagePath(prod, shot)) ?? (await cachedImagePath(prod, 0));
           return img ? { imageAbsPath: img } : null;
         }),
       );
@@ -638,6 +641,7 @@ async function generatePackInner(
         subtitles: db0.settings.video.subtitles,
         sourceMode: 'product',
         sceneOverrides,
+        resolveProduct: (pid) => byId.get(pid),
         onProgress: (msg) =>
           persistPack((p) => {
             p.progress = msg;

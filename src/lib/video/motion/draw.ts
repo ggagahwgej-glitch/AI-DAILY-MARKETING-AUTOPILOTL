@@ -415,6 +415,36 @@ export function brandChip(ctx: SKRSContext2D, brand: string, accent: string): vo
 }
 
 /** 5-point star drawn as a PATH — Anton/Poppins lack the ★ glyph (tofu). */
+/**
+ * Draw an image with a diagonal glint that ONLY lands on the image's own
+ * pixels (offscreen layer + source-atop). A plain source-atop over the live
+ * scene canvas would still paint the scene background — the glint must be
+ * composited against the image alone.
+ */
+export function drawImageWithGlint(
+  ctx: SKRSContext2D,
+  img: Image,
+  dx: number,
+  dy: number,
+  dw: number,
+  dh: number,
+  glintU: number,
+): void {
+  const lw = Math.max(1, Math.round(dw));
+  const lh = Math.max(1, Math.round(dh));
+  const layer = createCanvas(lw, lh);
+  const lctx = layer.getContext('2d');
+  lctx.drawImage(img, 0, 0, dw, dh);
+  const glint = lctx.createLinearGradient(0, 0, dw, dh * 0.35);
+  glint.addColorStop(0, 'rgba(255,255,255,0)');
+  glint.addColorStop(clamp(glintU, 0, 1), 'rgba(255,255,255,0.16)');
+  glint.addColorStop(1, 'rgba(255,255,255,0)');
+  lctx.globalCompositeOperation = 'source-atop';
+  lctx.fillStyle = glint;
+  lctx.fillRect(0, 0, dw, dh);
+  ctx.drawImage(layer as unknown as Image, dx, dy);
+}
+
 export function drawStar(ctx: SKRSContext2D, cx: number, cy: number, r: number, fill: string): void {
   ctx.save();
   ctx.fillStyle = fill;

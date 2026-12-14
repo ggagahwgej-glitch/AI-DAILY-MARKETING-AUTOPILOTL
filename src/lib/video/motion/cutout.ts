@@ -17,7 +17,7 @@ import crypto from 'crypto';
 import { createCanvas, loadImage, type Image } from '@napi-rs/canvas';
 
 const WORK_W = 480;
-const COVERAGE_MIN = 0.06; // <6% foreground = probably wiped the product
+const COVERAGE_MIN = 0.12; // <12% foreground = fragment/smear, not a product shot
 const COVERAGE_MAX = 0.94; // >94% = background not detected at all
 
 function colorDist(r1: number, g1: number, b1: number, r2: number, g2: number, b2: number): number {
@@ -79,48 +79,54 @@ export async function extractCutout(absPath: string, cacheDir: string): Promise<
     // ── 2. Neighbor-diffusion flood-fill from every border pixel ──
     // Each step compares to the DISCOVERING pixel (follows smooth gradients on
     // textured backgrounds) with a loose global gate toward the border median
-    // (stops the fill from wandering deep into the product).
-    const isBg = new Uint8Array(n);
-    const stack: number[] = [];
-    const T_LOCAL = 34;
-    const T_GLOBAL = Math.min(220, TH + 130);
-    const tryPush = (i: number, fromR: number, fromG: number, fromB: number) => {
-      if (isBg[i]) return;
-      const o = i * 4;
-      const r = px[o];
-      const g = px[o + 1];
-      const b = px[o + 2];
-      if (colorDist(r, g, b, fromR, fromG, fromB) <= T_LOCAL && colorDist(r, g, b, br, bg, bb) <= T_GLOBAL) {
-        isBg[i] = 1;
-        stack.push(i);
+    // (stops the fill from wandering deep into the product). Two passes:
+    // strict first, then a looser retry for stubborn textured backgrounds.
+    const runFill = (T_LOCAL: number, T_GLOBAL: number): { isBg: Uint8Array; removed: number } => {
+      const isBg = new Uint8Array(n);
+      const stack: number[] = [];
+      const tryPush = (i: number, fromR: number, fromG: number, fromB: number) => {
+        if (isBg[i]) return;
+        const o = i * 4;
+        const r = px[o];
+        const g = px[o + 1];
+        const b = px[o + 2];
+        if (colorDist(r, g, b, fromR, fromG, fromB) <= T_LOCAL && colorDist(r, g, b, br, bg, bb) <= T_GLOBAL) {
+          isBg[i] = 1;
+          stack.push(i);
+        }
+      };
+      for (let x = 0; x < w; x++) {
+        tryPush(x, br, bg, bb);
+        tryPush((h - 1) * w + x, br, bg, bb);
       }
+      for (let y = 0; y < h; y++) {
+        tryPush(y * w, br, bg, bb);
+        tryPush(y * w + (w - 1), br, bg, bb);
+      }
+      while (stack.length) {
+        const i = stack.pop()!;
+        const o = i * 4;
+        const r = px[o];
+        const g = px[o + 1];
+        const b = px[o + 2];
+        const x = i % w;
+        const y = (i / w) | 0;
+        if (x > 0) tryPush(i - 1, r, g, b);
+        if (x < w - 1) tryPush(i + 1, r, g, b);
+        if (y > 0) tryPush(i - w, r, g, b);
+        if (y < h - 1) tryPush(i + w, r, g, b);
+      }
+      let removed = 0;
+      for (let i = 0; i < n; i++) if (isBg[i]) removed++;
+      return { isBg, removed };
     };
-    for (let x = 0; x < w; x++) {
-      tryPush(x, br, bg, bb);
-      tryPush((h - 1) * w + x, br, bg, bb);
-    }
-    for (let y = 0; y < h; y++) {
-      tryPush(y * w, br, bg, bb);
-      tryPush(y * w + (w - 1), br, bg, bb);
-    }
-    while (stack.length) {
-      const i = stack.pop()!;
-      const o = i * 4;
-      const r = px[o];
-      const g = px[o + 1];
-      const b = px[o + 2];
-      const x = i % w;
-      const y = (i / w) | 0;
-      if (x > 0) tryPush(i - 1, r, g, b);
-      if (x < w - 1) tryPush(i + 1, r, g, b);
-      if (y > 0) tryPush(i - w, r, g, b);
-      if (y < h - 1) tryPush(i + w, r, g, b);
-    }
 
+    let { isBg, removed } = runFill(34, Math.min(220, TH + 130));
+    if (removed / n < 0.05) {
+      ({ isBg, removed } = runFill(52, 255));
+    }
     // If almost nothing matched the background model, extraction is unsafe.
-    let removed = 0;
-    for (let i = 0; i < n; i++) if (isBg[i]) removed++;
-    if (removed / n < 0.08) return null;
+    if (removed / n < 0.05) return null;
 
     // ── 3. Foreground = not bg; keep the LARGEST connected component ──
     const fg = new Uint8Array(n);
@@ -160,6 +166,71 @@ export async function extractCutout(absPath: string, cacheDir: string): Promise<
         bestLabel = labelCount;
       }
       labelCount++;
+    }
+
+    // ── 3b. Quality gate: reject slivers / partial fragments ──
+    // A real product silhouette fills a good share of its bounding box and
+    // dominates the foreground. Thin smears (e.g. one surviving strap) and
+    // scattered fragments fail this → fall back to card mode.
+    {
+      let minX = w;
+      let minY = h;
+      let maxX = -1;
+      let maxY = -1;
+      for (let i = 0; i < n; i++) {
+        if (label[i] !== bestLabel) continue;
+        const x = i % w;
+        const y = (i / w) | 0;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+      const bboxArea = Math.max(1, (maxX - minX + 1) * (maxY - minY + 1));
+      const bboxFill = bestSize / bboxArea;
+      const dominance = fgCount > 0 ? bestSize / fgCount : 0;
+      if (bboxFill < 0.22 || dominance < 0.35) return null;
+      // Erode-survival: two rounds of 4-neighbour erosion. A solid product
+      // keeps most of its core; a thin smear (e.g. a white product eaten off a
+      // white background) collapses. Rejects partial-remnant cutouts.
+      let core = new Uint8Array(n);
+      for (let i = 0; i < n; i++) if (label[i] === bestLabel) core[i] = 1;
+      for (let round = 0; round < 2; round++) {
+        const next = new Uint8Array(n);
+        for (let i = 0; i < n; i++) {
+          if (!core[i]) continue;
+          const x = i % w;
+          const y = (i / w) | 0;
+          if (x > 0 && x < w - 1 && y > 0 && y < h - 1 && core[i - 1] && core[i + 1] && core[i - w] && core[i + w]) {
+            next[i] = 1;
+          }
+        }
+        core = next;
+      }
+      let coreCount = 0;
+      for (let i = 0; i < n; i++) if (core[i]) coreCount++;
+      if (bestSize > 0 && coreCount / bestSize < 0.3) return null;
+      // Foreground/background similarity: a white product on a white (or
+      // near-white) background is the classic cutout killer — the fill eats the
+      // product and leaves a smear. If the kept product's average color is too
+      // close to the background median, fall back to card mode.
+      let sr = 0;
+      let sg = 0;
+      let sb = 0;
+      for (let i = 0; i < n; i++) {
+        if (label[i] !== bestLabel) continue;
+        const o = i * 4;
+        sr += px[o];
+        sg += px[o + 1];
+        sb += px[o + 2];
+      }
+      const fr = sr / Math.max(1, bestSize);
+      const fg2 = sg / Math.max(1, bestSize);
+      const fb = sb / Math.max(1, bestSize);
+      if (colorDist(fr, fg2, fb, br, bg, bb) < 48) return null;
+      if (process.env.CUTOUT_DEBUG) {
+        console.error(`[cutout] bboxFill=${bboxFill.toFixed(2)} dom=${dominance.toFixed(2)} core=${(coreCount / Math.max(1, bestSize)).toFixed(2)} fg=(${fr | 0},${fg2 | 0},${fb | 0}) bg=(${br},${bg},${bb}) dist=${colorDist(fr, fg2, fb, br, bg, bb) | 0} cov=${(coverage * 100) | 0}%`);
+      }
     }
 
     // ── 4. Alpha mask → erode (kills the white fringe) → feather → apply ──

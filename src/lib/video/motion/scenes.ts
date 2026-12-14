@@ -17,6 +17,7 @@ import {
   fitDisplay,
   wrapWords,
   fillStarText,
+  drawImageWithGlint,
   hexA,
   roundRectPath,
   type Box,
@@ -189,15 +190,8 @@ function drawHeroCutout(
   ctx.save();
   applyCam(ctx, cam, lay.cx, lay.cy);
   groundShadow(ctx, lay.cx, dy + dh + 26, dw * 0.92, 0.4);
-  ctx.drawImage(img, dx, dy, dw, dh);
-  // Top glint on the product — source-atop so it only lands on product pixels.
-  const glint = ctx.createLinearGradient(dx, dy, dx + dw, dy + dh * 0.35);
-  glint.addColorStop(0, 'rgba(255,255,255,0)');
-  glint.addColorStop(clamp(seg(t, 0.28, MOTION.sweepSec), 0, 1), 'rgba(255,255,255,0.16)');
-  glint.addColorStop(1, 'rgba(255,255,255,0)');
-  ctx.globalCompositeOperation = 'source-atop';
-  ctx.fillStyle = glint;
-  ctx.fillRect(dx, dy, dw, dh);
+  // Top glint on the product — composited on the image alone (no scene-bg leak).
+  drawImageWithGlint(ctx, img, dx, dy, dw, dh, seg(t, 0.28, MOTION.sweepSec));
   ctx.restore();
 }
 

@@ -494,6 +494,8 @@ interface AssembleOptions {
    * back to the normal product/poster source logic.
    */
   sceneOverrides?: ({ imageAbsPath?: string | null; isPoster?: boolean } | null | undefined)[];
+  /** Resolve a scene's productId to its product (multi-product packs). */
+  resolveProduct?: (productId: string) => Product | undefined;
   /** Called before each scene renders — lets the caller write progress + heartbeat. */
   onProgress?: (msg: string) => Promise<void> | void;
 }
@@ -537,7 +539,13 @@ export async function assembleVideo(
       // Alternate: product photos on even scenes, posters on odd scenes
       if (i % 2 === 1) return { imgPath: posters[Math.floor(i / 2) % posters.length], isPoster: true };
     }
-    return { imgPath: await cachedImagePath(product, i), isPoster: false };
+    // Per-scene product first (multi-product packs) — never leak product #0's
+    // photo into another product's scene when an override is missing.
+    const scenePid = (blueprint.scenes[i] as { productId?: string } | undefined)?.productId;
+    const sceneProduct = scenePid ? opts.resolveProduct?.(scenePid) : undefined;
+    const base = sceneProduct ?? product;
+    const n = Math.max(1, base.images?.length ?? 1);
+    return { imgPath: await cachedImagePath(base, i % n), isPoster: false };
   };
 
   const sceneFiles: string[] = [];
@@ -559,7 +567,7 @@ export async function assembleVideo(
     // storage): a killed lambda resumes from finished scenes instead of
     // re-rendering everything — this is what keeps the 300s budget safe.
     const clipKey = hashId(
-      `motion-v2|${scene.textOverlay ?? ''}|${(scene as { highlightText?: string }).highlightText ?? ''}|${(scene as { priceText?: string }).priceText ?? ''}|${dur}|${isTitleCard}|${path.basename(imgPath ?? 'none')}|${imgPath !== null && i % 5 === 3}`,
+      `motion-v3|${scene.textOverlay ?? ''}|${(scene as { highlightText?: string }).highlightText ?? ''}|${(scene as { priceText?: string }).priceText ?? ''}|${dur}|${isTitleCard}|${path.basename(imgPath ?? 'none')}|${imgPath !== null && i % 5 === 3}`,
     ).slice(0, 10);
     const clipRel = `videos/${opts.outDir}/sc_${String(i).padStart(2, '0')}_${clipKey}.mp4`;
     const sceneOut = path.join(VIDEO_DIR, ...clipRel.split('/'));
@@ -579,7 +587,9 @@ export async function assembleVideo(
     // ── PRO MOTION ENGINE: full motion-design frames (canvas → rawvideo) ──
     if (process.env.MOTION_ENGINE !== '0') {
       try {
-        const extraImg = await cachedImagePath(product, i + 1);
+        const scenePid = (scene as { productId?: string }).productId;
+        const sceneProduct = scenePid ? opts.resolveProduct?.(scenePid) : undefined;
+        const extraImg = await cachedImagePath(sceneProduct ?? product, 1);
         const isBridgeCard = isTitleCard && i === blueprint.scenes.length - 1;
         const hl = (scene as { highlightText?: string }).highlightText;
         const price = (scene as { priceText?: string }).priceText;
