@@ -1,13 +1,39 @@
 'use client';
 
 import Link from 'next/link';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useAppState, api, fileUrl, Card, StatusPill, Spinner, EmptyState } from '@/components/ui';
 
 export default function DashboardPage() {
   const { state, loading, refresh } = useAppState();
   const [busy, setBusy] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [mon, setMon] = useState<{
+    monitor?: { lastRunAt: string | null; lastStatus: string; feedCount: number; trackedCount: number };
+    events?: { at: string; type: string; productName: string; detail: string }[];
+  } | null>(null);
+  const [visits, setVisits] = useState<{
+    unique: number;
+    totalVisits: number;
+    lastAt: string | null;
+    recent: { at: string; vid: string }[];
+  } | null>(null);
+
+  // Visit ping (unique visitors) + store-monitor snapshot.
+  useEffect(() => {
+    const g = globalThis as typeof globalThis & { __mchVisitPinged?: boolean };
+    if (!g.__mchVisitPinged) {
+      g.__mchVisitPinged = true;
+      fetch('/api/visit', { credentials: 'same-origin' })
+        .then((r) => r.json())
+        .then((j) => setVisits({ unique: j.unique, totalVisits: j.totalVisits, lastAt: j.lastAt, recent: j.recent ?? [] }))
+        .catch(() => undefined);
+    }
+    fetch('/api/monitor')
+      .then((r) => r.json())
+      .then((j) => setMon({ monitor: j.monitor, events: j.events }))
+      .catch(() => undefined);
+  }, []);
 
   if (loading || !state) {
     return (
@@ -147,6 +173,71 @@ export default function DashboardPage() {
               )
             }
           />
+        )}
+      </Card>
+
+      {/* Agentic Machiavelli store monitor — what changed on the store, so the
+          next poster/video always builds from fresh product data. */}
+      <Card title="🛒 Machiavelli Monitor" subtitle="Agentic watch — new products, price & rating changes">
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusPill kind={mon?.monitor?.lastStatus === 'ok' ? 'ok' : 'idle'}>
+            {mon?.monitor?.lastStatus === 'ok' ? 'Store connected' : mon?.monitor?.lastStatus === 'unreachable' ? 'Feed unreachable' : 'Checking…'}
+          </StatusPill>
+          {mon?.monitor && (
+            <>
+              <StatusPill kind="ok">{mon.monitor.feedCount} on feed</StatusPill>
+              <StatusPill kind="idle">{mon.monitor.trackedCount} tracked</StatusPill>
+              <StatusPill kind="idle">
+                last check {mon.monitor.lastRunAt ? new Date(mon.monitor.lastRunAt).toLocaleString() : '—'}
+              </StatusPill>
+            </>
+          )}
+          <button
+            className="btn-ghost btn-sm"
+            disabled={busy !== null}
+            onClick={() => run('mon', () => api('/api/monitor?run=1', 'GET'))}
+          >
+            {busy === 'mon' ? 'Checking…' : '↻ Check now'}
+          </button>
+        </div>
+        <div className="mt-3 space-y-2">
+          {(mon?.events ?? []).slice(0, 4).map((e, i) => (
+            <div key={i} className="flex items-start gap-2 text-sm">
+              <StatusPill kind={e.type === 'added' ? 'ok' : 'idle'}>
+                {e.type === 'added' ? 'NEW' : e.type === 'updated' ? 'CHANGED' : 'OFF'}
+              </StatusPill>
+              <div>
+                <strong>{e.productName}</strong>
+                <span className="muted"> — {e.detail}</span>
+                <div className="muted text-xs">{new Date(e.at).toLocaleString()}</div>
+              </div>
+            </div>
+          ))}
+          {(mon?.events ?? []).length === 0 && (
+            <p className="muted text-sm">Koi change nahi — main store ko continuously monitor kar raha hoon. Naya product add ya price/rating badalte hi yahan dikhega.</p>
+          )}
+        </div>
+      </Card>
+
+      {/* Unique visitors — people counted ONCE, no matter how many times they
+          return. Repeat visits only bump the secondary total. */}
+      <Card title="👥 Visitors" subtitle="Unique log — ek insaan 10 baar aaye toh bhi count 1">
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusPill kind="ok">{visits ? `${visits.unique} unique` : '—'}</StatusPill>
+          <StatusPill kind="idle">{visits ? `${visits.totalVisits} total visits` : 'counting…'}</StatusPill>
+          <StatusPill kind="idle">
+            last visit {visits?.lastAt ? new Date(visits.lastAt).toLocaleString() : '—'}
+          </StatusPill>
+        </div>
+        {(visits?.recent ?? []).length > 0 && (
+          <div className="mt-3 space-y-1">
+            {(visits?.recent ?? []).slice(0, 4).map((v, i) => (
+              <div key={i} className="muted flex items-center gap-2 text-xs">
+                <span>#{v.vid}</span>
+                <span>{new Date(v.at).toLocaleString()}</span>
+              </div>
+            ))}
+          </div>
         )}
       </Card>
     </div>

@@ -2,7 +2,7 @@
 // Core domain types for the AI Daily Marketing Autopilot
 // ─────────────────────────────────────────────────────────────────────────────
 
-export type ScanMethod = 'api' | 'sitemap' | 'jsonld' | 'listing' | 'html' | 'manual';
+export type ScanMethod = 'api' | 'sitemap' | 'jsonld' | 'listing' | 'html' | 'manual' | 'monitor';
 
 export interface ScanSummary {
   at: string;
@@ -442,6 +442,39 @@ export interface DailyPack {
   heartbeatAt?: string | null;
 }
 
+/** A change the agentic Machiavelli monitor detected on the store feed. */
+export interface StoreEvent {
+  at: string;
+  type: 'added' | 'updated' | 'delisted';
+  productId: string;
+  productName: string;
+  detail: string;
+}
+
+export interface MonitorState {
+  lastRunAt: string | null;
+  lastStatus: 'ok' | 'unreachable' | 'never';
+  feedCount: number;
+  trackedCount: number;
+  added: number;
+  updated: number;
+}
+
+/** One dashboard visit (anonymised visitor id = first-party cookie uuid). */
+export interface VisitEvent {
+  at: string;
+  vid: string; // short anonymised id
+  path: string;
+}
+
+/** Unique-visitor stats — repeats by the same visitor NEVER inflate `unique`. */
+export interface VisitorStats {
+  visitorIds: string[]; // every distinct visitor, all time
+  totalVisits: number; // repeat visits counted here only
+  events: VisitEvent[]; // recent activity ("kab aaye") — pruned
+  updatedAt: string | null;
+}
+
 export interface Database {
   website: WebsiteConfig;
   products: Product[];
@@ -463,4 +496,9 @@ export interface Database {
   brainLog: BrainDecision[];
   memory: MarketingMemory;
   usage: Record<string, ProviderUsage>; // providerId -> usage counters
+  /** Agentic Machiavelli store monitor — recent change events (newest first). */
+  storeEvents?: StoreEvent[];
+  monitor?: MonitorState;
+  /** Unique visitor tracking (dashboard). */
+  visitors?: VisitorStats;
 }

@@ -6,6 +6,7 @@ import { resolveBgm } from './music/freeToUse';
 import { runFfmpeg } from './video/assemble';
 import { syncProductData, ratingPriceBadge } from './providers/storeSync';
 import { seedRatingFor } from './seed';
+import { runStoreMonitor } from './monitor';
 import { edgeTtsWithFallback } from './providers/edgeVoice';
 import { dejavuFontBuffer } from './fonts/dejavuB64';
 import {
@@ -409,6 +410,10 @@ async function generatePackInner(
   elapsed: () => number,
 ): Promise<DailyPack> {
   const db0 = await readDB();
+  // Agentic Machiavelli monitor: pick up new products + price/rating changes
+  // BEFORE anything renders, so posters and videos always use fresh store
+  // data. Never throws; throttled to one feed pass per 15 minutes.
+  await runStoreMonitor().catch(() => undefined);
   // Rating floor FIRST: the store feed publishes exact ratings ("4.5", "4.3",
   // …). Products that carry no rating yet get the store's own number (verbatim
   // seed data) — a badge must never show a generic "4+" while the site has a
