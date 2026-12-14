@@ -106,8 +106,12 @@ export async function syncProductData(products: Product[]): Promise<{ products: 
 
 /** "★ 4.8 • ₹626" — the exact-rating + exact-price badge used everywhere. */
 export function ratingPriceBadge(p: { rating?: string | null; price?: { value: string | null } | null }): string {
+  // Rating + price TOGETHER on every slide. When the store data has a real
+  // rating it is exact ("★ 4.4 • ₹626"); when the rating is genuinely absent
+  // the honest policy floor ("★ 4+") stands in — the pack's curation claim is
+  // verified 4★+ reviews, so no specific rating is ever faked.
   const parts: string[] = [];
-  if (p.rating) parts.push(`★ ${p.rating}`);
+  parts.push(p.rating ? `★ ${p.rating}` : '★ 4+');
   if (p.price?.value) parts.push(p.price.value);
   return parts.join(' • ');
 }

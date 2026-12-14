@@ -63,6 +63,14 @@ export function runFfmpeg(args: string[], timeoutMs = 150000): Promise<{ code: n
   });
 }
 
+// ── PRO MOTION ENGINE (v2) — canvas frame renderer with real motion design ──
+// (kinetic type, whip/zoomPunch/slideUp/glitch transitions, camera presets).
+// The legacy ffmpeg filter-chain path below stays as the graceful fallback.
+import { renderMotionClip, loadSceneImages } from './motion/engine';
+import { accentFor, transitionFor, TIMING, BEAT } from './motion/stylePack';
+import type { MotionSceneSpec } from './motion/scenes';
+import { wrapWords } from './motion/draw';
+
 function escDrawText(text: string): string {
   return text
     .replace(/\\/g, '\\\\')
@@ -531,6 +539,8 @@ export async function assembleVideo(
   };
 
   const sceneFiles: string[] = [];
+  const specChain: MotionSceneSpec[] = [];
+  let motionClock = 0;
   for (let i = 0; i < blueprint.scenes.length; i++) {
     const scene = blueprint.scenes[i];
     // Exact beat-synced length (scene durations are whole beats of the music).
@@ -547,7 +557,7 @@ export async function assembleVideo(
     // storage): a killed lambda resumes from finished scenes instead of
     // re-rendering everything — this is what keeps the 300s budget safe.
     const clipKey = hashId(
-      `${scene.textOverlay ?? ''}|${(scene as { highlightText?: string }).highlightText ?? ''}|${(scene as { priceText?: string }).priceText ?? ''}|${dur}|${isTitleCard}|${path.basename(imgPath ?? 'none')}|${imgPath !== null && i % 5 === 3}`,
+      `motion-v2|${scene.textOverlay ?? ''}|${(scene as { highlightText?: string }).highlightText ?? ''}|${(scene as { priceText?: string }).priceText ?? ''}|${dur}|${isTitleCard}|${path.basename(imgPath ?? 'none')}|${imgPath !== null && i % 5 === 3}`,
     ).slice(0, 10);
     const clipRel = `videos/${opts.outDir}/sc_${String(i).padStart(2, '0')}_${clipKey}.mp4`;
     const sceneOut = path.join(VIDEO_DIR, ...clipRel.split('/'));
@@ -562,6 +572,53 @@ export async function assembleVideo(
     const frames = Math.round(dur * FPS);
     if (opts.onProgress) {
       await opts.onProgress(`Video scene ${i + 1}/${blueprint.scenes.length + 2} render ho raha hai…`);
+    }
+
+    // ── PRO MOTION ENGINE: full motion-design frames (canvas → rawvideo) ──
+    if (process.env.MOTION_ENGINE !== '0') {
+      try {
+        const extraImg = await cachedImagePath(product, i + 1);
+        const isBridgeCard = isTitleCard && i === blueprint.scenes.length - 1;
+        const hl = (scene as { highlightText?: string }).highlightText;
+        const price = (scene as { priceText?: string }).priceText;
+        const kind: MotionSceneSpec['kind'] = isTitleCard
+          ? isBridgeCard
+            ? 'loop'
+            : 'hook'
+          : hl
+            ? 'productB'
+            : 'productA';
+        const productIdx = Math.max(0, Math.floor((i - 1) / 2));
+        const spec: MotionSceneSpec = {
+          kind,
+          durationSec: dur,
+          title: scene.textOverlay ?? '',
+          sub: kind === 'hook' || kind === 'loop' ? hl ?? undefined : undefined,
+          badge: price ?? undefined,
+          callouts: kind === 'productB' && hl ? wrapWords(hl, 26).slice(0, 3) : undefined,
+          images: await loadSceneImages([imgPath, isPoster ? null : extraImg]),
+          accent: accentFor(kind === 'hook' || kind === 'loop' ? 0 : productIdx),
+          brand: config.name || 'Machiavelli',
+          clock: motionClock,
+        };
+        motionClock += dur;
+        const prev = specChain.length > 0 ? specChain[specChain.length - 1] : null;
+        specChain.push(spec);
+        await renderMotionClip({
+          spec,
+          prevSpec: i > 0 ? prev : null,
+          transitionIn: i > 0 ? transitionFor(i) : null,
+          outPath: sceneOut,
+          ffmpeg,
+          posterMode: isPoster && !isTitleCard,
+        });
+        sceneFiles.push(sceneOut);
+        await persistDataFile(clipRel); // checkpoint: survives lambda kills + instance switches
+        logLines.push(`scene ${i + 1}/${blueprint.scenes.length} motion-rendered (${dur}s)`);
+        continue;
+      } catch (err) {
+        logLines.push(`motion engine scene ${i + 1} fallback: ${(err as Error).message.slice(0, 140)}`);
+      }
     }
 
     // Ken Burns-style motion via animated crop windows (fast, smooth, no zoompan):
@@ -668,34 +725,65 @@ export async function assembleVideo(
   }
 
   // ── End card scene ─────────────────────────────────────────────────────────
-  const endCardPng = path.join(workDir, 'endcard.png');
-  await renderEndCard(product, config, endCardPng);
   const endDur = 2.15; // 4 beats at 112 BPM — keep in sync with dailyPack's END_CARD_SEC
   const endOut = path.join(workDir, 'scene_end.mp4');
-  const endRes = await runFfmpeg([
-    '-y',
-    '-loop',
-    '1',
-    '-t',
-    String(endDur),
-    '-i',
-    endCardPng,
-    '-vf',
-    'scale=1080:1920,fade=t=in:st=0:d=0.3,eq=saturation=1.30:contrast=1.12:brightness=0.012,vignette=PI/5.5,noise=alls=5,format=yuv420p',
-    '-r',
-    String(FPS),
-    '-c:v',
-    'libx264',
-    '-preset',
-    'ultrafast',
-    '-crf',
-    '26',
-    '-an',
-    endOut,
-  ]);
-  if (endRes.code !== 0) throw new Error(`FFmpeg end card failed: ${endRes.stderr.slice(-400)}`);
+  let endcardDone = false;
+  if (process.env.MOTION_ENGINE !== '0') {
+    try {
+      const endSpec: MotionSceneSpec = {
+        kind: 'endcard',
+        durationSec: endDur,
+        title: 'Shop Now',
+        sub: `${config.name || 'Machiavelli'} · 5 live picks · verified 4★+`,
+        badge: '★ 4+ · Curated picks',
+        images: [],
+        accent: accentFor(0),
+        brand: config.name || 'Machiavelli',
+        clock: motionClock,
+      };
+      const prev = specChain.length > 0 ? specChain[specChain.length - 1] : null;
+      specChain.push(endSpec);
+      await renderMotionClip({
+        spec: endSpec,
+        prevSpec: prev,
+        transitionIn: transitionFor(blueprint.scenes.length),
+        outPath: endOut,
+        ffmpeg,
+      });
+      endcardDone = true;
+      logLines.push('CTA end card motion-rendered');
+    } catch (err) {
+      logLines.push(`motion endcard fallback: ${(err as Error).message.slice(0, 140)}`);
+    }
+  }
+  if (!endcardDone) {
+    const endCardPng = path.join(workDir, 'endcard.png');
+    await renderEndCard(product, config, endCardPng);
+    const endRes = await runFfmpeg([
+      '-y',
+      '-loop',
+      '1',
+      '-t',
+      String(endDur),
+      '-i',
+      endCardPng,
+      '-vf',
+      'scale=1080:1920,fade=t=in:st=0:d=0.3,eq=saturation=1.30:contrast=1.12:brightness=0.012,vignette=PI/5.5,noise=alls=5,format=yuv420p',
+      '-r',
+      String(FPS),
+      '-c:v',
+      'libx264',
+      '-preset',
+      'ultrafast',
+      '-crf',
+      '26',
+      '-an',
+      endOut,
+    ]);
+    if (endRes.code !== 0) throw new Error(`FFmpeg end card failed: ${endRes.stderr.slice(-400)}`);
+    logLines.push('CTA end card rendered');
+  }
   sceneFiles.push(endOut);
-  logLines.push('CTA end card rendered');
 
   // A trailing title-card scene (loop bridge) must render AFTER the CTA end
   // card so the final frame flows straight back into the opening on auto-replay.

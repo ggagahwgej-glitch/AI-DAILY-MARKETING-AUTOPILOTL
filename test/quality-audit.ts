@@ -134,18 +134,34 @@ async function main() {
   const ext = await textExtent(hookPng, 380, 900);
   check('title margins', ext.minX >= 40 && ext.maxX <= 1040, `text spans x=${ext.minX}..${ext.maxX} (want 40..1040)`);
 
-  // ── 2. Cut-on-beat: hook→p1 boundary at t=1.608 (3 beats) ──
-  const cutT = 1.607;
+  // ── 2. Cut-on-beat: hook→p1 boundary at 5 beats (t=2.679). The motion
+  // engine lands a PRO TRANSITION there (whip/zoomPunch ~0.24s) instead of a
+  // hard cut — so punch = the shot must change decisively within the short
+  // window AND the change must be fast (max adjacent-frame delta, not a fade).
+  const cutT = 2.679;
   const [before, after] = [path.join(outDir, 'cut_b.png'), path.join(outDir, 'cut_a.png')];
-  await frame(video, cutT - 0.08, before);
-  await frame(video, cutT + 0.08, after);
-  const cutDiff = await meanDiff(before, after);
-  check('cut lands on beat', cutDiff > 28, `frame delta across hook→product cut = ${cutDiff.toFixed(1)} (want >28 = hard cut)`);
+  await frame(video, cutT - 0.3, before);
+  await frame(video, cutT + 0.3, after);
+  const shotDiff = await meanDiff(before, after);
+  let maxAdj = 0;
+  let prevP = path.join(outDir, 'cut_p0.png');
+  await frame(video, cutT - 0.12, prevP);
+  for (const dt of [-0.04, 0.04, 0.12, 0.2]) {
+    const p = path.join(outDir, `cut_p${dt}.png`);
+    await frame(video, cutT + dt, p);
+    maxAdj = Math.max(maxAdj, await meanDiff(prevP, p));
+    prevP = p;
+  }
+  check(
+    'cut lands on beat',
+    shotDiff > 28 && maxAdj > 10,
+    `shot change across transition = ${shotDiff.toFixed(1)} (want >28), punch = max adjacent ${maxAdj.toFixed(1)} (want >10)`,
+  );
 
-  // ── 3. Motion inside a hold (product 2 detail beat ≈ 6.0–8.1) ──
+  // ── 3. Motion inside ONE shot (product 1 detail beat ≈ 4.9–7.4) ──
   const [m1, m2] = [path.join(outDir, 'mot1.png'), path.join(outDir, 'mot2.png')];
-  await frame(video, 6.2, m1);
-  await frame(video, 7.8, m2);
+  await frame(video, 5.3, m1);
+  await frame(video, 7.1, m2);
   const motDiff = await meanDiff(m1, m2);
   check('motion present', motDiff > 1.2, `motion delta within one shot = ${motDiff.toFixed(2)} (want >1.2 = moving, <28 = same shot)`);
 

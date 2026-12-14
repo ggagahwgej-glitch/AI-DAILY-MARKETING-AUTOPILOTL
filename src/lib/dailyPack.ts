@@ -169,23 +169,25 @@ function buildPackBlueprint(products: Product[], siteName: string): VideoBluepri
   const hookSub = `${products.length} live picks · curated from verified 4★+ reviews`;
 
   scenes.push(
-    mk(beat(3), `Today's 5 Finds`, `Hook title card — bold type on gradient`, {
+    mk(beat(5), `Today's 5 Finds`, `Hook title card — bold type on gradient`, {
       titleCard: true,
       highlightText: hookSub,
       transition: 'fade',
     }),
   );
-  products.forEach((p, pi) => {
+  products.forEach((p) => {
     const highlight = (p.highlights?.[0] ?? p.description ?? '').replace(/\s+/g, ' ').trim();
-    // Opening product lands quick (fast-rhythm zone), later ones hold for reading.
+    // Locked 30.0s shape: 5 + 5×(4+5) + 2 beats = 52 beats (27.86s) + the
+    // 2.15s CTA end card = 30.0s exactly. Name+price 4 beats, benefit 5.
     scenes.push(
-      mk(beat(pi === 0 ? 2 : 3), shortName(p.name, 42), `Real product photo showcase: ${p.name}`, {
+      mk(beat(4), shortName(p.name, 42), `Real product photo showcase: ${p.name}`, {
         productId: p.id,
         priceText: ratingPriceBadge(p) || '4★+ curated', // exact "★ 4.8 • ₹999" from the store source
         transition: 'fade',
       }),
-      mk(beat(pi === 0 ? 3 : 4), shortName(p.name, 42), `Real product photo detail: ${p.name}`, {
+      mk(beat(5), shortName(p.name, 42), `Real product photo detail: ${p.name}`, {
         productId: p.id,
+        priceText: ratingPriceBadge(p) || '4★+ curated', // badge on EVERY slide (task 11 #2)
         highlightText: shortName(highlight, 64) || undefined,
         transition: 'cut',
       }),
