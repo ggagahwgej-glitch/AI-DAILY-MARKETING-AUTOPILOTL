@@ -150,13 +150,19 @@ export async function runStoreMonitor(force = false): Promise<{
         fresh.id = id;
         touched.set(id, fresh);
         added++;
-        newEvents.push({
-          at: now,
-          type: 'added',
-          productId: id,
-          productName: fresh.name,
-          detail: `new product live on the store${fresh.price?.value ? ` · ${fresh.price.value}` : ''}${fresh.rating ? ` · ★ ${fresh.rating}` : ''}`,
-        });
+        // Same event never recorded twice (concurrent monitor passes race).
+        const dupAdd = (db0.storeEvents ?? []).some(
+          (e) => e.type === 'added' && e.productId === id && Date.now() - new Date(e.at).getTime() < 3600 * 1000,
+        );
+        if (!dupAdd) {
+          newEvents.push({
+            at: now,
+            type: 'added',
+            productId: id,
+            productName: fresh.name,
+            detail: `new product live on the store${fresh.price?.value ? ` · ${fresh.price.value}` : ''}${fresh.rating ? ` · ★ ${fresh.rating}` : ''}`,
+          });
+        }
         continue;
       }
       const detail = diffDetail(hit, item);
@@ -188,7 +194,10 @@ export async function runStoreMonitor(force = false): Promise<{
         touched.set(next.id, next);
         if (detail) {
           updated++;
-          newEvents.push({ at: now, type: 'updated', productId: next.id, productName: next.name, detail });
+          const dupUpd = (db0.storeEvents ?? []).some(
+            (e) => e.type === 'updated' && e.productId === next.id && Date.now() - new Date(e.at).getTime() < 3600 * 1000,
+          );
+          if (!dupUpd) newEvents.push({ at: now, type: 'updated', productId: next.id, productName: next.name, detail });
         }
       }
     }
