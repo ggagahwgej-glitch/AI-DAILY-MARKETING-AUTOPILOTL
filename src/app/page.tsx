@@ -222,7 +222,13 @@ export default function DashboardPage() {
           </button>
         </div>
         <div className="mt-3 space-y-2">
-          {(mon?.events ?? []).slice(0, 4).map((e, i) => (
+          {Array.from(
+            new Map(
+              (mon?.events ?? []).map((e) => [`${e.type}|${e.productName}|${e.detail}`, e] as const),
+            ).values(),
+          )
+            .slice(0, 4)
+            .map((e, i) => (
             <div key={i} className="flex items-start gap-2 text-sm">
               <StatusPill kind={e.type === 'added' ? 'ok' : 'idle'}>
                 {e.type === 'added' ? 'NEW' : e.type === 'updated' ? 'CHANGED' : 'OFF'}
