@@ -110,7 +110,7 @@ function defaultDB(): Database {
       instagram: {
         enabled: true,
         placements: { reel: true, story: true, post: true },
-        audioName: '',
+        audioName: 'Skins — KREZUS, Surreal_dvd',
       },
     },
     checklist: {

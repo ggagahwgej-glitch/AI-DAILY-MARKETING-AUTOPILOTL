@@ -24,7 +24,7 @@ export interface BgmResult {
   ext: 'mp3' | 'wav';
   /** attribution line for the social caption */
   credit: string;
-  source: 'freetouse-api' | 'local-bundle';
+  source: 'user-track' | 'freetouse-api' | 'local-bundle';
   title: string;
 }
 
@@ -105,11 +105,36 @@ export async function fetchFreeToUseTrack(): Promise<BgmResult | null> {
   }
 }
 
+/**
+ * The owner's DESIGNATED track (e.g. "Skins — KREZUS, Surreal_dvd") — any
+ * /public/music/ file named skins* or user-track*. When present it ALWAYS
+ * wins ("bas wahi music apply ho") and is excluded from the rotation.
+ */
+export async function designatedTrack(): Promise<BgmResult | null> {
+  try {
+    const files = (await fs.readdir(PUBLIC_MUSIC_DIR))
+      .filter((f) => /^(skins|user-track)/i.test(f) && /\.(mp3|wav)$/i.test(f))
+      .sort();
+    if (files.length === 0) return null;
+    const file = files[0];
+    const buffer = await fs.readFile(path.join(PUBLIC_MUSIC_DIR, file));
+    return {
+      buffer,
+      ext: /\.mp3$/i.test(file) ? 'mp3' : 'wav',
+      credit: /^skins/i.test(file) ? 'Music: Skins — KREZUS, Surreal_dvd' : `Music: ${file.replace(/\.\w+$/, '')}`,
+      source: 'user-track',
+      title: /^skins/i.test(file) ? 'Skins — KREZUS, Surreal_dvd' : file,
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** Read the rotating local royalty-free bundle track from /public/music/. */
 export async function localBundleTrack(date: string): Promise<BgmResult | null> {
   try {
     const files = (await fs.readdir(PUBLIC_MUSIC_DIR))
-      .filter((f) => /\.(mp3|wav)$/i.test(f))
+      .filter((f) => /\.(mp3|wav)$/i.test(f) && !/^(skins|user-track)/i.test(f))
       .sort();
     if (files.length === 0) return null;
     let h = 0;
@@ -128,7 +153,7 @@ export async function localBundleTrack(date: string): Promise<BgmResult | null> 
   }
 }
 
-/** API first, local bundle second. Never throws — null means "use synth bed". */
+/** Designated user track first, API second, local bundle third. Never throws — null means "use synth bed". */
 export async function resolveBgm(date: string): Promise<BgmResult | null> {
-  return (await fetchFreeToUseTrack()) ?? (await localBundleTrack(date));
+  return (await designatedTrack()) ?? (await fetchFreeToUseTrack()) ?? (await localBundleTrack(date));
 }

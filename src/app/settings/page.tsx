@@ -45,7 +45,7 @@ export default function SettingsPage() {
   if (loading || !state) return <div className="flex h-96 items-center justify-center"><Spinner label="Loading settings…" /></div>;
 
   const s = state.settings;
-  const igState = s.instagram ?? { enabled: true, placements: { reel: true, story: true, post: true }, audioName: '' };
+  const igState = s.instagram ?? { enabled: true, placements: { reel: true, story: true, post: true }, audioName: 'Skins — KREZUS, Surreal_dvd' };
 
   return (
     <div className="space-y-6 animate-fade-in">
@@ -291,13 +291,13 @@ export default function SettingsPage() {
                 </li>
                 <li>API Explorer me permissions chunein: <code>instagram_basic</code> + <code>instagram_content_publish</code> + <code>pages_read_engagement</code> → <strong>Generate access token</strong></li>
                 <li>Wahin <code>/me?fields=id,username</code> call karke apna <strong>user id</strong> note karein</li>
-                <li>Vercel → Project Settings → Environment Variables me <code>IG_ACCOUNTS</code> add karein:<br />
-                  <code className="block mt-1 whitespace-pre-wrap rounded bg-black/40 p-2 text-[10px]">{'[{"name":"VANTERA","userId":"<id>","token":"<token>"}, {"name":"…","userId":"…","token":"…"}]'}</code>
+                <li>Vercel → Project Settings → Environment Variables me <code>IG_ACCOUNTS</code> add karein (teen entries — ek per account):<br />
+                  <code className="block mt-1 whitespace-pre-wrap rounded bg-black/40 p-2 text-[10px]">{'[\n  {"name":"VANTERA","userId":"<id1>","token":"<token1>"},\n  {"name":"cheu6688","userId":"<id2>","token":"<token2>"},\n  {"name":"I\'M NOBODY","userId":"<id3>","token":"<token3>"}\n]'}</code>
                 </li>
                 <li>“Connection check” dabayein — green ho gaya toh bas! Roz khud publish hoga.</li>
               </ol>
               <div className="mt-2">
-                <strong className="text-gray-200">🎵 Music:</strong> Instagram ki licensed library (jaise “Skins”) API se attach nahi hoti (Meta ki limit). Uska audio file mujhe de doin — Voice Studio → Music slot me upload kar do, video me hi mix ho jayega aur har publish me wahi bajega. Reel me audio ka naam bhi set kar sakte hain (upar).
+                <strong className="text-gray-200">🎵 Music:</strong> “Skins” ka audio file video me embed hota hai (IG ki licensed library API se attach nahi hoti — Meta ki limit). File humein de dein — chat me attach kar dein ya Voice Studio → Music slot me upload kar dein; har publish me (reel/story/post) wahi bajega aur Reel me audio naam “Skins — KREZUS, Surreal_dvd” dikhega.
               </div>
             </div>
           </div>

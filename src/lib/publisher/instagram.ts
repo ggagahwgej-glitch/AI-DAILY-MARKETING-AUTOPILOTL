@@ -172,7 +172,7 @@ export async function publishDailyPack(opts: { force?: boolean } = {}): Promise<
   const db = await readDB();
   // Pre-existing databases have no instagram block — treat "missing" as
   // enabled with all placements (still a no-op until accounts are configured).
-  const settings = db.settings.instagram ?? { enabled: true, placements: { reel: true, story: true, post: true }, audioName: '' };
+  const settings = db.settings.instagram ?? { enabled: true, placements: { reel: true, story: true, post: true }, audioName: 'Skins — KREZUS, Surreal_dvd' };
   const placements = enabledPlacements(settings);
   if (placements.length === 0) return { skipped: 'instagram publishing disabled', results: [] };
 
