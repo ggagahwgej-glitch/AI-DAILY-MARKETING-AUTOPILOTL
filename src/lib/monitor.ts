@@ -38,10 +38,10 @@ function mapFeedProduct(item: StoreProduct, existingId?: string): Product {
     id: existingId ?? `mch-${slugify(name) || Date.now().toString(36)}`,
     name,
     url: item.link || item.url || '',
-    description: '',
+    description: item.details ?? '',
     price: priceVal ? { value: priceVal, currency: null } : null,
     category: item.category ?? null,
-    images: [],
+    images: feedImages(item),
     highlights: [],
     availability: null,
     brand: item.store ?? null,
@@ -52,6 +52,16 @@ function mapFeedProduct(item: StoreProduct, existingId?: string): Product {
     source: 'monitor',
     missing: [],
   } as unknown as Product;
+}
+
+const STORE_ORIGIN = 'https://machiavelli-in.vercel.app';
+
+/** Feed images may be absolute or store-relative ("/products/…") — normalize both. */
+function feedImages(item: StoreProduct): string[] {
+  return (item.images ?? [])
+    .filter((u): u is string => typeof u === 'string' && u.trim() !== '')
+    .map((u) => (u.startsWith('http') ? u : `${STORE_ORIGIN}${u.startsWith('/') ? '' : '/'}${u}`))
+    .slice(0, 6);
 }
 
 function diffDetail(p: Product, item: StoreProduct): string | null {
@@ -150,7 +160,10 @@ export async function runStoreMonitor(force = false): Promise<{
         continue;
       }
       const detail = diffDetail(hit, item);
-      if (detail) {
+      const feedImgs = feedImages(item);
+      const needsMedia = (hit.images?.length ?? 0) === 0 && feedImgs.length > 0;
+      const needsDesc = !hit.description && Boolean(item.details);
+      if (detail || needsMedia || needsDesc) {
         const feedPrice =
           item.price && String(item.price).trim()
             ? String(item.price).trim()
@@ -165,11 +178,18 @@ export async function runStoreMonitor(force = false): Promise<{
           ...hit,
           price: feedPrice ? { value: feedPrice, currency: null } : hit.price,
           rating: feedRating,
+          // Backfill media/description silently — a product without images can
+          // never be selected (eligibility gate), so this matters more than the
+          // cosmetic diff detail.
+          images: (hit.images?.length ?? 0) > 0 ? hit.images : feedImgs,
+          description: hit.description || item.details || '',
           scrapedAt: now,
         };
         touched.set(next.id, next);
-        updated++;
-        newEvents.push({ at: now, type: 'updated', productId: next.id, productName: next.name, detail });
+        if (detail) {
+          updated++;
+          newEvents.push({ at: now, type: 'updated', productId: next.id, productName: next.name, detail });
+        }
       }
     }
 

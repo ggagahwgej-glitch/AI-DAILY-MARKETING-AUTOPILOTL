@@ -497,6 +497,8 @@ interface AssembleOptions {
   sceneOverrides?: ({ imageAbsPath?: string | null; isPoster?: boolean } | null | undefined)[];
   /** Resolve a scene's productId to its product (multi-product packs). */
   resolveProduct?: (productId: string) => Product | undefined;
+  /** Tiny BGM attribution line on the end card (replaces removed caption credits). */
+  endCardCredit?: string | null;
   /** Called before each scene renders — lets the caller write progress + heartbeat. */
   onProgress?: (msg: string) => Promise<void> | void;
 }
@@ -761,6 +763,7 @@ export async function assembleVideo(
         sub: `${config.name || 'Machiavelli'} · 5 live picks · verified 4★+`,
         badge: '★ 4+ · Curated picks',
         url: siteUrl,
+        credit: opts.endCardCredit ?? undefined,
         images: [],
         accent: accentFor(0),
         brand: config.name || 'Machiavelli',

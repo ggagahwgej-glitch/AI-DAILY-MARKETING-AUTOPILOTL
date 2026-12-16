@@ -51,19 +51,6 @@ export async function GET(req: NextRequest) {
         /* skip missing */
       }
     }
-    // Captions as a plain-text sheet inside the ZIP too.
-    const sheet = cur.items
-      .map((it, i) => {
-        const caps = it.captionVariants
-          .map((v, vi) => `\n  Caption ${vi + 1} (${v.style}):\n    ${v.caption}\n    CTA: ${v.cta}\n    ${v.hashtags.join(' ')}`)
-          .join('\n');
-        return `${i + 1}. ${it.productName}\n   Buy: ${it.productUrl}${caps}`;
-      })
-      .join('\n\n');
-    entries.push({
-      name: `captions/captions-${cur.date}.txt`,
-      data: Buffer.from(`Daily Content Pack — ${cur.date}\n${'='.repeat(50)}\n\n${sheet}\n`),
-    });
     const zip = buildZip(entries);
     return new Response(new Uint8Array(zip), {
       headers: {

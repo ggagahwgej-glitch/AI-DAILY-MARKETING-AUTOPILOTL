@@ -6,8 +6,6 @@ import { useAppState, api, Card, Field, Toggle, Spinner, StatusPill } from '@/co
 const AUTO_ITEMS = [
   { key: 'websiteScan', label: 'Daily website product scan', desc: 'Discover new products automatically' },
   { key: 'productSelection', label: 'Daily product recommendation', desc: 'AI selects one product per day' },
-  { key: 'autoCaption', label: 'Automatic caption generation', desc: 'Draft 3 caption variations' },
-  { key: 'autoPoster', label: 'Automatic poster generation', desc: 'Render poster set from real product images' },
   { key: 'autoVideoBlueprint', label: 'Automatic video blueprint', desc: 'Scene plan ready for review' },
   { key: 'autoContent', label: 'Full automatic content generation', desc: 'Everything above, in one daily run' },
 ] as const;
@@ -92,89 +90,8 @@ export default function SettingsPage() {
                 </button>
               </div>
             </Field>
-            <div className="mt-4">
-              <Field label="Default poster style">
-                <select
-                  className="input"
-                  value={s.defaultPosterStyle}
-                  onChange={async (e) => {
-                    await api('/api/settings', 'PUT', { defaultPosterStyle: e.target.value });
-                    await refresh();
-                  }}
-                >
-                  {['minimal', 'modern', 'premium', 'lifestyle', 'bold', 'clean'].map((st) => (
-                    <option key={st} value={st}>{st}</option>
-                  ))}
-                </select>
-              </Field>
-            </div>
-            <div className="mt-4">
-              <Field label="Caption tone" hint="Used by caption generation.">
-                <input
-                  className="input"
-                  defaultValue={s.captionTone}
-                  onBlur={async (e) => {
-                    await api('/api/settings', 'PUT', { captionTone: e.target.value });
-                    await refresh();
-                  }}
-                />
-              </Field>
-            </div>
           </Card>
 
-          <Card title="Automation Endpoint (for cron / schedulers)">
-            <p className="muted mb-3">
-              Point a cron service (e.g. Vercel Cron, cron-job.org, GitHub Actions) at this URL once per day to run the workflow automatically:
-            </p>
-            <div className="flex gap-2">
-              <input
-                className="input font-mono text-xs"
-                readOnly
-                value={
-                  typeof window !== 'undefined'
-                    ? `${window.location.origin}/api/automation?secret=${secret || '••••••••'}`
-                    : '/api/automation?secret=...'
-                }
-              />
-              <button
-                className="btn-ghost whitespace-nowrap"
-                onClick={() => {
-                  setSecret(s.automationSecret);
-                  setToast('Secret revealed — copy it now; it is shown only in this session.');
-                }}
-              >
-                Reveal
-              </button>
-            </div>
-            <div className="mt-3 flex items-center gap-2">
-              <button
-                className="btn-primary"
-                disabled={busy !== null}
-                onClick={async () => {
-                  setBusy('run');
-                  const res = await api('/api/automation', 'POST', { trigger: 'manual' });
-                  setLastReport(res.report as { steps: { step: string; ok: boolean; detail: string }[]; publicationBlocked: string });
-                  setToast('Automation run complete');
-                  await refresh();
-                  setBusy(null);
-                }}
-              >
-                {busy === 'run' ? <Spinner label="Running…" /> : '▶ Run workflow now'}
-              </button>
-              <StatusPill kind="idle">Last run: {s.lastAutomationRun ? new Date(s.lastAutomationRun).toLocaleString() : 'never'}</StatusPill>
-            </div>
-            {lastReport && (
-              <div className="mt-4 space-y-1.5">
-                {lastReport.steps.map((st, i) => (
-                  <div key={i} className="flex items-center gap-2 text-xs">
-                    <StatusPill kind={st.ok ? 'ok' : 'err'}>{st.step}</StatusPill>
-                    <span className="text-gray-400">{st.detail}</span>
-                  </div>
-                ))}
-                <div className="rounded-lg bg-white/[0.03] p-2 text-[11px] text-gray-500">{lastReport.publicationBlocked}</div>
-              </div>
-            )}
-          </Card>
         </div>
       </div>
 
@@ -197,15 +114,13 @@ export default function SettingsPage() {
           <Field label="Video source" hint="Which visuals become the video scenes">
             <select
               className="input"
-              value={s.video.sourceMode ?? 'mixed'}
+              value={s.video.sourceMode ?? 'product'}
               onChange={async (e) => {
                 await api('/api/settings', 'PUT', { video: { sourceMode: e.target.value } });
                 await refresh();
               }}
             >
-              <option value="mixed">mixed — product photos + posters</option>
               <option value="product">product photos only</option>
-              <option value="posters">posters only (poster-to-video)</option>
             </select>
           </Field>
           <Field label="Video duration">

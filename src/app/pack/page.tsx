@@ -29,7 +29,6 @@ export default function PackPage() {
   const [pack, setPack] = useState<Pack | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [copied, setCopied] = useState<string | null>(null);
   const startedRef = useRef(false);
   const attemptsRef = useRef(0);
 
@@ -119,7 +118,7 @@ export default function PackPage() {
   }, [loading, busy, pack?.status, pack?.heartbeatAt, ensure]);
 
   const ready = pack?.status === 'ready';
-  const hasDeliverables = Boolean(pack && (ready || pack.items?.some((i) => i.posterRelPath)));
+  const hasDeliverables = Boolean(pack && (ready || pack.items?.length));
   const file = (kind: string, extra = '') => `/api/pack/file?kind=${kind}${extra}`;
 
   return (
@@ -130,7 +129,7 @@ export default function PackPage() {
             📦 Aaj ka <span className="gradient-text">Pack</span>
           </h1>
           <p className="muted mt-1">
-            Roz subah 7 baje se pehle ready — AI khud 5 products chunta hai, video + posters + captions PDF banata hai.{' '}
+            Roz subah 7 baje se pehle ready — AI khud 5 products chunta hai, video banata hai.{' '}
             <span className="text-mint">Aap sirf download karein.</span>
           </p>
         </div>
@@ -148,7 +147,7 @@ export default function PackPage() {
           <div>
             <div className="font-semibold">{pack?.progress || 'Pack ban raha hai…'}</div>
             <div className="muted text-xs">
-              5 posters + captions + voiceover + combined video + PDF — 2-3 minute. Yeh page khud refresh hota rahega,
+              Combined video + voiceover — 2-3 minute. Yeh page khud refresh hota rahega,
               aur agar beech mein ruk jaye toh khud resume hoga.
             </div>
           </div>
@@ -168,7 +167,7 @@ export default function PackPage() {
       {hasDeliverables && pack && (
         <>
           {/* Downloads */}
-          <div className="grid gap-4 sm:grid-cols-3">
+          <div className="grid gap-4 sm:grid-cols-2">
             {pack.videoRelPath ? (
               <a className="card btn-primary flex flex-col items-center gap-2 py-6 text-center" href={file('video')}>
                 <span className="text-3xl">🎬</span>
@@ -182,85 +181,27 @@ export default function PackPage() {
               <div className="card flex flex-col items-center gap-2 py-6 text-center">
                 <span className="text-3xl">🎬</span>
                 <span className="font-semibold text-gray-400">Video ban raha hai…</span>
-                <span className="text-xs text-gray-500">posters + PDF neeche ready hain</span>
+                <span className="text-xs text-gray-500">auto-retry ke saath ban jayega</span>
               </div>
-            )}
-            {pack.pdfRelPath && (
-              <a className="card btn-primary flex flex-col items-center gap-2 py-6 text-center" href={file('pdf')}>
-                <span className="text-3xl">📄</span>
-                <span className="font-semibold">Captions PDF</span>
-                <span className="text-xs opacity-80">kya likhna hai + hashtags — sab ek PDF mein</span>
-              </a>
             )}
             <a className="card btn-ghost flex flex-col items-center gap-2 py-6 text-center" href="/api/pack?format=zip">
               <span className="text-3xl">🗂</span>
               <span className="font-semibold">Download All (ZIP)</span>
-              <span className="text-xs opacity-80">video + 5 posters + PDF ek saath</span>
+              <span className="text-xs opacity-80">video + voiceover ek saath</span>
             </a>
           </div>
 
-          {/* Posters */}
-          <Card title="5 Posters" subtitle="Ek per product — download karke post karein">
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-              {pack.items.map((it) =>
-                it.posterRelPath ? (
-                  <a
-                    key={it.productId}
-                    href={file('poster', `&productId=${encodeURIComponent(it.productId)}`)}
-                    className="group rounded-xl border border-white/10 p-2 transition hover:border-accent/50"
-                  >
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={file('poster', `&productId=${encodeURIComponent(it.productId)}&inline=1`)}
-                      alt={it.productName}
-                      className="w-full rounded-lg"
-                      loading="lazy"
-                    />
-                    <div className="mt-1.5 line-clamp-2 text-[11px] text-gray-300 group-hover:text-white">{it.productName}</div>
-                    <div className="mt-0.5 text-[10px] text-mint">↓ download poster</div>
-                  </a>
-                ) : (
-                  <div key={it.productId} className="rounded-xl border border-white/10 p-2 text-[11px] text-gray-500">
-                    {it.productName}
-                  </div>
-                ),
-              )}
-            </div>
-          </Card>
-
-          {/* Captions preview */}
-          <Card title="Captions & Hashtags" subtitle="PDF mein yahi content milega — copy bhi kar sakte hain">
-            <div className="space-y-4">
+          {/* Today's picks — simple list (posters/captions removed on request) */}
+          <Card title="Aaj ke 5 Products" subtitle="AI ne chune — video inhi par bana hai">
+            <div className="space-y-2">
               {pack.items.map((it, idx) => (
-                <div key={it.productId} className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-sm font-semibold text-white">
-                      {idx + 1}. {it.productName}
-                    </div>
-                    <a className="text-xs text-mint underline" href={it.productUrl} target="_blank" rel="noreferrer">
-                      buy link →
-                    </a>
+                <div key={it.productId} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-white/[0.02] px-4 py-2.5">
+                  <div className="text-sm text-white">
+                    {idx + 1}. {it.productName}
                   </div>
-                  <div className="mt-3 space-y-3">
-                    {it.captionVariants.map((v, vi) => (
-                      <div key={vi} className="rounded-lg bg-white/[0.03] p-3">
-                        <div className="text-[10px] uppercase tracking-wide text-gray-500">Caption {vi + 1} · {v.style}</div>
-                        <div className="mt-1 whitespace-pre-wrap text-xs text-gray-200">{v.caption}</div>
-                        {v.cta && <div className="mt-1 text-[11px] text-gray-400">CTA: {v.cta}</div>}
-                        {v.hashtags.length > 0 && <div className="mt-1 text-[11px] text-accent-glow">{v.hashtags.join(' ')}</div>}
-                        <button
-                          className="mt-2 rounded-lg border border-white/10 px-2.5 py-1 text-[10px] text-gray-300 hover:border-accent/50 hover:text-white"
-                          onClick={async () => {
-                            await navigator.clipboard.writeText(`${v.caption}\n\n${v.cta}\n\n${v.hashtags.join(' ')}`);
-                            setCopied(`${it.productId}-${vi}`);
-                            setTimeout(() => setCopied(null), 1500);
-                          }}
-                        >
-                          {copied === `${it.productId}-${vi}` ? '✓ copied' : 'copy'}
-                        </button>
-                      </div>
-                    ))}
-                  </div>
+                  <a className="text-xs text-mint underline" href={it.productUrl} target="_blank" rel="noreferrer">
+                    buy link →
+                  </a>
                 </div>
               ))}
             </div>
