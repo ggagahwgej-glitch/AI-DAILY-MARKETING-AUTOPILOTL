@@ -17,6 +17,7 @@ export default function DashboardPage() {
     totalVisits: number;
     lastAt: string | null;
     recent: { at: string; vid: string }[];
+    ownerExcluded?: boolean;
   } | null>(null);
 
   // Visit ping (unique visitors) + store-monitor snapshot.
@@ -26,7 +27,12 @@ export default function DashboardPage() {
       g.__mchVisitPinged = true;
       fetch('/api/visit', { credentials: 'same-origin' })
         .then((r) => r.json())
-        .then((j) => setVisits({ unique: j.unique, totalVisits: j.totalVisits, lastAt: j.lastAt, recent: j.recent ?? [] }))
+        .then((j) => setVisits({ unique: j.unique, totalVisits: j.totalVisits, lastAt: j.lastAt, recent: j.recent ?? [], ownerExcluded: Boolean(j.ownerExcluded) }))
+        .catch(() => undefined);
+    } else {
+      fetch('/api/visit', { credentials: 'same-origin' })
+        .then((r) => r.json())
+        .then((j) => { if (j.ok) setVisits({ unique: j.unique, totalVisits: j.totalVisits, lastAt: j.lastAt, recent: j.recent ?? [], ownerExcluded: Boolean(j.ownerExcluded) }); })
         .catch(() => undefined);
     }
     fetch('/api/monitor')
@@ -64,7 +70,7 @@ export default function DashboardPage() {
         </h1>
         <p className="muted mt-1">
           {new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })} ·
-          5 products, 1 video, posters + PDF — fully automatic
+          5 products, 1 video — fully automatic
         </p>
       </div>
 
@@ -120,9 +126,6 @@ export default function DashboardPage() {
                 <a href={fileUrl('/api/pack/file?kind=video')} className="btn-primary btn-sm" download>
                   ↓ Download Video
                 </a>
-                <a href={fileUrl('/api/pack/file?kind=pdf')} className="btn-ghost btn-sm" download>
-                  ↓ Download PDF
-                </a>
                 <button
                   className="btn-ghost btn-sm"
                   disabled={busy !== null}
@@ -130,7 +133,6 @@ export default function DashboardPage() {
                 >
                   {busy === 'gen' ? 'Generating…' : '↻ Generate / Refresh'}
                 </button>
-                <Link href="/creative" className="btn-ghost btn-sm">✎ Poster</Link>
                 <Link href="/video" className="btn-ghost btn-sm">▶ Video</Link>
                 <a href={product.url} target="_blank" rel="noreferrer" className="btn-ghost btn-sm">
                   View ↗
@@ -226,8 +228,22 @@ export default function DashboardPage() {
           <StatusPill kind="ok">{visits ? `${visits.unique} unique` : '—'}</StatusPill>
           <StatusPill kind="idle">{visits ? `${visits.totalVisits} total visits` : 'counting…'}</StatusPill>
           <StatusPill kind="idle">
+            {visits ? `${Math.max(0, visits.totalVisits - visits.unique)} returning` : '—'}
+          </StatusPill>
+          <StatusPill kind="idle">
             last visit {visits?.lastAt ? new Date(visits.lastAt).toLocaleString() : '—'}
           </StatusPill>
+          <button
+            className="btn-ghost btn-sm"
+            onClick={async () => {
+              await fetch(`/api/visit?owner=${visits?.ownerExcluded ? '0' : '1'}`, { credentials: 'same-origin' });
+              const r = await fetch('/api/visit', { credentials: 'same-origin' });
+              const j = await r.json();
+              if (j.ok) setVisits({ unique: j.unique, totalVisits: j.totalVisits, lastAt: j.lastAt, recent: j.recent ?? [], ownerExcluded: Boolean(j.ownerExcluded) });
+            }}
+          >
+            {visits?.ownerExcluded ? '✓ Is device ko ignore kar rahe hain — undo' : '🚫 Meri device ko count mat karo'}
+          </button>
         </div>
         {(visits?.recent ?? []).length > 0 && (
           <div className="mt-3 space-y-1">

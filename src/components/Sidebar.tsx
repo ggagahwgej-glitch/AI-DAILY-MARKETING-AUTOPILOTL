@@ -5,14 +5,12 @@ import { usePathname } from 'next/navigation';
 
 const NAV = [
   { href: '/', label: 'Dashboard', icon: '◧', desc: 'Daily control center' },
-  { href: '/pack', label: 'Daily Pack', icon: '▣', desc: 'Video · posters · PDF' },
+  { href: '/pack', label: 'Daily Pack', icon: '▣', desc: 'Video · voiceover' },
   { href: '/website', label: 'Website Connection', icon: '◈', desc: 'URL · CTA · scan settings' },
   { href: '/scanner', label: 'Product Scanner', icon: '⌕', desc: 'Discover listed products' },
   { href: '/daily', label: 'Daily Product', icon: '✦', desc: 'Selection & memory' },
-  { href: '/creative', label: 'Creative Studio', icon: '✎', desc: 'Posters & captions' },
   { href: '/video', label: 'Video Studio', icon: '▶', desc: 'Blueprint & assembly' },
   { href: '/voice', label: 'Voice Studio', icon: '♪', desc: 'Voiceovers' },
-  { href: '/brain', label: 'AI Brain & Agents', icon: '◉', desc: 'CMIA · agents · resources' },
   { href: '/providers', label: 'AI Providers', icon: '⚙', desc: 'Keys & fallbacks' },
   { href: '/publishing', label: 'Publishing Checklist', icon: '✓', desc: 'Review & publish' },
   { href: '/analytics', label: 'Analytics', icon: '◔', desc: 'Traffic intelligence' },

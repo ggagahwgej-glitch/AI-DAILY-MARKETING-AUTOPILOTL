@@ -29,6 +29,8 @@ export interface StoreProduct {
   url?: string;
   store?: string;
   category?: string;
+  details?: string;
+  images?: string[];
 }
 
 const normUrl = (u: string): string =>

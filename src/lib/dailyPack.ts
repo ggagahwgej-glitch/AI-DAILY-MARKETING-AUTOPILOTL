@@ -1,6 +1,5 @@
 import fs from 'fs/promises';
 import path from 'path';
-import PDFDocument from 'pdfkit';
 import { generateMusicWav, trackIndexForDate, TRACKS } from './music/synth';
 import { resolveBgm } from './music/freeToUse';
 import { runFfmpeg } from './video/assemble';
@@ -8,7 +7,6 @@ import { syncProductData, ratingPriceBadge } from './providers/storeSync';
 import { seedRatingFor } from './seed';
 import { runStoreMonitor } from './monitor';
 import { edgeTtsWithFallback } from './providers/edgeVoice';
-import { dejavuFontBuffer } from './fonts/dejavuB64';
 import {
   readDB,
   updateDB,
@@ -34,8 +32,6 @@ import type {
   WebsiteConfig,
 } from './types';
 import { scoreProduct } from './selection/agent';
-import { generateCaptions, composeCaptions } from './captions/generator';
-import { renderPoster } from './posters/renderer';
 import { assembleVideo, cachedImagePath } from './video/assemble';
 import { executeWithFallback } from './providers/manager';
 import { streamElements, ttsmaker, type VoiceOutput } from './providers/voice';
@@ -44,34 +40,14 @@ import { streamElements, ttsmaker, type VoiceOutput } from './providers/voice';
 // THE DAILY PACK — zero-touch content production.
 //
 // Every day the AI itself picks 5 products (rotating, never repeating inside
-// the no-repeat window), writes captions for each, renders 5 posters,
-// assembles ONE combined vertical video featuring all 5 products with a
-// voiceover, and packs the captions + hashtags into a PDF. The owner only
-// downloads. Runs on the daily cron (before 7 AM) and self-heals on page
-// load if serverless storage lost the files.
+// the no-repeat window) and assembles ONE combined vertical video featuring
+// all 5 products with a voiceover. The owner only downloads. Runs on the
+// daily cron (before 7 AM) and self-heals on page load if serverless storage
+// lost the files. (Posters + captions removed on request — the pack is the
+// VIDEO, kept light.)
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const PACK_SIZE = 5;
-const PACK_PDF_FONTS: string[] = []; // font comes from base64 bytes (dejavuB64.ts) — no fs paths
-
-// pdfkit's constructor EAGERLY loads its built-in Helvetica AFM file via fs —
-// impossible once pdfkit is bundled into a serverless function ("Cannot load
-// the standard font 'Helvetica'" crash). Redirect every standard-font request
-// to the embedded DejaVuSans bytes so the PDF works in ANY bundling.
-let pdfFontPatched = false;
-function patchPdfkitFonts(): void {
-  if (pdfFontPatched) return;
-  pdfFontPatched = true;
-  const proto = PDFDocument.prototype as unknown as { font: (...args: unknown[]) => unknown };
-  const orig = proto.font;
-  proto.font = function (this: unknown, src: unknown, ...rest: unknown[]) {
-    if (typeof src === 'string' && ['Helvetica', 'Courier', 'Times-Roman'].includes(src)) {
-      src = dejavuFontBuffer();
-    }
-    return orig.call(this, src, ...rest);
-  };
-}
-
 async function fileExists(p: string): Promise<boolean> {
   try {
     await fs.access(p);
@@ -87,7 +63,7 @@ function absOf(rel: string): string {
 
 // ── 1. Selection: 5 products, scored + category-diverse, no repeats ──────────
 
-function pickFiveProducts(db: Database, date: string): Product[] {
+function pickFiveProducts(db: Database, date: string, freshIds: Set<string> = new Set()): Product[] {
   const seed = parseInt(hashId(`pack:${date}`).slice(0, 8), 16) % 100000;
   const scored = db.products
     .map((p) => ({ p, s: scoreProduct(p, db.products, db.promotions, db.website, db.settings.noRepeatDays, seed) }))
@@ -102,7 +78,7 @@ function pickFiveProducts(db: Database, date: string): Product[] {
     for (let i = 0; i < scored.length; i++) {
       if (picks.some((x) => x.p.id === scored[i].p.id)) continue;
       const cat = scored[i].p.category ?? 'Other';
-      const adj = scored[i].s.total - (catCount.get(cat) ?? 0) * 25; // spread categories
+      const adj = scored[i].s.total + (freshIds.has(scored[i].p.id) ? 300 : 0) - (catCount.get(cat) ?? 0) * 25; // spread categories
       if (adj > bestAdj) {
         bestAdj = adj;
         bestIdx = i;
@@ -242,97 +218,7 @@ function packSfxTimeline(scenes: VideoScene[], endCardSec: number): Array<{ t: n
   return ev.filter((e) => e.t >= 0);
 }
 
-// ── 3. PDF: captions + hashtags sheet ───────────────────────────────────────
-
-async function buildPackPdf(
-  items: PackItem[],
-  db: Database,
-  outPath: string,
-): Promise<void> {
-  const doc = (() => {
-    patchPdfkitFonts();
-    return new PDFDocument({ size: 'A4', margin: 46, bufferPages: true });
-  })();
-  const chunks: Buffer[] = [];
-  doc.on('data', (c: Buffer) => chunks.push(c));
-  const finished = new Promise<void>((resolve, reject) => {
-    doc.on('end', resolve);
-    doc.on('error', reject);
-  });
-
-  // The font MUST load from a Buffer: pdfkit bundled into a serverless function
-  // cannot read standard fonts (Helvetica) nor resolve fs paths — both throw.
-  // The embedded DejaVuSans bytes make the PDF work in ANY bundling (₹ included).
-  try {
-    doc.registerFont('body', dejavuFontBuffer());
-    doc.font('body');
-  } catch (err) {
-    throw new Error(`PDF font unavailable: ${(err as Error).message}`);
-  }
-  const safe = (t: string) => t;
-
-  const siteName = db.website.name || 'Our store';
-  doc.fontSize(19).fillColor('#111').text(safe(`Daily Content Pack — ${db.website.name || ''}`.trim()));
-  doc.moveDown(0.2);
-  doc.fontSize(10).fillColor('#555').text(
-    safe(`${todayStr()} · 5 products · captions + hashtags · post them and drive everything to ${db.website.ctaUrl || db.website.url}`),
-  );
-  doc.moveDown(0.8);
-
-  items.forEach((item, idx) => {
-    if (idx > 0) doc.addPage();
-    const product = db.products.find((p) => p.id === item.productId);
-    doc.fontSize(15).fillColor('#111').text(safe(`${idx + 1}. ${item.productName}`));
-    const meta = [
-      product?.brand,
-      product?.category,
-      product ? priceText(product) : '',
-      product?.availability,
-    ]
-      .filter(Boolean)
-      .join('  ·  ');
-    if (meta) {
-      doc.moveDown(0.2);
-      doc.fontSize(9).fillColor('#666').text(safe(meta));
-    }
-    doc.moveDown(0.5);
-
-    item.captionVariants.forEach((v, vi) => {
-      doc.fontSize(11).fillColor('#222').text(safe(`Caption ${vi + 1} — ${v.style}`));
-      doc.moveDown(0.15);
-      doc.fontSize(10).fillColor('#000').text(safe(v.caption), { lineGap: 2 });
-      if (v.cta) {
-        doc.moveDown(0.15);
-        doc.fontSize(9).fillColor('#444').text(safe(`CTA: ${v.cta}`));
-      }
-      if (v.hashtags?.length) {
-        doc.moveDown(0.1);
-        doc.fontSize(9).fillColor('#7a3ff2').text(safe(v.hashtags.join(' ')));
-      }
-      doc.moveDown(0.6);
-    });
-
-    doc.moveDown(0.2);
-    doc.fontSize(9).fillColor('#0a5').text(safe(`Buy link: ${item.productUrl}`));
-    if (db.website.ctaUrl) {
-      doc.moveDown(0.1);
-      doc.fontSize(9).fillColor('#0a5').text(safe(`All roads lead to: ${db.website.ctaUrl}`));
-    }
-    void siteName;
-  });
-
-  doc.moveDown(1);
-  doc.fontSize(8).fillColor('#999').text(
-    safe(`Generated automatically by AI Daily Marketing Autopilot. Every product detail comes verbatim from ${db.website.url} — nothing is invented. You post manually; nothing is ever auto-published.`),
-  );
-
-  doc.end();
-  await finished;
-  await fs.mkdir(path.dirname(outPath), { recursive: true });
-  await fs.writeFile(outPath, Buffer.concat(chunks));
-}
-
-// ── 4. Piece-wise pack generation (resumable, hard time budget) ─────────────
+// ── 4. Piece-wise// ── 4. Piece-wise pack generation (resumable, hard time budget) ─────────────
 //
 // Serverless functions die at the 300s wall — every network step is bounded
 // and the heavier pieces are skipped (with an honest note) rather than
@@ -372,21 +258,6 @@ async function persistPack(mutate: (pack: DailyPack, db: Database) => void, date
   });
 }
 
-/** Captions with a hard 15s ceiling — the local composer is instant and always wins on timeout. */
-async function packCaptions(product: Product, website: WebsiteConfig, tone: string): Promise<CaptionVariant[]> {
-  const local = composeCaptions(product, website);
-  try {
-    const winner = await Promise.race([
-      generateCaptions(product, website, tone),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), 15_000)),
-    ]);
-    if (winner && winner.variants.length > 0) return winner.variants;
-  } catch {
-    /* fall back */
-  }
-  return local;
-}
-
 async function generatePack(date: string, force: boolean): Promise<DailyPack> {
   const started = Date.now();
   const elapsed = () => Date.now() - started;
@@ -413,7 +284,7 @@ async function generatePackInner(
   // Agentic Machiavelli monitor: pick up new products + price/rating changes
   // BEFORE anything renders, so posters and videos always use fresh store
   // data. Never throws; throttled to one feed pass per 15 minutes.
-  await runStoreMonitor().catch(() => undefined);
+  await runStoreMonitor(force).catch(() => undefined);
   // Rating floor FIRST: the store feed publishes exact ratings ("4.5", "4.3",
   // …). Products that carry no rating yet get the store's own number (verbatim
   // seed data) — a badge must never show a generic "4+" while the site has a
@@ -452,18 +323,42 @@ async function generatePackInner(
   }
   let pack = db0.packs.find((p) => p.date === date);
 
+  // NEW-PRODUCT PROMPTNESS (owner's core rule): a product the monitor caught
+  // in the last 7 days that has NEVER been promoted must ship in the very
+  // next pack — it even unlocks today's locked selection when it would be
+  // left out. After it ships once, the normal no-repeat rotation takes over.
+  const FRESH_MS = 7 * 24 * 3600 * 1000;
+  const freshIds = new Set(
+    (db0.storeEvents ?? [])
+      .filter((e) => (e.type === 'added' || e.type === 'updated') && Date.now() - new Date(e.at).getTime() < FRESH_MS)
+      .map((e) => e.productId),
+  );
+  const missingFresh = [...freshIds].filter(
+    (id) =>
+      db0.products.some((p) => p.id === id) &&
+      !db0.promotions.some((r) => r.productId === id && r.status !== 'rejected') &&
+      !(pack?.productIds ?? []).includes(id),
+  );
+
   // Step 1 — selection
   let products: Product[];
   // Same-day rule: once today's five are picked they STAY picked — a force
-  // run regenerates content only, never reshuffles the selection. Fresh
-  // selection happens automatically on each new calendar day (and skips
-  // products inside the no-repeat window).
-  if (pack && pack.productIds.length > 0) {
+  // run regenerates content only, never reshuffles the selection. EXCEPTION:
+  // a brand-new store product left out of today's selection unlocks an
+  // immediate re-pick so the store's new arrival reaches the audience at once.
+  if (pack && pack.productIds.length > 0 && missingFresh.length === 0) {
     products = pack.productIds
       .map((id) => db0.products.find((p) => p.id === id))
       .filter((p): p is Product => Boolean(p));
   } else {
-    products = pickFiveProducts(db0, date);
+    if (pack && missingFresh.length > 0) {
+      await persistPack((p) => {
+        p.productIds = [];
+        p.items = [];
+      }, date);
+      await log('pack', `NEW product(s) on the store (${missingFresh.length}) — re-picking today's selection so they ship now.`, 'success');
+    }
+    products = pickFiveProducts(db0, date, freshIds);
     if (products.length === 0) {
       await persistPack((p) => {
         p.status = 'failed';
@@ -487,69 +382,16 @@ async function generatePackInner(
     await log('pack', `Daily pack ${date}: AI picked ${products.length} products — ${products.map((p) => p.name).join(' | ')}`, 'success');
   }
 
-  // Step 2 — posters (1 per product, IG Feed) + captions
-  const items: PackItem[] = [];
-  for (let pi = 0; pi < products.length; pi++) {
-    const product = products[pi];
-    await persistPack((p) => {
-      p.progress = `Poster + captions ${pi + 1}/${products.length}…`;
-    }, date);
-    let item: PackItem | undefined;
-    await persistPack((p) => {
-      item = p.items.find((x) => x.productId === product.id);
-      if (!item) {
-        item = {
-          productId: product.id,
-          productName: product.name,
-          productUrl: product.url,
-          posterRelPath: null,
-          captionVariants: [],
-        };
-        p.items.push(item);
-      }
-    }, date);
-    const it = item!;
+  // (Posters + captions removed on request — the pack is the VIDEO only.)
+  const items: PackItem[] = products.map((x) => ({
+    productId: x.id,
+    productName: x.name,
+    productUrl: x.url,
+    posterRelPath: null,
+    captionVariants: [],
+  }));
 
-    // poster
-    if (force || !it.posterRelPath || !(await fileExists(absOf(it.posterRelPath)))) {
-      try {
-        const rendered = await renderPoster(product, db0.website, {
-          styleId: db0.settings.defaultPosterStyle,
-          formatId: 'ig-feed',
-          outDir: `pack-${date}-${product.id}`,
-        });
-        it.posterRelPath = rendered.relPath;
-        await persistDataFile(rendered.relPath);
-        await persistPack((p) => {
-          const cur = p.items.find((x) => x.productId === product.id);
-          if (cur) cur.posterRelPath = rendered.relPath;
-        }, date);
-      } catch (err) {
-        await persistPack((p) => {
-          p.errors.push(`Poster failed for ${product.name}: ${(err as Error).message}`);
-        }, date);
-      }
-    }
-
-    // captions (hard 15s ceiling per product)
-    if (force || it.captionVariants.length === 0) {
-      try {
-        const variants = await packCaptions(product, db0.website, db0.settings.captionTone);
-        it.captionVariants = variants;
-        await persistPack((p) => {
-          const cur = p.items.find((x) => x.productId === product.id);
-          if (cur) cur.captionVariants = variants;
-        }, date);
-      } catch (err) {
-        await persistPack((p) => {
-          p.errors.push(`Captions failed for ${product.name}: ${(err as Error).message}`);
-        }, date);
-      }
-    }
-    items.push(it);
-  }
-
-  // Step 3 — voiceover: FREE Microsoft Edge Neural TTS (no API key).
+  // Step 3 — voiceover  // Step 3 — voiceover: FREE Microsoft Edge Neural TTS (no API key).
   // Indian English voices (Neerja/Prabhat). Failure is non-fatal — the video
   // ships with the music bed + SFX only and the UI can use the client-side
   // window.speechSynthesis preview as a fallback.
@@ -660,6 +502,7 @@ async function generatePackInner(
         musicRelPath: musicRel,
         subtitles: db0.settings.video.subtitles,
         sourceMode: 'product',
+        endCardCredit: musicCredit ?? undefined,
         sceneOverrides,
         resolveProduct: (pid) => byId.get(pid),
         onProgress: (msg) =>
@@ -672,17 +515,10 @@ async function generatePackInner(
       await persistPack((p) => {
         p.videoRelPath = videoRel;
         p.videoDurationSec = videoDur;
-        // Music attribution credit lands in every social caption.
-        if (musicCredit) {
-          for (const item of p.items) {
-            item.captionVariants = item.captionVariants.map((v) => ({
-              ...v,
-              caption: v.caption.includes(musicCredit) ? v.caption : `${v.caption}\n\n🎵 ${musicCredit}`,
-            }));
-          }
-        }
+        // (Caption credits removed with captions — BGM attribution now sits
+        // as a tiny credit line on the video end card.)
       }, date);
-      await persistDataFile(videoRel); // checkpoint the final video
+      await persistDataFile(videoRel); // checkpoint the final video      await persistDataFile(videoRel); // checkpoint the final video
       await log('pack', `Combined pack video assembled: ${res.relPath} (${res.durationSec}s)`, 'success');
     } catch (err) {
       await persistPack((p) => {
@@ -691,32 +527,7 @@ async function generatePackInner(
     }
   }
 
-  // Step 5 — captions + hashtags PDF (NON-FATAL: a PDF problem never blocks the video)
-  let pdfRel: string | null = pack?.pdfRelPath ?? null;
-  if (force || !pdfRel || !(await fileExists(absOf(pdfRel)))) {
-    try {
-      await persistPack((p) => {
-        p.progress = 'Captions PDF bana rahe hain…';
-      }, date);
-      const pdfTarget = path.join('exports', `pack-${date}-captions.pdf`);
-      const dbNow = await readDB();
-      const itemsNow = dbNow.packs.find((p) => p.date === date)?.items ?? items;
-      await buildPackPdf(itemsNow, dbNow, absOf(pdfTarget));
-      pdfRel = pdfTarget;
-      await persistPack((p) => {
-        p.pdfRelPath = pdfTarget;
-      }, date);
-      await log('pack', `Captions PDF generated: ${pdfTarget}`, 'success');
-      await persistDataFile(pdfTarget);
-    } catch (err) {
-      pdfRel = null;
-      await persistPack((p) => {
-        p.errors.push(`PDF failed: ${(err as Error).message} — video + posters + captions are still ready; auto-retry will add the PDF.`);
-      }, date);
-    }
-  }
-
-  // Step 6 — promotion records (drives the no-repeat memory + old pages)
+  // Step 6 — promotion records  // Step 6 — promotion records (drives the no-repeat memory + old pages)
   await updateDB((db) => {
     for (const product of products) {
       const id = `pack-${date}-${product.id}`;
@@ -762,27 +573,7 @@ async function generatePackInner(
     return undefined;
   });
 
-  // BGM attribution credit in EVERY caption — also on resume runs where the
-  // video step was skipped (the credit must never be missing). The track is
-  // deterministic per date, so the credit can be reconstructed exactly.
-  try {
-    const bgm = await resolveBgm(date);
-    const credit = bgm
-      ? bgm.credit
-      : `Music: ${TRACKS[trackIndexForDate(date)].name} — original composition (copyright-free)`;
-    await persistPack((p) => {
-      for (const item of p.items) {
-        item.captionVariants = item.captionVariants.map((v) => ({
-          ...v,
-          caption: v.caption.includes(credit) ? v.caption : `${v.caption}\n\n🎵 ${credit}`,
-        }));
-      }
-    }, date);
-  } catch {
-    /* credit is cosmetic — never fail the pack over it */
-  }
-
-  // Final state — always 'ready' (never stuck at 'generating'); any skipped or
+  // Final state — always 'ready'  // Final state — always 'ready' (never stuck at 'generating'); any skipped or
   // failed piece is listed in errors[] and heals on the next ensure run.
   let final: DailyPack | null = null;
   await persistPack((p) => {
@@ -791,7 +582,7 @@ async function generatePackInner(
     p.progress = null;
     final = p;
   }, date);
-  await log('pack', `Daily pack ${date} READY: ${products.length} posters + captions + ${videoDur ?? '?'}s video + PDF`, 'success');
+  await log('pack', `Daily pack ${date} READY: ${products.length} products · ${videoDur ?? '?'}s video`, 'success');
   return final!;
 }
 
@@ -840,22 +631,27 @@ export async function ensureDailyPack(opts: { force?: boolean; date?: string } =
     }
 
     if (existing && existing.status === 'ready' && !opts.force) {
-      const postersOk = await Promise.all(
-        existing.items.map(async (i) => Boolean(i.posterRelPath) && (await fileExists(absOf(i.posterRelPath!)))),
+      // Complete = today's selection + the video on disk + no brand-new store
+      // product left out (a fresh product unlocks an automatic re-pick).
+      const dbNow = await readDB();
+      const freshMissing = (dbNow.storeEvents ?? []).some(
+        (e) =>
+          (e.type === 'added' || e.type === 'updated') &&
+          Date.now() - new Date(e.at).getTime() < 7 * 24 * 3600 * 1000 &&
+          dbNow.products.some((p) => p.id === e.productId) &&
+          !dbNow.promotions.some((r) => r.productId === e.productId && r.status !== 'rejected') &&
+          !existing.productIds.includes(e.productId),
       );
       const complete =
         existing.productIds.length > 0 &&
         existing.items.length > 0 &&
-        existing.items.every((i) => i.captionVariants.length > 0) &&
-        postersOk.every(Boolean) &&
         Boolean(existing.videoRelPath) &&
-        Boolean(existing.pdfRelPath) &&
-        (!existing.videoRelPath || (await fileExists(absOf(existing.videoRelPath)))) &&
-        (!existing.pdfRelPath || (await fileExists(absOf(existing.pdfRelPath))));
-      // Piece-wise generation restores only what's missing (video/PDF/etc).
+        !freshMissing &&
+        (!existing.videoRelPath || (await fileExists(absOf(existing.videoRelPath))));
+      // Piece-wise generation restores only what's missing (video/voice).
       if (complete) return existing;
     }
-    return generatePack(date, Boolean(opts.force));
+    return generatePack(date, Boolean(opts.force));    return generatePack(date, Boolean(opts.force));
   })();
 
   packInFlight = { date, promise: run };
@@ -870,14 +666,6 @@ export async function ensureDailyPack(opts: { force?: boolean; date?: string } =
 export function packFileEntries(pack: DailyPack): { rel: string; name: string }[] {
   const out: { rel: string; name: string }[] = [];
   if (pack.videoRelPath) out.push({ rel: pack.videoRelPath, name: `video/${pack.videoRelPath.split('/').pop()}` });
-  for (const item of pack.items) {
-    if (item.posterRelPath) {
-      // Name by product so 5 posters never collide in the ZIP.
-      const n = item.productId.replace(/[^a-z0-9-]/gi, '') || 'poster';
-      out.push({ rel: item.posterRelPath, name: `posters/${n}-poster.png` });
-    }
-  }
   if (pack.voiceoverRelPath) out.push({ rel: pack.voiceoverRelPath, name: `voice/${pack.voiceoverRelPath.split('/').pop()}` });
-  if (pack.pdfRelPath) out.push({ rel: pack.pdfRelPath, name: `pdf/${pack.pdfRelPath.split('/').pop()}` });
   return out;
 }
