@@ -208,6 +208,30 @@ export interface AppSettings {
   /** 'avoid-watermarked' prefers providers whose free output is watermark-free */
   watermarkPolicy: 'avoid-watermarked' | 'allow-watermarked';
   brain: BrainSettings;
+  /** Instagram auto-publish (Meta Graph API). Tokens live in env, never here. */
+  instagram?: InstagramSettings;
+}
+
+// ── Instagram auto-publish (Meta Graph API) ─────────────────────────────────
+
+export interface InstagramSettings {
+  /** Master switch for automatic daily publishing. */
+  enabled: boolean;
+  /** Which placements get the daily video. */
+  placements: { reel: boolean; story: boolean; post: boolean };
+  /** Optional name for the reel's embedded original audio (e.g. "Skins — KREZUS"). */
+  audioName: string;
+}
+
+export interface IgPublishRecord {
+  date: string;
+  account: string;
+  placement: 'reel' | 'story' | 'post';
+  status: 'ok' | 'processing' | 'error';
+  mediaId?: string;
+  containerId?: string;
+  error?: string;
+  at: string;
 }
 
 // ── AI Brain / Agents ────────────────────────────────────────────────────────
@@ -501,4 +525,6 @@ export interface Database {
   monitor?: MonitorState;
   /** Unique visitor tracking (dashboard). */
   visitors?: VisitorStats;
+  /** Instagram auto-publish log (newest first). */
+  instagramLog?: IgPublishRecord[];
 }

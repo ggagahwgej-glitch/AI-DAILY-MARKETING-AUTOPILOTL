@@ -661,7 +661,14 @@ export async function ensureDailyPack(opts: { force?: boolean; date?: string } =
 
   packInFlight = { date, promise: run };
   try {
-    return await run;
+    const result = await run;
+    // Auto-publish the daily video to Instagram (idempotent per account ×
+    // placement; a no-op until IG accounts are configured). Runs inside the
+    // same background budget as the pack build and self-heals on any later
+    // ensure (dashboard ping, pack page, cron).
+    const { publishDailyPack } = await import('./publisher/instagram');
+    await publishDailyPack().catch(() => undefined);
+    return result;
   } finally {
     if (packInFlight?.promise === run) packInFlight = null;
   }

@@ -107,6 +107,11 @@ function defaultDB(): Database {
         maxRetriesPerStep: 2,
         enabled: true,
       },
+      instagram: {
+        enabled: true,
+        placements: { reel: true, story: true, post: true },
+        audioName: '',
+      },
     },
     checklist: {
       promotionId: null,

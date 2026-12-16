@@ -17,14 +17,35 @@ export default function SettingsPage() {
   const [noRepeat, setNoRepeat] = useState(30);
   const [secret, setSecret] = useState('');
   const [lastReport, setLastReport] = useState<{ steps: { step: string; ok: boolean; detail: string }[]; publicationBlocked: string } | null>(null);
+  const [ig, setIg] = useState<{
+    configured?: boolean;
+    accounts?: { name: string; userId: string }[];
+    log?: { date: string; account: string; placement: string; status: string; error?: string; at: string }[];
+  } | null>(null);
+  const [igCheck, setIgCheck] = useState<{ name: string; ok: boolean; username?: string; accountType?: string; error?: string }[] | null>(null);
+
+  const loadIg = async () => {
+    try {
+      const r = await api('/api/publish/instagram', 'GET');
+      if (r.ok) setIg(r as never);
+    } catch {
+      /* transient */
+    }
+  };
 
   useEffect(() => {
     if (state?.settings) setNoRepeat(state.settings.noRepeatDays);
   }, [state]);
 
+  useEffect(() => {
+    void loadIg();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   if (loading || !state) return <div className="flex h-96 items-center justify-center"><Spinner label="Loading settings…" /></div>;
 
   const s = state.settings;
+  const igState = s.instagram ?? { enabled: true, placements: { reel: true, story: true, post: true }, audioName: '' };
 
   return (
     <div className="space-y-6 animate-fade-in">
@@ -150,6 +171,135 @@ export default function SettingsPage() {
               <div className="text-xs text-gray-500">Upload music on the Voice Studio page</div>
             </div>
             <StatusPill kind={s.video.musicFile ? 'ok' : 'idle'}>{s.video.musicFile ? 'music set' : 'none'}</StatusPill>
+          </div>
+        </div>
+      </Card>
+
+      {/* ── Instagram auto-publish ─────────────────────────────────────── */}
+      <Card
+        title="📲 Instagram Auto-Publish"
+        subtitle="Roz ka video apne aap Reel + Story + Post dono/jitne chahein jagah publish ho jata hai"
+        actions={
+          <StatusPill kind={ig?.configured ? 'ok' : 'idle'}>
+            {ig?.configured ? `${ig.accounts?.length ?? 0} account(s) connected` : 'not connected'}
+          </StatusPill>
+        }
+      >
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between rounded-xl border border-white/[0.07] bg-white/[0.02] px-4 py-3">
+              <div>
+                <div className="text-sm font-medium text-white">Auto-publish ON</div>
+                <div className="text-xs text-gray-500">Daily pack ready hote hi publish</div>
+              </div>
+              <Toggle
+                checked={igState.enabled}
+                onChange={async (v) => {
+                  await api('/api/settings', 'PUT', { instagram: { ...igState, enabled: v } });
+                  await refresh();
+                }}
+              />
+            </div>
+            {(['reel', 'story', 'post'] as const).map((pl) => (
+              <div key={pl} className="flex items-center justify-between rounded-xl border border-white/[0.07] bg-white/[0.02] px-4 py-3">
+                <div>
+                  <div className="text-sm font-medium text-white">{pl === 'reel' ? '🎬 Reel' : pl === 'story' ? '📱 Story' : '▦ Feed Post'}</div>
+                  <div className="text-xs text-gray-500">
+                    {pl === 'story' ? '24 ghante baad gayab (IG rule)' : pl === 'reel' ? 'Reels tab + feed dono me' : 'Profile grid me video'}
+                  </div>
+                </div>
+                <Toggle
+                  checked={igState.placements[pl]}
+                  onChange={async (v) => {
+                    await api('/api/settings', 'PUT', { instagram: { ...igState, placements: { ...igState.placements, [pl]: v } } });
+                    await refresh();
+                  }}
+                />
+              </div>
+            ))}
+            <Field label="🎵 Audio name (Reel ke liye)" hint="Embedded audio ka naam, jaise: Skins — KREZUS, Surreal_dvd">
+              <input
+                className="input"
+                defaultValue={igState.audioName}
+                placeholder="Skins — KREZUS, Surreal_dvd"
+                onBlur={async (e) => {
+                  await api('/api/settings', 'PUT', { instagram: { ...igState, audioName: e.target.value } });
+                  await refresh();
+                }}
+              />
+            </Field>
+          </div>
+
+          <div className="space-y-3">
+            <div className="flex flex-wrap gap-2">
+              <button
+                className="btn-ghost btn-sm"
+                disabled={busy !== null}
+                onClick={async () => {
+                  setBusy('igcheck');
+                  setToast('Checking Instagram connections…');
+                  const r = await api('/api/publish/instagram', 'POST', { action: 'check' });
+                  setIgCheck((r as { connections?: never }).connections ?? null);
+                  setToast(r.message ?? 'Check complete');
+                  setBusy(null);
+                }}
+              >
+                {busy === 'igcheck' ? 'Checking…' : '🔗 Connection check'}
+              </button>
+              <button
+                className="btn-primary btn-sm"
+                disabled={busy !== null}
+                onClick={async () => {
+                  setBusy('igpub');
+                  setToast('Publishing today’s video…');
+                  const r = await api('/api/publish/instagram', 'POST', { action: 'publish-now' });
+                  setToast(r.message ?? 'Publish complete');
+                  await loadIg();
+                  setBusy(null);
+                }}
+              >
+                {busy === 'igpub' ? 'Publishing…' : '📤 Publish now'}
+              </button>
+            </div>
+
+            {(igCheck ?? []).map((c, i) => (
+              <div key={i} className="flex items-center gap-2 text-xs">
+                <StatusPill kind={c.ok ? 'ok' : 'err'}>{c.name}</StatusPill>
+                <span className="text-gray-400">{c.ok ? `@${c.username} · ${c.accountType}` : c.error}</span>
+              </div>
+            ))}
+
+            {(ig?.log ?? []).length > 0 && (
+              <div className="space-y-1">
+                {(ig?.log ?? []).slice(0, 6).map((r, i) => (
+                  <div key={i} className="flex items-center gap-2 text-xs">
+                    <StatusPill kind={r.status === 'ok' ? 'ok' : r.status === 'processing' ? 'info' : 'err'}>{r.placement}</StatusPill>
+                    <span className="text-gray-400">
+                      {r.account} · {new Date(r.at).toLocaleString()} {r.error ? `· ${r.error}` : ''}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-3 text-[11px] leading-relaxed text-gray-400">
+              <strong className="text-gray-200">Connect karne ke liye (ek baar):</strong>
+              <ol className="mt-1 list-decimal space-y-1 pl-4">
+                <li>Har Instagram account me: Settings → Account type → <strong>Professional (Business)</strong> karein</li>
+                <li>
+                  <a className="text-mint underline" href="https://developers.facebook.com/apps/" target="_blank" rel="noreferrer">developers.facebook.com</a> par free app banayein → “Instagram” product add karein
+                </li>
+                <li>API Explorer me permissions chunein: <code>instagram_basic</code> + <code>instagram_content_publish</code> + <code>pages_read_engagement</code> → <strong>Generate access token</strong></li>
+                <li>Wahin <code>/me?fields=id,username</code> call karke apna <strong>user id</strong> note karein</li>
+                <li>Vercel → Project Settings → Environment Variables me <code>IG_ACCOUNTS</code> add karein:<br />
+                  <code className="block mt-1 whitespace-pre-wrap rounded bg-black/40 p-2 text-[10px]">{'[{"name":"VANTERA","userId":"<id>","token":"<token>"}, {"name":"…","userId":"…","token":"…"}]'}</code>
+                </li>
+                <li>“Connection check” dabayein — green ho gaya toh bas! Roz khud publish hoga.</li>
+              </ol>
+              <div className="mt-2">
+                <strong className="text-gray-200">🎵 Music:</strong> Instagram ki licensed library (jaise “Skins”) API se attach nahi hoti (Meta ki limit). Uska audio file mujhe de doin — Voice Studio → Music slot me upload kar do, video me hi mix ho jayega aur har publish me wahi bajega. Reel me audio ka naam bhi set kar sakte hain (upar).
+              </div>
+            </div>
           </div>
         </div>
       </Card>
