@@ -35,7 +35,7 @@ export default function DashboardPage() {
         .then((j) => { if (j.ok) setVisits({ unique: j.unique, totalVisits: j.totalVisits, lastAt: j.lastAt, recent: j.recent ?? [], ownerExcluded: Boolean(j.ownerExcluded) }); })
         .catch(() => undefined);
     }
-    fetch('/api/monitor')
+    fetch('/api/monitor?run=1')
       .then((r) => r.json())
       .then((j) => setMon({ monitor: j.monitor, events: j.events }))
       .catch(() => undefined);
@@ -77,6 +77,25 @@ export default function DashboardPage() {
       {toast && (
         <div className="card border-accent/40 bg-accent/10 px-4 py-3 text-sm text-white animate-slide-up">{toast}</div>
       )}
+
+      {/* New store products in the last 24h — the AI noticed and the pack
+          self-updates, so the owner SEES that every addition is caught. */}
+      {(() => {
+        const names = Array.from(
+          new Map(
+            (mon?.events ?? [])
+              .filter((e) => e.type === 'added' && Date.now() - new Date(e.at).getTime() < 24 * 3600 * 1000)
+              .map((e) => [e.productName, e] as const),
+          ).values(),
+        );
+        if (names.length === 0) return null;
+        return (
+          <div className="card border-mint/40 bg-mint/10 px-4 py-3 text-sm text-white animate-slide-up">
+            🛒 <strong>Naya product{names.length > 1 ? 's' : ''} aaya{names.length > 1 ? '' : ''}!</strong>{' '}
+            {names.map((e) => e.productName).join(' · ')} — AI ne detect kar liya; aaj ka video khud update ho raha hai.
+          </div>
+        );
+      })()}
 
       {/* Today's Selection — the ONLY card. Preview + quick actions live inside it. */}
       <Card

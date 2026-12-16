@@ -339,6 +339,10 @@ async function generatePackInner(
       !db0.promotions.some((r) => r.productId === id && r.status !== 'rejected') &&
       !(pack?.productIds ?? []).includes(id),
   );
+  // When a brand-new product unlocks a re-pick, the CONTENT must regenerate
+  // too (voice + video) — otherwise the selection says "new" while the video
+  // still shows the old five.
+  let rePicked = false;
 
   // Step 1 — selection
   let products: Product[];
@@ -352,6 +356,7 @@ async function generatePackInner(
       .filter((p): p is Product => Boolean(p));
   } else {
     if (pack && missingFresh.length > 0) {
+      rePicked = true;
       await persistPack((p) => {
         p.productIds = [];
         p.items = [];
@@ -396,7 +401,7 @@ async function generatePackInner(
   // ships with the music bed + SFX only and the UI can use the client-side
   // window.speechSynthesis preview as a fallback.
   let voiceRel: string | null = pack?.voiceoverRelPath ?? null;
-  if (force || !voiceRel || !(await fileExists(absOf(voiceRel)))) {
+  if (force || rePicked || !voiceRel || !(await fileExists(absOf(voiceRel)))) {
     voiceRel = null;
     try {
       const blueprint0 = buildPackBlueprint(products, db0.website.name || 'our store');
@@ -418,7 +423,7 @@ async function generatePackInner(
   // Step 4 — ONE combined video (all 5 products)
   let videoRel: string | null = pack?.videoRelPath ?? null;
   let videoDur: number | null = pack?.videoDurationSec ?? null;
-  if (force || !videoRel || !(await fileExists(absOf(videoRel)))) {
+  if (force || rePicked || !videoRel || !(await fileExists(absOf(videoRel)))) {
     await persistPack((p) => {
       p.progress = 'Combined video bana rahe hain (5 products, 9:16 short)…';
     }, date);
@@ -518,7 +523,7 @@ async function generatePackInner(
         // (Caption credits removed with captions — BGM attribution now sits
         // as a tiny credit line on the video end card.)
       }, date);
-      await persistDataFile(videoRel); // checkpoint the final video      await persistDataFile(videoRel); // checkpoint the final video
+      await persistDataFile(videoRel); // checkpoint the final video
       await log('pack', `Combined pack video assembled: ${res.relPath} (${res.durationSec}s)`, 'success');
     } catch (err) {
       await persistPack((p) => {

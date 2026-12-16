@@ -16,7 +16,7 @@ import { readDB, updateDB, log } from './store';
 import { fetchStoreCatalog, type StoreProduct } from './providers/storeSync';
 import type { MonitorState, Product, StoreEvent, VisitEvent, VisitorStats } from './types';
 
-const MONITOR_TTL_MS = 15 * 60 * 1000; // re-check feed at most every 15 min (unless forced)
+const MONITOR_TTL_MS = 5 * 60 * 1000; // re-check feed at most every 15 min (unless forced)
 const MAX_STORE_EVENTS = 60;
 const MAX_VISIT_EVENTS = 400;
 
