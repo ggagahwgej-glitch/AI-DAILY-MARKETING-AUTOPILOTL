@@ -1,5 +1,4 @@
 import { NextRequest } from 'next/server';
-import { NextResponse } from 'next/server';
 import { ok, fail } from '@/lib/api';
 import {
   saveYtCredentials,
@@ -9,7 +8,6 @@ import {
   disconnectYtChannel,
   publishDailyPackToYoutube,
 } from '@/lib/publisher/youtube';
-import { publicAccount } from '@/lib/publisher/igAuth';
 import { readDB } from '@/lib/store';
 
 export const dynamic = 'force-dynamic';
@@ -85,6 +83,3 @@ export async function POST(req: NextRequest) {
     return fail((err as Error).message, 500);
   }
 }
-
-// Also expose the callback through this module's sibling route file.
-export { NextResponse };
