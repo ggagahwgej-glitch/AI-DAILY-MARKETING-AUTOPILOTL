@@ -19,10 +19,15 @@ export default function SettingsPage() {
   const [lastReport, setLastReport] = useState<{ steps: { step: string; ok: boolean; detail: string }[]; publicationBlocked: string } | null>(null);
   const [ig, setIg] = useState<{
     configured?: boolean;
-    accounts?: { name: string; userId: string }[];
+    appCredentialsSaved?: boolean;
+    accounts?: { id: string; name: string; username?: string; accountType?: string; expiresAt?: number | null }[];
     log?: { date: string; account: string; placement: string; status: string; error?: string; at: string }[];
   } | null>(null);
   const [igCheck, setIgCheck] = useState<{ name: string; ok: boolean; username?: string; accountType?: string; error?: string }[] | null>(null);
+  const [authId, setAuthId] = useState('');
+  const [authSecret, setAuthSecret] = useState('');
+  const [connName, setConnName] = useState('');
+  const [connToken, setConnToken] = useState('');
 
   const loadIg = async () => {
     try {
@@ -178,14 +183,15 @@ export default function SettingsPage() {
       {/* ── Instagram auto-publish ─────────────────────────────────────── */}
       <Card
         title="📲 Instagram Auto-Publish"
-        subtitle="Roz ka video apne aap Reel + Story + Post dono/jitne chahein jagah publish ho jata hai"
+        subtitle="Roz ka video apne aap Reel + Story + Post teeno jagah, jitne accounts me chahein"
         actions={
           <StatusPill kind={ig?.configured ? 'ok' : 'idle'}>
-            {ig?.configured ? `${ig.accounts?.length ?? 0} account(s) connected` : 'not connected'}
+            {ig?.configured ? `${ig?.accounts?.length ?? 0} account(s) connected` : 'not connected'}
           </StatusPill>
         }
       >
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid gap-4 lg:grid-cols-2">
+          {/* LEFT: what gets published */}
           <div className="space-y-2">
             <div className="flex items-center justify-between rounded-xl border border-white/[0.07] bg-white/[0.02] px-4 py-3">
               <div>
@@ -217,7 +223,7 @@ export default function SettingsPage() {
                 />
               </div>
             ))}
-            <Field label="🎵 Audio name (Reel ke liye)" hint="Embedded audio ka naam, jaise: Skins — KREZUS, Surreal_dvd">
+            <Field label="🎵 Reel audio name" hint="Embedded audio ka naam — jaise: Skins — KREZUS, Surreal_dvd">
               <input
                 className="input"
                 defaultValue={igState.audioName}
@@ -228,16 +234,98 @@ export default function SettingsPage() {
                 }}
               />
             </Field>
+            {(ig?.log ?? []).length > 0 && (
+              <div className="space-y-1 pt-1">
+                {(ig?.log ?? []).slice(0, 5).map((r, i) => (
+                  <div key={i} className="flex items-center gap-2 text-xs">
+                    <StatusPill kind={r.status === 'ok' ? 'ok' : r.status === 'processing' ? 'info' : 'err'}>{r.placement}</StatusPill>
+                    <span className="text-gray-400">
+                      {r.account} · {new Date(r.at).toLocaleString()} {r.error ? `· ${r.error}` : ''}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
+          {/* RIGHT: the one-time connect flow */}
           <div className="space-y-3">
+            <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-3">
+              <div className="flex items-center justify-between">
+                <div className="text-sm font-medium text-white">① Meta App (ek baar)</div>
+                <StatusPill kind={ig?.appCredentialsSaved ? 'ok' : 'idle'}>{ig?.appCredentialsSaved ? 'saved ✓' : 'pending'}</StatusPill>
+              </div>
+              <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                <input className="input" placeholder="App ID" onBlur={(e) => { setAuthId(e.target.value); }} defaultValue={authId} />
+                <input className="input" type="password" placeholder="App Secret" onBlur={(e) => { setAuthSecret(e.target.value); }} defaultValue={authSecret} />
+              </div>
+              <button
+                className="btn-ghost btn-sm mt-2"
+                disabled={busy !== null}
+                onClick={async () => {
+                  setBusy('igauth');
+                  const r = await api('/api/publish/instagram', 'POST', { action: 'save-auth', appId: authId, appSecret: authSecret });
+                  setToast(r.message ?? 'Saved');
+                  await loadIg();
+                  setBusy(null);
+                }}
+              >
+                {busy === 'igauth' ? 'Saving…' : '💾 Save app credentials'}
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-3">
+              <div className="flex items-center justify-between">
+                <div className="text-sm font-medium text-white">② Instagram account connect karein</div>
+                <StatusPill kind={(ig?.accounts?.length ?? 0) > 0 ? 'ok' : 'idle'}>{ig?.accounts?.length ?? 0} connected</StatusPill>
+              </div>
+              <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                <input className="input" placeholder="Naam (jaise VANTERA)" onBlur={(e) => { setConnName(e.target.value); }} defaultValue={connName} />
+                <input className="input" placeholder="Access token paste karein" onBlur={(e) => { setConnToken(e.target.value); }} defaultValue={connToken} />
+              </div>
+              <button
+                className="btn-primary btn-sm mt-2"
+                disabled={busy !== null}
+                onClick={async () => {
+                  setBusy('igconn');
+                  const r = await api('/api/publish/instagram', 'POST', { action: 'connect', token: connToken, name: connName });
+                  setToast(r.message ?? (r.ok ? 'Connected' : 'Failed'));
+                  setConnToken('');
+                  await loadIg();
+                  setBusy(null);
+                }}
+              >
+                {busy === 'igconn' ? 'Connecting…' : '🔗 Connect account'}
+              </button>
+
+              {(ig?.accounts ?? []).map((a) => (
+                <div key={a.id} className="mt-2 flex items-center justify-between rounded-lg bg-white/[0.03] px-3 py-2 text-xs">
+                  <div>
+                    <span className="text-white">{a.name}</span>
+                    <span className="text-gray-400"> · @{a.username ?? '?'} · {a.accountType ?? ''}</span>
+                    <div className="text-[10px] text-gray-500">
+                      {a.expiresAt ? `token valid till ${new Date(a.expiresAt).toLocaleDateString()} (auto-refresh)` : 'token active'}
+                    </div>
+                  </div>
+                  <button
+                    className="text-[10px] text-red-300 underline"
+                    onClick={async () => {
+                      await api('/api/publish/instagram', 'POST', { action: 'disconnect', id: a.id });
+                      await loadIg();
+                    }}
+                  >
+                    remove
+                  </button>
+                </div>
+              ))}
+            </div>
+
             <div className="flex flex-wrap gap-2">
               <button
                 className="btn-ghost btn-sm"
                 disabled={busy !== null}
                 onClick={async () => {
                   setBusy('igcheck');
-                  setToast('Checking Instagram connections…');
                   const r = await api('/api/publish/instagram', 'POST', { action: 'check' });
                   setIgCheck((r as { connections?: never }).connections ?? null);
                   setToast(r.message ?? 'Check complete');
@@ -251,7 +339,6 @@ export default function SettingsPage() {
                 disabled={busy !== null}
                 onClick={async () => {
                   setBusy('igpub');
-                  setToast('Publishing today’s video…');
                   const r = await api('/api/publish/instagram', 'POST', { action: 'publish-now' });
                   setToast(r.message ?? 'Publish complete');
                   await loadIg();
@@ -269,35 +356,19 @@ export default function SettingsPage() {
               </div>
             ))}
 
-            {(ig?.log ?? []).length > 0 && (
-              <div className="space-y-1">
-                {(ig?.log ?? []).slice(0, 6).map((r, i) => (
-                  <div key={i} className="flex items-center gap-2 text-xs">
-                    <StatusPill kind={r.status === 'ok' ? 'ok' : r.status === 'processing' ? 'info' : 'err'}>{r.placement}</StatusPill>
-                    <span className="text-gray-400">
-                      {r.account} · {new Date(r.at).toLocaleString()} {r.error ? `· ${r.error}` : ''}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-
             <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-3 text-[11px] leading-relaxed text-gray-400">
-              <strong className="text-gray-200">Connect karne ke liye (ek baar):</strong>
+              <strong className="text-gray-200">Token kahan se? (Meta ka poora jhanjhat yahan — 3 minute)</strong>
               <ol className="mt-1 list-decimal space-y-1 pl-4">
-                <li>Har Instagram account me: Settings → Account type → <strong>Professional (Business)</strong> karein</li>
+                <li>IG account → Settings → Account type → <strong>Professional (Business)</strong></li>
                 <li>
-                  <a className="text-mint underline" href="https://developers.facebook.com/apps/" target="_blank" rel="noreferrer">developers.facebook.com</a> par free app banayein → “Instagram” product add karein
+                  <a className="text-mint underline" href="https://developers.facebook.com/apps/" target="_blank" rel="noreferrer">developers.facebook.com/apps</a> → <strong>Create App</strong> → type <strong>“Other”</strong> choose karein (Business mat choose karein — verification maangega!)
                 </li>
-                <li>API Explorer me permissions chunein: <code>instagram_basic</code> + <code>instagram_content_publish</code> + <code>pages_read_engagement</code> → <strong>Generate access token</strong></li>
-                <li>Wahin <code>/me?fields=id,username</code> call karke apna <strong>user id</strong> note karein</li>
-                <li>Vercel → Project Settings → Environment Variables me <code>IG_ACCOUNTS</code> add karein (teen entries — ek per account):<br />
-                  <code className="block mt-1 whitespace-pre-wrap rounded bg-black/40 p-2 text-[10px]">{'[\n  {"name":"VANTERA","userId":"<id1>","token":"<token1>"},\n  {"name":"cheu6688","userId":"<id2>","token":"<token2>"},\n  {"name":"I\'M NOBODY","userId":"<id3>","token":"<token3>"}\n]'}</code>
-                </li>
-                <li>“Connection check” dabayein — green ho gaya toh bas! Roz khud publish hoga.</li>
+                <li>App ke left menu → <strong>Instagram</strong> → <strong>“API setup with Instagram Login”</strong> (Business Login mat chunein)</li>
+                <li>Wahan ek hi button: <strong>“Generate token”</strong> → Instagram login → allow → token + user id mil jayega</li>
+                <li><strong>Token copy karke UPAR paste karein</strong> — App ID/Secret bhi wahin Settings → Basic me hain. Bas!</li>
               </ol>
               <div className="mt-2">
-                <strong className="text-gray-200">🎵 Music:</strong> “Skins” ka audio file video me embed hota hai (IG ki licensed library API se attach nahi hoti — Meta ki limit). File humein de dein — chat me attach kar dein ya Voice Studio → Music slot me upload kar dein; har publish me (reel/story/post) wahi bajega aur Reel me audio naam “Skins — KREZUS, Surreal_dvd” dikhega.
+                <strong className="text-gray-200">🎵 Music:</strong> “Skins” ka audio file video me embed hota hai (IG ki licensed library API se attach nahi hoti — Meta ki limit). File chat me bhej dein — har publish me wahi bajega.
               </div>
             </div>
           </div>

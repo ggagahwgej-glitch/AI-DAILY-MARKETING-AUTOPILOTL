@@ -234,6 +234,21 @@ export interface IgPublishRecord {
   at: string;
 }
 
+/** An Instagram account connected via the dashboard (token stored encrypted). */
+export interface IgStoredAccount {
+  id: string;
+  name: string;
+  host: 'instagram' | 'facebook';
+  encToken: string;
+  /** Epoch ms when the token dies; null = unknown/never. */
+  expiresAt: number | null;
+  username?: string;
+  accountType?: string;
+  status: 'ok' | 'error';
+  error?: string;
+  at: string;
+}
+
 // ── AI Brain / Agents ────────────────────────────────────────────────────────
 
 export type AgentId =
@@ -527,4 +542,8 @@ export interface Database {
   visitors?: VisitorStats;
   /** Instagram auto-publish log (newest first). */
   instagramLog?: IgPublishRecord[];
+  /** Encrypted Meta app credentials (dashboard-pasted; never plaintext). */
+  publisherAuth?: { encAppId: string; encAppSecret: string; at: string };
+  /** Instagram accounts connected through the dashboard (tokens encrypted). */
+  instagramAccounts?: IgStoredAccount[];
 }
