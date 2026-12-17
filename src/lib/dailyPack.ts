@@ -65,11 +65,27 @@ function absOf(rel: string): string {
 
 function pickFiveProducts(db: Database, date: string, freshIds: Set<string> = new Set()): Product[] {
   const seed = parseInt(hashId(`pack:${date}`).slice(0, 8), 16) % 100000;
-  const scored = db.products
-    .map((p) => ({ p, s: scoreProduct(p, db.products, db.promotions, db.website, db.settings.noRepeatDays, seed) }))
-    .filter((x) => Boolean(x.s.eligible))
+  const all = db.products.map((p) => ({ p, s: scoreProduct(p, db.products, db.promotions, db.website, db.settings.noRepeatDays, seed) }));
+  const eligible = all.filter((x) => Boolean(x.s.eligible)).sort((a, b) => b.s.total - a.s.total);
+
+  // Fallback tier — the no-repeat window is a freshness PREFERENCE, never a
+  // hard failure: when every product sits inside the window, the
+  // longest-waiting products fill the pack instead of the day going empty.
+  // (Owner: "Jo problem aye unka solution nikalo" — a blank day is not an
+  // option.) Fallback entries sort strictly by days since last promotion, so
+  // the fairest rotation wins; real eligible products always rank above them.
+  const daysSincePromo = (productId: string): number => {
+    const last = db.promotions
+      .filter((pr) => pr.productId === productId && pr.status !== 'rejected')
+      .sort((a, b) => b.selectionDate.localeCompare(a.selectionDate))[0];
+    return last ? Math.max(0, (Date.parse(date) - Date.parse(last.selectionDate)) / 86400000) : 9999;
+  };
+  const fallback = all
+    .filter((x) => !x.s.eligible)
+    .map((x) => ({ p: x.p, s: { ...x.s, total: -10000 + Math.min(9000, daysSincePromo(x.p.id) * 100) } }))
     .sort((a, b) => b.s.total - a.s.total);
 
+  const scored = [...eligible, ...fallback];
   const picks: { p: Product; s: unknown }[] = [];
   const catCount = new Map<string, number>();
   while (picks.length < PACK_SIZE && picks.length < scored.length) {
