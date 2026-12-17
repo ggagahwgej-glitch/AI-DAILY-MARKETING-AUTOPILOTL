@@ -39,8 +39,10 @@ export async function saveYtCredentials(clientId: string, clientSecret: string):
 }
 
 async function ytCredentials(): Promise<{ clientId: string; clientSecret: string } | null> {
-  const envId = process.env.YT_CLIENT_ID;
-  const envSecret = process.env.YT_CLIENT_SECRET;
+  // Accept the common env var spellings (the owner saved YOUTUBE_CLIENT_ID /
+  // YOUTUBE_CLIENT_SECRET as team-shared Vercel variables).
+  const envId = process.env.YT_CLIENT_ID || process.env.YOUTUBE_CLIENT_ID || process.env.GOOGLE_CLIENT_ID;
+  const envSecret = process.env.YT_CLIENT_SECRET || process.env.YOUTUBE_CLIENT_SECRET || process.env.GOOGLE_CLIENT_SECRET;
   if (envId && envSecret) return { clientId: envId, clientSecret: envSecret };
   const db = await readDB();
   const auth = db.youtubeAuth;
