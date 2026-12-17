@@ -656,16 +656,19 @@ export async function ensureDailyPack(opts: { force?: boolean; date?: string } =
       // Piece-wise generation restores only what's missing (video/voice).
       if (complete) return existing;
     }
-    return generatePack(date, Boolean(opts.force));    return generatePack(date, Boolean(opts.force));
+    return generatePack(date, Boolean(opts.force));
   })();
 
   packInFlight = { date, promise: run };
   try {
     const result = await run;
-    // Auto-publish the daily video to Instagram (idempotent per account ×
-    // placement; a no-op until IG accounts are configured). Runs inside the
-    // same background budget as the pack build and self-heals on any later
-    // ensure (dashboard ping, pack page, cron).
+    // Auto-publish the daily video — YouTube Short (primary; idempotent per
+    // channel per day) and Instagram (dormant until Meta verification
+    // resolves). Both no-ops until their accounts are connected. Runs inside
+    // the same background budget as the pack build and self-heals on any
+    // later ensure (dashboard ping, pack page, cron).
+    const { publishDailyPackToYoutube } = await import('./publisher/youtube');
+    await publishDailyPackToYoutube().catch(() => undefined);
     const { publishDailyPack } = await import('./publisher/instagram');
     await publishDailyPack().catch(() => undefined);
     return result;

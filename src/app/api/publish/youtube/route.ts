@@ -1,0 +1,90 @@
+import { NextRequest } from 'next/server';
+import { NextResponse } from 'next/server';
+import { ok, fail } from '@/lib/api';
+import {
+  saveYtCredentials,
+  ytAuthReady,
+  ytAuthUrl,
+  checkYtConnection,
+  disconnectYtChannel,
+  publishDailyPackToYoutube,
+} from '@/lib/publisher/youtube';
+import { publicAccount } from '@/lib/publisher/igAuth';
+import { readDB } from '@/lib/store';
+
+export const dynamic = 'force-dynamic';
+export const maxDuration = 300;
+
+/**
+ * GET  /api/publish/youtube — connection state + channels + publish log.
+ * POST /api/publish/youtube — one of:
+ *   { action: 'save-auth', clientId, clientSecret }  save Google OAuth client
+ *   { action: 'connect' }   → { url } the Google sign-in URL for this site
+ *   { action: 'disconnect', id }
+ *   { action: 'check' }     verify every channel's token
+ *   { action: 'publish-now' }
+ */
+export async function GET() {
+  try {
+    const db = await readDB();
+    const today = new Date().toISOString().slice(0, 10);
+    return ok({
+      configured: (db.youtubeAccounts ?? []).length > 0,
+      credentialsSaved: await ytAuthReady(),
+      accounts: (db.youtubeAccounts ?? []).map((a) => {
+        const { encRefreshToken: _enc, ...rest } = a;
+        return rest;
+      }),
+      log: (db.youtubeLog ?? []).slice(0, 30),
+      todayLog: (db.youtubeLog ?? []).filter((r) => r.date === today),
+    });
+  } catch (err) {
+    return fail((err as Error).message, 500);
+  }
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const body = (await req.json().catch(() => ({}))) as {
+      action?: string;
+      clientId?: string;
+      clientSecret?: string;
+      id?: string;
+    };
+    const action = body.action ?? 'publish-now';
+
+    if (action === 'save-auth') {
+      if (!body.clientId?.trim() || !body.clientSecret?.trim()) return fail('clientId and clientSecret required', 400);
+      const saved = await saveYtCredentials(body.clientId, body.clientSecret);
+      return saved ? ok({ saved: true, message: 'Google credentials saved (encrypted).' }) : fail('could not encrypt — set SUPABASE_SERVICE_ROLE_KEY or IG_TOKENS_KEY', 500);
+    }
+
+    if (action === 'connect') {
+      const r = await ytAuthUrl(req.nextUrl.origin);
+      return r.ok ? ok({ url: r.url, message: 'Open the Google sign-in URL to connect your channel.' }) : fail(r.error, 400);
+    }
+
+    if (action === 'disconnect') {
+      if (!body.id) return fail('id required', 400);
+      await disconnectYtChannel(body.id);
+      return ok({ disconnected: true, message: 'Channel disconnected.' });
+    }
+
+    if (action === 'check') {
+      const connections = await checkYtConnection();
+      return ok({ connections, message: connections.length ? `${connections.filter((c) => c.ok).length}/${connections.length} channel(s) OK` : 'No channels connected yet.' });
+    }
+
+    if (action === 'publish-now') {
+      const out = await publishDailyPackToYoutube({ force: true });
+      return ok({ ...out, message: out.skipped ?? `${out.results.filter((r) => r.status === 'ok').length}/${out.results.length} upload(s) OK` });
+    }
+
+    return fail('unknown action', 400);
+  } catch (err) {
+    return fail((err as Error).message, 500);
+  }
+}
+
+// Also expose the callback through this module's sibling route file.
+export { NextResponse };

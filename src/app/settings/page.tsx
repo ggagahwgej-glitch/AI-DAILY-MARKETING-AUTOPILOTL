@@ -24,6 +24,16 @@ export default function SettingsPage() {
     log?: { date: string; account: string; placement: string; status: string; error?: string; at: string }[];
   } | null>(null);
   const [igCheck, setIgCheck] = useState<{ name: string; ok: boolean; username?: string; accountType?: string; error?: string }[] | null>(null);
+  const [yt, setYt] = useState<{
+    configured?: boolean;
+    credentialsSaved?: boolean;
+    accounts?: { id: string; name: string; channelId: string; subscriberCount?: string }[];
+    log?: { date: string; channel: string; status: string; videoId?: string; error?: string; at: string }[];
+  } | null>(null);
+  const [ytCheck, setYtCheck] = useState<{ name: string; ok: boolean; subscribers?: string; error?: string }[] | null>(null);
+  const [ytBusy, setYtBusy] = useState<string | null>(null);
+  const [ytClientId, setYtClientId] = useState('');
+  const [ytClientSecret, setYtClientSecret] = useState('');
   const [authId, setAuthId] = useState('');
   const [authSecret, setAuthSecret] = useState('');
   const [connName, setConnName] = useState('');
@@ -37,6 +47,14 @@ export default function SettingsPage() {
       /* transient */
     }
   };
+  const loadYt = async () => {
+    try {
+      const r = await api('/api/publish/youtube', 'GET');
+      if (r.ok) setYt(r as never);
+    } catch {
+      /* transient */
+    }
+  };
 
   useEffect(() => {
     if (state?.settings) setNoRepeat(state.settings.noRepeatDays);
@@ -44,6 +62,15 @@ export default function SettingsPage() {
 
   useEffect(() => {
     void loadIg();
+    void loadYt();
+    const ytResult = new URLSearchParams(window.location.search).get('yt');
+    if (ytResult === 'connected') {
+      setToast('🎉 YouTube channel connected!');
+      window.history.replaceState({}, '', window.location.pathname);
+    } else if (ytResult === 'error') {
+      setToast('YouTube connect fail — dobara try karein');
+      window.history.replaceState({}, '', window.location.pathname);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -180,10 +207,159 @@ export default function SettingsPage() {
         </div>
       </Card>
 
+      {/* ── YouTube auto-publish (PRIMARY) ─────────────────────────────── */}
+      <Card
+        title="▶️ YouTube Auto-Publish"
+        subtitle="Roz ka video apne aap YouTube Short ban jaata hai — Shorts feed + channel + search, teeno jagah"
+        actions={
+          <StatusPill kind={yt?.configured ? 'ok' : 'idle'}>
+            {yt?.configured ? `${yt?.accounts?.length ?? 0} channel(s) connected` : 'not connected'}
+          </StatusPill>
+        }
+      >
+        <div className="grid gap-4 lg:grid-cols-2">
+          {/* LEFT: status + publish controls */}
+          <div className="space-y-2">
+            <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] px-4 py-3 text-xs text-gray-400">
+              Daily pack ready hote hi video <strong className="text-gray-200">Short</strong> ban kar channel par chala jaata hai — title, description, prices, site link aur “Skins” music credit sab automatic. Roz sirf ek baar.
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                className="btn-ghost btn-sm"
+                disabled={ytBusy !== null}
+                onClick={async () => {
+                  setYtBusy('check');
+                  const r = await api('/api/publish/youtube', 'POST', { action: 'check' });
+                  setYtCheck((r as { connections?: never }).connections ?? null);
+                  setToast(r.message ?? 'Check complete');
+                  setYtBusy(null);
+                }}
+              >
+                {ytBusy === 'check' ? 'Checking…' : '🔗 Connection check'}
+              </button>
+              <button
+                className="btn-primary btn-sm"
+                disabled={ytBusy !== null}
+                onClick={async () => {
+                  setYtBusy('pub');
+                  const r = await api('/api/publish/youtube', 'POST', { action: 'publish-now' });
+                  setToast(r.message ?? 'Publish complete');
+                  await loadYt();
+                  setYtBusy(null);
+                }}
+              >
+                {ytBusy === 'pub' ? 'Publishing…' : '📤 Publish now'}
+              </button>
+            </div>
+            {(ytCheck ?? []).map((c, i) => (
+              <div key={i} className="flex items-center gap-2 text-xs">
+                <StatusPill kind={c.ok ? 'ok' : 'err'}>{c.name}</StatusPill>
+                <span className="text-gray-400">{c.ok ? `${c.subscribers ?? ''} subscribers` : c.error}</span>
+              </div>
+            ))}
+            {(yt?.log ?? []).length > 0 && (
+              <div className="space-y-1 pt-1">
+                {(yt?.log ?? []).slice(0, 5).map((r, i) => (
+                  <div key={i} className="flex items-center gap-2 text-xs">
+                    <StatusPill kind={r.status === 'ok' ? 'ok' : 'err'}>short</StatusPill>
+                    <span className="text-gray-400">
+                      {r.channel} · {new Date(r.at).toLocaleString()} {r.videoId ? `· youtu.be/${r.videoId}` : ''} {r.error ? `· ${r.error}` : ''}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* RIGHT: one-time connect flow */}
+          <div className="space-y-3">
+            <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-3">
+              <div className="flex items-center justify-between">
+                <div className="text-sm font-medium text-white">① Google Client (ek baar)</div>
+                <StatusPill kind={yt?.credentialsSaved ? 'ok' : 'idle'}>{yt?.credentialsSaved ? 'saved ✓' : 'pending'}</StatusPill>
+              </div>
+              <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                <input className="input" placeholder="Client ID" onBlur={(e) => { setYtClientId(e.target.value); }} defaultValue={ytClientId} />
+                <input className="input" type="password" placeholder="Client Secret" onBlur={(e) => { setYtClientSecret(e.target.value); }} defaultValue={ytClientSecret} />
+              </div>
+              <button
+                className="btn-ghost btn-sm mt-2"
+                disabled={ytBusy !== null}
+                onClick={async () => {
+                  setYtBusy('auth');
+                  const r = await api('/api/publish/youtube', 'POST', { action: 'save-auth', clientId: ytClientId, clientSecret: ytClientSecret });
+                  setToast(r.message ?? 'Saved');
+                  await loadYt();
+                  setYtBusy(null);
+                }}
+              >
+                {ytBusy === 'auth' ? 'Saving…' : '💾 Save Google credentials'}
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-3">
+              <div className="flex items-center justify-between">
+                <div className="text-sm font-medium text-white">② Channel connect karein</div>
+                <StatusPill kind={(yt?.accounts?.length ?? 0) > 0 ? 'ok' : 'idle'}>{yt?.accounts?.length ?? 0} connected</StatusPill>
+              </div>
+              <button
+                className="btn-primary btn-sm mt-2"
+                disabled={ytBusy !== null || !yt?.credentialsSaved}
+                onClick={async () => {
+                  setYtBusy('connect');
+                  const r = await api('/api/publish/youtube', 'POST', { action: 'connect' });
+                  const url = (r as { url?: string }).url;
+                  if (url) {
+                    window.location.href = url;
+                  } else {
+                    setToast(r.message ?? 'Save Google credentials first');
+                    setYtBusy(null);
+                  }
+                }}
+              >
+                {ytBusy === 'connect' ? 'Opening Google…' : '🔗 Sign in with Google'}
+              </button>
+
+              {(yt?.accounts ?? []).map((a) => (
+                <div key={a.id} className="mt-2 flex items-center justify-between rounded-lg bg-white/[0.03] px-3 py-2 text-xs">
+                  <div>
+                    <span className="text-white">{a.name}</span>
+                    <span className="text-gray-400"> · {a.subscriberCount ?? '?'} subscribers</span>
+                    <div className="text-[10px] text-gray-500">channel id {a.channelId}</div>
+                  </div>
+                  <button
+                    className="text-[10px] text-red-300 underline"
+                    onClick={async () => {
+                      await api('/api/publish/youtube', 'POST', { action: 'disconnect', id: a.id });
+                      await loadYt();
+                    }}
+                  >
+                    remove
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-3 text-[11px] leading-relaxed text-gray-400">
+              <strong className="text-gray-200">Google setup (Meta jaisa jhanjhat NAHI — 5 minute, koi verification nahi)</strong>
+              <ol className="mt-1 list-decimal space-y-1 pl-4">
+                <li>
+                  <a className="text-mint underline" href="https://console.cloud.google.com/" target="_blank" rel="noreferrer">console.cloud.google.com</a> → new project → <strong>APIs &amp; Services</strong> → “YouTube Data API v3” → <strong>Enable</strong>
+                </li>
+                <li><strong>OAuth consent screen</strong> → External → bas naam daalein → <strong>Publish</strong> (Testing me refresh token 7 din me marta hai — isliye Publish zaroor)</li>
+                <li><strong>Credentials → Create → OAuth client ID → Web application</strong> → Authorized redirect URI me yeh daalein: <code className="text-mint">{typeof window !== 'undefined' ? window.location.origin : ''}/api/publish/youtube/callback</code></li>
+                <li>Client ID + Client Secret copy karke <strong>UPAR paste</strong> karein → Save</li>
+                <li><strong>“Sign in with Google”</strong> dabayein — apne channel wale account se. Bas! 🎉</li>
+              </ol>
+            </div>
+          </div>
+        </div>
+      </Card>
+
       {/* ── Instagram auto-publish ─────────────────────────────────────── */}
       <Card
         title="📲 Instagram Auto-Publish"
-        subtitle="Roz ka video apne aap Reel + Story + Post teeno jagah, jitne accounts me chahein"
+        subtitle="⏸ Paused — Meta account verification resolve nahi hua. Auto-publish ab YouTube par hai (upar wala card)."
         actions={
           <StatusPill kind={ig?.configured ? 'ok' : 'idle'}>
             {ig?.configured ? `${ig?.accounts?.length ?? 0} account(s) connected` : 'not connected'}

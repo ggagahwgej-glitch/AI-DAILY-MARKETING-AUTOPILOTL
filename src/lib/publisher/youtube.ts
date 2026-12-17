@@ -1,0 +1,303 @@
+/**
+ * YouTube auto-publish — YouTube Data API v3 (OAuth 2.0).
+ *
+ * The daily pack video goes out automatically as a YouTube Short (30s, 9:16 →
+ * Shorts feed + channel + search, the three surfaces the owner cares about).
+ * The whole connection flow lives in the dashboard form: Google Cloud client
+ * id/secret are pasted once (stored AES-256-GCM encrypted, see igAuth), each
+ * channel connects through one "Sign in with Google" click (offline refresh
+ * token, auto-renewed on every publish). Idempotent per (date, channel) —
+ * never publishes the same pack twice. Never throws; failures become records.
+ *
+ * Why YouTube replaced Instagram here: Meta's account verification would not
+ * complete (their known pain). Google's OAuth has no business verification and
+ * no app review for publishing to your own channel.
+ */
+
+import crypto from 'crypto';
+import { readDB, updateDB, log } from '../store';
+import { storagePublicUrl, sharedStorageEnabled } from '../storage';
+import { encryptSecret, decryptSecret } from './igAuth';
+import type { DailyPack, YtPublishRecord, YtStoredAccount } from '../types';
+
+const TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token';
+const AUTH_ENDPOINT = 'https://accounts.google.com/o/oauth2/v2/auth';
+const UPLOAD_ENDPOINT = 'https://www.googleapis.com/upload/youtube/v3/videos';
+const API = 'https://www.googleapis.com/youtube/v3';
+// upload = put the video; readonly = read channel name/stats. No broader scope.
+const SCOPES = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube.readonly'].join(' ');
+
+export async function saveYtCredentials(clientId: string, clientSecret: string): Promise<boolean> {
+  const encId = encryptSecret(clientId.trim());
+  const encSecret = encryptSecret(clientSecret.trim());
+  if (!encId || !encSecret) return false;
+  await updateDB((db) => {
+    db.youtubeAuth = { encClientId: encId, encClientSecret: encSecret, at: new Date().toISOString() };
+    return undefined;
+  });
+  return true;
+}
+
+async function ytCredentials(): Promise<{ clientId: string; clientSecret: string } | null> {
+  const envId = process.env.YT_CLIENT_ID;
+  const envSecret = process.env.YT_CLIENT_SECRET;
+  if (envId && envSecret) return { clientId: envId, clientSecret: envSecret };
+  const db = await readDB();
+  const auth = db.youtubeAuth;
+  if (!auth) return null;
+  const clientId = decryptSecret(auth.encClientId);
+  const clientSecret = decryptSecret(auth.encClientSecret);
+  return clientId && clientSecret ? { clientId, clientSecret } : null;
+}
+
+export async function ytAuthReady(): Promise<boolean> {
+  return Boolean(await ytCredentials());
+}
+
+/** Build the Google sign-in URL (state stored server-side; redirect_uri = this site). */
+export async function ytAuthUrl(origin: string): Promise<{ ok: true; url: string } | { ok: false; error: string }> {
+  const creds = await ytCredentials();
+  if (!creds) return { ok: false, error: 'Save the Google Client ID/Secret first (box ①).' };
+  const state = crypto.randomBytes(16).toString('hex');
+  const redirectUri = `${origin}/api/publish/youtube/callback`;
+  await updateDB((db) => {
+    const a = db.youtubeAuth ?? { encClientId: '', encClientSecret: '', at: new Date().toISOString() };
+    a.pendingState = state;
+    a.pendingStateAt = new Date().toISOString();
+    (a as { pendingRedirect?: string }).pendingRedirect = redirectUri;
+    db.youtubeAuth = a;
+    return undefined;
+  });
+  const params = new URLSearchParams({
+    client_id: creds.clientId,
+    redirect_uri: redirectUri,
+    response_type: 'code',
+    scope: SCOPES,
+    access_type: 'offline',
+    prompt: 'consent',
+    state,
+  });
+  return { ok: true, url: `${AUTH_ENDPOINT}?${params}` };
+}
+
+/** Exchange the OAuth code → store the channel's refresh token (encrypted). */
+export async function handleYtCallback(code: string, state: string): Promise<{ ok: boolean; error?: string; name?: string }> {
+  const creds = await ytCredentials();
+  if (!creds) return { ok: false, error: 'credentials missing' };
+  const db = await readDB();
+  const auth = db.youtubeAuth;
+  if (!auth?.pendingState || auth.pendingState !== state) return { ok: false, error: 'state mismatch — try Connect again' };
+  const redirectUri = (auth as { pendingRedirect?: string }).pendingRedirect ?? `${process.env.YT_REDIRECT_ORIGIN ?? ''}/api/publish/youtube/callback`;
+
+  const tokenRes = await fetch(TOKEN_ENDPOINT, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      code,
+      client_id: creds.clientId,
+      client_secret: creds.clientSecret,
+      redirect_uri: redirectUri,
+      grant_type: 'authorization_code',
+    }),
+    cache: 'no-store',
+  });
+  const tok = (await tokenRes.json()) as { access_token?: string; refresh_token?: string; error?: string; error_description?: string };
+  if (!tok.access_token) return { ok: false, error: tok.error_description ?? tok.error ?? 'token exchange failed' };
+
+  const chRes = await fetch(`${API}/channels?part=snippet,statistics&mine=true`, { headers: { Authorization: `Bearer ${tok.access_token}` }, cache: 'no-store' });
+  const ch = (await chRes.json()) as { items?: { id: string; snippet?: { title?: string }; statistics?: { subscriberCount?: string } }[] };
+  const item = ch.items?.[0];
+  if (!item?.id) return { ok: false, error: 'no YouTube channel found on this Google account' };
+
+  // Google only returns refresh_token on the FIRST consent — if the channel is
+  // being re-connected, the caller should revoke access first (rare).
+  const refreshToken = tok.refresh_token;
+  const enc = refreshToken ? encryptSecret(refreshToken) : null;
+  if (!enc) return { ok: false, error: 'no refresh token returned — remove the app at myaccount.google.com/connections and Connect again' };
+
+  const rec: YtStoredAccount = {
+    id: crypto.randomUUID(),
+    name: item.snippet?.title ?? 'YouTube channel',
+    channelId: item.id,
+    encRefreshToken: enc,
+    subscriberCount: item.statistics?.subscriberCount,
+    at: new Date().toISOString(),
+  };
+  await updateDB((d) => {
+    d.youtubeAccounts = [rec, ...(d.youtubeAccounts ?? []).filter((a) => a.channelId !== rec.channelId)];
+    if (d.youtubeAuth) d.youtubeAuth.pendingState = undefined;
+    return undefined;
+  });
+  return { ok: true, name: rec.name };
+}
+
+/** Fresh access token for a channel (offline refresh token, renewed just-in-time). */
+async function accessTokenFor(acct: YtStoredAccount): Promise<string | null> {
+  const creds = await ytCredentials();
+  const refreshToken = decryptSecret(acct.encRefreshToken);
+  if (!creds || !refreshToken) return null;
+  const res = await fetch(TOKEN_ENDPOINT, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id: creds.clientId, client_secret: creds.clientSecret, refresh_token: refreshToken, grant_type: 'refresh_token' }),
+    cache: 'no-store',
+  });
+  const j = (await res.json()) as { access_token?: string };
+  return j.access_token ?? null;
+}
+
+export async function checkYtConnection(): Promise<{ name: string; channelId: string; subscribers?: string; ok: boolean; error?: string }[]> {
+  const db = await readDB();
+  const out = [];
+  for (const acct of db.youtubeAccounts ?? []) {
+    const token = await accessTokenFor(acct);
+    if (!token) {
+      out.push({ name: acct.name, channelId: acct.channelId, ok: false, error: 'token refresh failed — reconnect' });
+      continue;
+    }
+    try {
+      const res = await fetch(`${API}/channels?part=snippet,statistics&mine=true`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
+      const j = (await res.json()) as { items?: { snippet?: { title?: string }; statistics?: { subscriberCount?: string } }[]; error?: { message?: string } };
+      const item = j.items?.[0];
+      out.push(
+        item
+          ? { name: item.snippet?.title ?? acct.name, channelId: acct.channelId, subscribers: item.statistics?.subscriberCount, ok: true }
+          : { name: acct.name, channelId: acct.channelId, ok: false, error: j.error?.message ?? 'not authorized' },
+      );
+    } catch (err) {
+      out.push({ name: acct.name, channelId: acct.channelId, ok: false, error: (err as Error).message });
+    }
+  }
+  return out;
+}
+
+export async function disconnectYtChannel(id: string): Promise<void> {
+  await updateDB((db) => {
+    db.youtubeAccounts = (db.youtubeAccounts ?? []).filter((a) => a.id !== id);
+    return undefined;
+  });
+}
+
+// ── Metadata builders (pure, testable) ─────────────────────────────────────
+
+export function ytTitle(pack: DailyPack): string {
+  const names = pack.items.slice(0, 5).map((i) => i.productName.split(',')[0]);
+  let title = `TODAY'S 5 FINDS — ${names.join(' · ')} #Shorts`;
+  if (title.length > 100) title = `TODAY'S 5 FINDS — ${names[0]} · ${names[1]} +3 more #Shorts`.slice(0, 100);
+  return title;
+}
+
+export function ytDescription(pack: DailyPack, prices: Map<string, string>, siteUrl: string): string {
+  const lines: string[] = ["Aaj ke 5 picks — Machiavelli se 🛍️ (Today's 5 Finds)", ''];
+  let i = 1;
+  for (const item of pack.items.slice(0, 5)) {
+    const price = prices.get(item.productId);
+    lines.push(`${i}. ${item.productName}${price ? ` — ${price}` : ''}`);
+    i++;
+  }
+  lines.push('');
+  lines.push('★ har pick verified real buyer reviews (4★+) se curated');
+  lines.push(`Explore → ${siteUrl}`);
+  lines.push('');
+  lines.push('Music: Skins — KREZUS, Surreal_dvd');
+  lines.push('#shorts #shopping #findyours #shoponline #trending');
+  return lines.join('\n').slice(0, 4800);
+}
+
+// ── The daily publish ──────────────────────────────────────────────────────
+
+/** Resumable upload of the pack video as a public Short. Returns the video id. */
+async function uploadVideo(accessToken: string, videoBytes: Buffer, meta: { title: string; description: string; tags: string[] }): Promise<string> {
+  const initRes = await fetch(`${UPLOAD_ENDPOINT}?uploadType=resumable&part=snippet,status`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json; charset=UTF-8',
+      'X-Upload-Content-Type': 'video/mp4',
+      'X-Upload-Content-Length': String(videoBytes.byteLength),
+    },
+    body: JSON.stringify({
+      snippet: { title: meta.title, description: meta.description, tags: meta.tags, categoryId: '26' },
+      status: { privacyStatus: 'public', selfDeclaredMadeForKids: false },
+    }),
+    cache: 'no-store',
+  });
+  const location = initRes.headers.get('Location');
+  if (!location) {
+    const j = (await initRes.json().catch(() => ({}))) as { error?: { message?: string } };
+    throw new Error(j.error?.message ?? `upload init failed (${initRes.status})`);
+  }
+  const upRes = await fetch(location, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'video/mp4', 'Content-Length': String(videoBytes.byteLength) },
+    body: new Uint8Array(videoBytes),
+    cache: 'no-store',
+  });
+  const done = (await upRes.json()) as { id?: string; error?: { message?: string } };
+  if (!done.id) throw new Error(done.error?.message ?? `upload failed (${upRes.status})`);
+  return done.id;
+}
+
+/**
+ * Publish today's pack video to every connected YouTube channel — once per
+ * day per channel (idempotent). Triggered automatically after the daily pack
+ * builds (cron + monitor), and from the dashboard's "publish now" button.
+ */
+export async function publishDailyPackToYoutube(opts: { force?: boolean } = {}): Promise<{ skipped?: string; results: YtPublishRecord[] }> {
+  const db = await readDB();
+  const accounts = db.youtubeAccounts ?? [];
+  if (accounts.length === 0) return { skipped: 'no YouTube channel connected yet', results: [] };
+  if (!sharedStorageEnabled) return { skipped: 'shared storage not connected — the video needs a public URL', results: [] };
+
+  const pack = db.packs.find((p) => p.date === new Date().toISOString().slice(0, 10)) ?? db.packs.find((p) => p.status === 'ready');
+  if (!pack || pack.status !== 'ready' || !pack.videoRelPath) return { skipped: "today's pack is not ready yet", results: [] };
+
+  const videoUrl = storagePublicUrl(pack.videoRelPath);
+  if (!videoUrl) return { skipped: 'no public video URL', results: [] };
+
+  // Download once; the file is a few MB.
+  let videoBytes: Buffer;
+  try {
+    const res = await fetch(videoUrl, { cache: 'no-store' });
+    if (!res.ok) return { skipped: `video not reachable (${res.status})`, results: [] };
+    videoBytes = Buffer.from(await res.arrayBuffer());
+  } catch {
+    return { skipped: 'video URL unreachable', results: [] };
+  }
+
+  const prices = new Map<string, string>();
+  for (const p of db.products) {
+    if (p.price?.value) prices.set(p.id, p.price.value);
+  }
+  const siteUrl = db.website.ctaUrl || db.website.url || 'https://machiavelli-in.vercel.app/';
+  const meta = {
+    title: ytTitle(pack),
+    description: ytDescription(pack, prices, siteUrl),
+    tags: ['shorts', 'shopping', 'findyours', 'shoponline', 'machiavelli', 'trending', 'daily finds'],
+  };
+
+  const results: YtPublishRecord[] = [];
+  const done = new Set((db.youtubeLog ?? []).filter((r) => r.date === pack.date && r.status === 'ok').map((r) => r.channel));
+
+  for (const account of accounts) {
+    if (!opts.force && done.has(account.name)) continue;
+    const rec: YtPublishRecord = { date: pack.date, channel: account.name, status: 'error', at: new Date().toISOString() };
+    try {
+      const token = await accessTokenFor(account);
+      if (!token) throw new Error('token refresh failed — reconnect this channel');
+      const videoId = await uploadVideo(token, videoBytes, meta);
+      rec.status = 'ok';
+      rec.videoId = videoId;
+    } catch (err) {
+      rec.error = (err as Error).message;
+    }
+    results.push(rec);
+    await updateDB((d) => {
+      d.youtubeLog = [rec, ...(d.youtubeLog ?? [])].slice(0, 120);
+      return undefined;
+    });
+    await log('publish', `YouTube Short → ${account.name}: ${rec.status}${rec.videoId ? ` (${rec.videoId})` : ''}${rec.error ? ` (${rec.error})` : ''}`, rec.status === 'ok' ? 'success' : 'warn').catch(() => undefined);
+  }
+
+  return { results };
+}

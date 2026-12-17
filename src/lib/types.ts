@@ -249,6 +249,26 @@ export interface IgStoredAccount {
   at: string;
 }
 
+/** A YouTube channel connected via the dashboard (refresh token encrypted). */
+export interface YtStoredAccount {
+  id: string;
+  /** Channel title (human name). */
+  name: string;
+  channelId: string;
+  encRefreshToken: string;
+  subscriberCount?: string;
+  at: string;
+}
+
+export interface YtPublishRecord {
+  date: string;
+  channel: string;
+  status: 'ok' | 'error';
+  videoId?: string;
+  error?: string;
+  at: string;
+}
+
 // ── AI Brain / Agents ────────────────────────────────────────────────────────
 
 export type AgentId =
@@ -546,4 +566,10 @@ export interface Database {
   publisherAuth?: { encAppId: string; encAppSecret: string; at: string };
   /** Instagram accounts connected through the dashboard (tokens encrypted). */
   instagramAccounts?: IgStoredAccount[];
+  /** Encrypted Google OAuth client credentials + pending OAuth state. */
+  youtubeAuth?: { encClientId: string; encClientSecret: string; pendingState?: string; pendingStateAt?: string; at: string };
+  /** YouTube channels connected through the dashboard (refresh tokens encrypted). */
+  youtubeAccounts?: YtStoredAccount[];
+  /** YouTube auto-publish log (newest first). */
+  youtubeLog?: YtPublishRecord[];
 }
