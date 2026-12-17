@@ -445,49 +445,69 @@ async function generatePackInner(
         }),
       );
 
-      // Background music — guaranteed, copyright-free, never a broken/silent
-      // track: (1) Free To Use Music API chill/lofi track (attribution goes
-      // into the social caption), (2) the local royalty-free bundle in
-      // /public/music/, (3) the synthesized 112-BPM bed. Micro-SFX (whoosh/
-      // pop/riser/impact) always layer on top, and the assembler ducks the
-      // music smoothly under the voiceover.
-      let musicRel: string | null = db0.settings.video.musicFile ?? null;
+      // Audio bed — OWNER POLICY (2026-12-16): NO background music in the
+      // published videos, ever. Copyrighted tracks (and even licensed library
+      // music) invite Content ID claims on YouTube; the owner said "koi bhi
+      // music nahi". What remains: the AI voiceover plus the copyright-free
+      // synthesized micro-SFX layer (whoosh/pop/riser/impact) — original
+      // synth, zero claim risk. Flip MUSIC_ENABLED only if the owner asks.
+      const MUSIC_ENABLED = false;
+      let musicRel: string | null = null;
       let musicCredit: string | null = null;
-      if (!musicRel) {
+      if (MUSIC_ENABLED) {
+        musicRel = db0.settings.video.musicFile ?? null;
+        if (!musicRel) {
+          try {
+            const END_CARD_SEC = 3.22; // 2 beats + old 2.15s CTA hold — keep in sync with assemble's endDur
+            const dur = blueprint.totalDurationSec + END_CARD_SEC + 0.6;
+            const sfx = packSfxTimeline(blueprint.scenes, END_CARD_SEC);
+            const audioDir = path.join(process.cwd(), 'data', 'audio');
+            await fs.mkdir(audioDir, { recursive: true });
+            const bgm = await resolveBgm(date);
+            if (bgm) {
+              const bgmAbs = path.join(audioDir, `pack-bgm.${bgm.ext}`);
+              await fs.writeFile(bgmAbs, bgm.buffer);
+              const sfxAbs = path.join(audioDir, 'pack-sfx.wav');
+              await fs.writeFile(sfxAbs, generateMusicWav({ durationSec: dur, bpm: 112, sfx, bed: false }));
+              const mixAbs = path.join(audioDir, 'pack-music.wav');
+              const mx = await runFfmpeg([
+                '-y', '-stream_loop', '-1', '-i', bgmAbs, '-i', sfxAbs,
+                '-filter_complex',
+                `[0:a]aresample=44100,atrim=0:${dur.toFixed(2)},asetpts=N/SR/TB,volume=0.6[bg];` +
+                `[1:a]aresample=44100,volume=1.1[sfx];[bg][sfx]amix=inputs=2:duration=longest,volume=1.05[out]`,
+                '-map', '[out]', '-ar', '44100', '-ac', '2', mixAbs,
+              ]);
+              if (mx.code !== 0) throw new Error('bgm mix failed');
+              musicRel = path.join('audio', 'pack-music.wav');
+              musicCredit = bgm.credit;
+              await log('pack', `Music: ${bgm.title} (${bgm.source})`, 'success');
+            } else {
+              const tIdx = trackIndexForDate(date);
+              const wav = generateMusicWav({ durationSec: dur, bpm: 112, sfx, track: tIdx });
+              await fs.writeFile(path.join(audioDir, 'pack-beat.wav'), wav);
+              musicRel = path.join('audio', 'pack-beat.wav');
+              musicCredit = `Music: ${TRACKS[tIdx].name} — original composition (copyright-free)`;
+              await log('pack', `Music bed: ${TRACKS[tIdx].name} (copyright-free synth)`, 'success');
+            }
+          } catch {
+            musicRel = null; // video still builds, just without the bed
+          }
+        }
+      } else {
+        // No music: the audio bed is the SFX-only layer (identical levels to
+        // before — the assembler's music chain just carries whooshes/pops).
         try {
-          const END_CARD_SEC = 3.22; // 2 beats + old 2.15s CTA hold — keep in sync with assemble's endDur
+          const END_CARD_SEC = 3.22;
           const dur = blueprint.totalDurationSec + END_CARD_SEC + 0.6;
           const sfx = packSfxTimeline(blueprint.scenes, END_CARD_SEC);
           const audioDir = path.join(process.cwd(), 'data', 'audio');
           await fs.mkdir(audioDir, { recursive: true });
-          const bgm = await resolveBgm(date);
-          if (bgm) {
-            const bgmAbs = path.join(audioDir, `pack-bgm.${bgm.ext}`);
-            await fs.writeFile(bgmAbs, bgm.buffer);
-            const sfxAbs = path.join(audioDir, 'pack-sfx.wav');
-            await fs.writeFile(sfxAbs, generateMusicWav({ durationSec: dur, bpm: 112, sfx, bed: false }));
-            const mixAbs = path.join(audioDir, 'pack-music.wav');
-            const mx = await runFfmpeg([
-              '-y', '-stream_loop', '-1', '-i', bgmAbs, '-i', sfxAbs,
-              '-filter_complex',
-              `[0:a]aresample=44100,atrim=0:${dur.toFixed(2)},asetpts=N/SR/TB,volume=0.6[bg];` +
-              `[1:a]aresample=44100,volume=1.1[sfx];[bg][sfx]amix=inputs=2:duration=longest,volume=1.05[out]`,
-              '-map', '[out]', '-ar', '44100', '-ac', '2', mixAbs,
-            ]);
-            if (mx.code !== 0) throw new Error('bgm mix failed');
-            musicRel = path.join('audio', 'pack-music.wav');
-            musicCredit = bgm.credit;
-            await log('pack', `Music: ${bgm.title} (${bgm.source})`, 'success');
-          } else {
-            const tIdx = trackIndexForDate(date);
-            const wav = generateMusicWav({ durationSec: dur, bpm: 112, sfx, track: tIdx });
-            await fs.writeFile(path.join(audioDir, 'pack-beat.wav'), wav);
-            musicRel = path.join('audio', 'pack-beat.wav');
-            musicCredit = `Music: ${TRACKS[tIdx].name} — original composition (copyright-free)`;
-            await log('pack', `Music bed: ${TRACKS[tIdx].name} (copyright-free synth)`, 'success');
-          }
+          const wav = generateMusicWav({ durationSec: dur, bpm: 112, sfx, bed: false });
+          await fs.writeFile(path.join(audioDir, 'pack-sfx.wav'), wav);
+          musicRel = path.join('audio', 'pack-sfx.wav');
+          await log('pack', 'Audio: AI voiceover + copyright-free SFX only (no music — owner policy)', 'success');
         } catch {
-          musicRel = null; // video still builds, just without the bed
+          musicRel = null;
         }
       }
 

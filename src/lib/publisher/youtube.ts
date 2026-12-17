@@ -199,7 +199,6 @@ export function ytDescription(pack: DailyPack, prices: Map<string, string>, site
   lines.push('★ har pick verified real buyer reviews (4★+) se curated');
   lines.push(`Explore → ${siteUrl}`);
   lines.push('');
-  lines.push('Music: Skins — KREZUS, Surreal_dvd');
   lines.push('#shorts #shopping #findyours #shoponline #trending');
   return lines.join('\n').slice(0, 4800);
 }

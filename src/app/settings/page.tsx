@@ -221,7 +221,7 @@ export default function SettingsPage() {
           {/* LEFT: status + publish controls */}
           <div className="space-y-2">
             <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] px-4 py-3 text-xs text-gray-400">
-              Daily pack ready hote hi video <strong className="text-gray-200">Short</strong> ban kar channel par chala jaata hai — title, description, prices, site link aur “Skins” music credit sab automatic. Roz sirf ek baar.
+              Daily pack ready hote hi video <strong className="text-gray-200">Short</strong> ban kar channel par chala jaata hai — title, description, prices aur site link sab automatic. Roz sirf ek baar. (Music nahi — copyright-safe video + AI voiceover.)
             </div>
             <div className="flex flex-wrap gap-2">
               <button
