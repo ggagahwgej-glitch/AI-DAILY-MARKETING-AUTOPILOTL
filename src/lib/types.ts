@@ -489,6 +489,8 @@ export interface DailyPack {
   productIds: string[];
   items: PackItem[];
   videoRelPath: string | null;
+  /** Audio-content signature — a pack whose video predates an audio policy change (e.g. "no music") is stale and rebuilds automatically. */
+  audioSig?: string;
   voiceoverRelPath: string | null;
   pdfRelPath: string | null;
   videoDurationSec: number | null;

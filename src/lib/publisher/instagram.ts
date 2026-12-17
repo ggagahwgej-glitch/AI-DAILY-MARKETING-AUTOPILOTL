@@ -254,6 +254,9 @@ export async function publishDailyPack(opts: { force?: boolean } = {}): Promise<
 
   const pack = db.packs.find((p) => p.date === new Date().toISOString().slice(0, 10)) ?? db.packs.find((p) => p.status === 'ready');
   if (!pack || pack.status !== 'ready' || !pack.videoRelPath) return { skipped: "today's pack is not ready yet", results: [] };
+  if ((pack.audioSig ?? '') !== 'voice+sfx-nomusic-v1') {
+    return { skipped: 'video predates the no-music audio policy — it is being rebuilt', results: [] };
+  }
 
   const videoUrl = storagePublicUrl(pack.videoRelPath);
   if (!videoUrl) return { skipped: 'no public video URL', results: [] };

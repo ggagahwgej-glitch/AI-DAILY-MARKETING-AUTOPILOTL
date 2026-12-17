@@ -423,7 +423,10 @@ async function generatePackInner(
   // Step 4 — ONE combined video (all 5 products)
   let videoRel: string | null = pack?.videoRelPath ?? null;
   let videoDur: number | null = pack?.videoDurationSec ?? null;
-  if (force || rePicked || !videoRel || !(await fileExists(absOf(videoRel)))) {
+  // A video that predates the current audio policy (e.g. the old music-era
+  // build) is STALE even if the file exists — rebuild it, same selection.
+  const staleAudio = (pack?.audioSig ?? '') !== AUDIO_SIG;
+  if (force || rePicked || staleAudio || !videoRel || !(await fileExists(absOf(videoRel)))) {
     await persistPack((p) => {
       p.progress = 'Combined video bana rahe hain (5 products, 9:16 short)…';
     }, date);
@@ -540,8 +543,9 @@ async function generatePackInner(
       await persistPack((p) => {
         p.videoRelPath = videoRel;
         p.videoDurationSec = videoDur;
-        // (Caption credits removed with captions — BGM attribution now sits
-        // as a tiny credit line on the video end card.)
+        p.audioSig = AUDIO_SIG;
+        // (Caption credits removed with captions — with music gone there is no
+        // end-card credit line either; see the OWNER POLICY note above.)
       }, date);
       await persistDataFile(videoRel); // checkpoint the final video
       await log('pack', `Combined pack video assembled: ${res.relPath} (${res.durationSec}s)`, 'success');
@@ -624,6 +628,14 @@ export async function getDailyPack(date = todayStr()): Promise<DailyPack | null>
  * Make today's pack exist and be complete — generating whatever pieces are
  * missing. Idempotent; safe to call from the cron AND from page loads.
  */
+/**
+ * Audio-content signature stamped onto every built video. Bump it whenever
+ * the audio policy changes (this one: owner banned ALL music — copyright).
+ * A ready pack whose video carries an older signature is stale and rebuilds
+ * automatically (same product selection) on the next trigger.
+ */
+export const AUDIO_SIG = 'voice+sfx-nomusic-v1';
+
 export async function ensureDailyPack(opts: { force?: boolean; date?: string } = {}): Promise<DailyPack> {
   const date = opts.date ?? todayStr();
   if (packInFlight && packInFlight.date === date && !opts.force) return packInFlight.promise;
@@ -655,9 +667,10 @@ export async function ensureDailyPack(opts: { force?: boolean; date?: string } =
       return existing;
     }
 
-    if (existing && existing.status === 'ready' && !opts.force) {
+    if (existing && existing.status === 'ready' && !opts.force && (existing.audioSig ?? '') === AUDIO_SIG) {
       // Complete = today's selection + the video on disk + no brand-new store
-      // product left out (a fresh product unlocks an automatic re-pick).
+      // product left out (a fresh product unlocks an automatic re-pick) + the
+      // video built under the current audio policy.
       const dbNow = await readDB();
       const freshMissing = (dbNow.storeEvents ?? []).some(
         (e) =>

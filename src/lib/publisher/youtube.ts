@@ -250,6 +250,11 @@ export async function publishDailyPackToYoutube(opts: { force?: boolean } = {}):
 
   const pack = db.packs.find((p) => p.date === new Date().toISOString().slice(0, 10)) ?? db.packs.find((p) => p.status === 'ready');
   if (!pack || pack.status !== 'ready' || !pack.videoRelPath) return { skipped: "today's pack is not ready yet", results: [] };
+  // Never publish a video built under an older audio policy (e.g. the old
+  // music-era build) — the pack self-rebuilds on the next trigger.
+  if ((pack.audioSig ?? '') !== 'voice+sfx-nomusic-v1') {
+    return { skipped: 'video predates the no-music audio policy — it is being rebuilt; publish again in a few minutes', results: [] };
+  }
 
   const videoUrl = storagePublicUrl(pack.videoRelPath);
   if (!videoUrl) return { skipped: 'no public video URL', results: [] };
