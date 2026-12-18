@@ -5,12 +5,15 @@
  * NEVER robotic, used for all video audio. So this module owns the whole
  * voice identity and the quality pipeline:
  *
- *   1. ENGINE (best available, all human-grade neural):
- *        Gemini TTS (free tier, when GEMINI_API_KEY is set) → the closest
- *        thing to the "Gemini voice" the owner asked for.
- *        Microsoft Edge Neural TTS (keyless, free) — female neural voices
- *        ONLY. The old pipeline's male-voice and local-synth fallbacks are
- *        banned here: a silent voiceover is better than a robot voice.
+ *   1. ENGINE (best available, all human-grade neural, in order):
+ *        Gemini TTS (free tier, when GEMINI_API_KEY is set) — the "Gemini
+ *        voice" class the owner named.
+ *        Microsoft Edge Neural TTS — female neural voices ONLY, with a short
+ *        per-call budget (its WebSocket is unreliable from serverless).
+ *        StreamElements Polly (Raveena — en-IN female) — plain HTTPS, the
+ *        dependable floor that always works without a key.
+ *        The old pipeline's male-voice and local-synth fallbacks are banned
+ *        here: a silent voiceover is better than a robot voice.
  *   2. PROSODY: the script is synthesized sentence by sentence with tiny
  *      rate variation and natural 130ms breaths between sentences — this is
  *      what kills the "one long flat TTS line" feel.
@@ -33,6 +36,8 @@ export interface VoicePackIdentity {
   edgeVoices: string[];
   /** Gemini TTS preset voice (used when GEMINI_API_KEY is set). */
   geminiVoice: string;
+  /** StreamElements Polly voice — the keyless dependable floor. */
+  streamelementsVoice: string;
 }
 
 export const VOICE_PACK: VoicePackIdentity = {
@@ -43,6 +48,7 @@ export const VOICE_PACK: VoicePackIdentity = {
   // "TikTok narrator" polish; Neerja = the expressive Indian classic.
   edgeVoices: ['en-IN-SwaraNeural', 'en-US-JennyNeural', 'en-IN-NeerjaNeural'],
   geminiVoice: 'Aoede',
+  streamelementsVoice: 'Raveena', // Polly en-IN female
 };
 
 export interface VoicePackOutput {
@@ -84,7 +90,9 @@ async function geminiTtsPcm(text: string): Promise<Buffer> {
 const EDGE_PCM_FORMAT = 'raw-24khz-16bit-mono-pcm';
 
 async function edgeTtsPcm(text: string, voice: string, rate = '+0%', outputFormat = EDGE_PCM_FORMAT): Promise<Buffer> {
-  const tts = new EdgeTTS({ voice, lang: 'en-IN', outputFormat, rate, timeout: 25000 });
+  // Short budget: Edge's WebSocket is unreliable from serverless — fail fast
+  // so the next engine can take over inside the function time limit.
+  const tts = new EdgeTTS({ voice, lang: 'en-IN', outputFormat, rate, timeout: 9000 });
   const chunks: Buffer[] = [];
   for await (const part of tts.streamAudio(text)) {
     if (Buffer.isBuffer(part)) chunks.push(part);
@@ -92,6 +100,17 @@ async function edgeTtsPcm(text: string, voice: string, rate = '+0%', outputForma
   const audio = Buffer.concat(chunks);
   if (audio.length < 2048) throw new Error(`Edge TTS returned empty audio (${voice})`);
   return audio;
+}
+
+// ── StreamElements Polly (keyless, plain HTTPS — the dependable floor) ─────
+
+async function streamelementsMp3(text: string): Promise<Buffer> {
+  const url = `https://api.streamelements.com/kappa/v2/speech?voice=${encodeURIComponent(VOICE_PACK.streamelementsVoice)}&text=${encodeURIComponent(text)}`;
+  const res = await fetch(url, { cache: 'no-store' });
+  if (!res.ok) throw new Error(`StreamElements TTS ${res.status}`);
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.length < 2048) throw new Error('StreamElements TTS returned empty audio');
+  return buf;
 }
 
 // ── Prosody: sentence-wise synthesis with natural breaths ──────────────────
@@ -113,18 +132,23 @@ async function synthPcmSegmented(
   const sentences = splitSentences(text);
   const parts: Buffer[] = [];
   for (let i = 0; i < sentences.length; i++) {
-    let seg: Buffer | null = null;
-    for (let attempt = 0; attempt < 2 && !seg; attempt++) {
-      try {
-        seg = await engine(sentences[i], i);
-      } catch {
-        if (attempt === 1) throw new Error(`segment ${i + 1} failed`);
-      }
-    }
-    parts.push(seg!);
+    const seg = await engine(sentences[i], i);
+    if (!seg || seg.length < 512) throw new Error(`segment ${i + 1} produced no audio`);
+    parts.push(seg);
     if (i < sentences.length - 1) parts.push(SILENCE_16K(130)); // a human breath
   }
   return Buffer.concat(parts);
+}
+
+/** Compressed (mp3) engines: one call for the whole script — mp3 frames
+ *  cannot be padded with raw silence between segments. */
+async function synthWhole(
+  text: string,
+  engine: (script: string) => Promise<Buffer>,
+): Promise<Buffer> {
+  const audio = await engine(text);
+  if (!audio || audio.length < 2048) throw new Error('engine produced no audio');
+  return audio;
 }
 
 // ── Studio polish — the difference between "TTS" and "voiceover" ──────────
@@ -186,21 +210,28 @@ export async function synthesizeVoicePack(script: string): Promise<VoicePackOutp
   let lastErr: Error | null = null;
   for (const voice of VOICE_PACK.edgeVoices) {
     const rates = ['+2%', '+0%', '+1%', '+0%', '-1%'];
-    for (const mode of ['pcm', 'mp3'] as const) {
-      try {
-        const synth = (seg: string, i: number) =>
-          mode === 'pcm'
-            ? edgeTtsPcm(seg, voice, rates[i % rates.length])
-            : edgeTtsPcm(seg, voice, rates[i % rates.length], 'audio-24khz-96kbitrate-mono-mp3');
-        const raw = await synthPcmSegmented(text, synth);
-        const audio = mode === 'pcm'
-          ? await polishPcmToMp3(raw)
-          : await polishMp3ToMp3(raw);
-        return { audio, ext: 'mp3', engine: `edge-neural-${mode}`, voice };
-      } catch (err) {
-        lastErr = err as Error;
-      }
+    try {
+      const pcm = await synthPcmSegmented(text, (seg, i) => edgeTtsPcm(seg, voice, rates[i % rates.length]));
+      return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'edge-neural-pcm', voice };
+    } catch (err) {
+      lastErr = err as Error;
     }
+    try {
+      const mp3 = await synthWhole(text, (script) => edgeTtsPcm(script, voice, '+0%', 'audio-24khz-96kbitrate-mono-mp3'));
+      return { audio: await polishMp3ToMp3(mp3), ext: 'mp3', engine: 'edge-neural-mp3', voice };
+    } catch (err) {
+      lastErr = err as Error;
+    }
+  }
+
+  // 3) StreamElements Polly (Raveena, en-IN female) — plain HTTPS, the
+  //    dependable floor. Real female speech (never a local synth), run
+  //    through the same studio polish.
+  try {
+    const mp3 = await synthWhole(text, (script) => streamelementsMp3(script));
+    return { audio: await polishMp3ToMp3(mp3), ext: 'mp3', engine: 'streamelements-polly', voice: VOICE_PACK.streamelementsVoice };
+  } catch (err) {
+    lastErr = err as Error;
   }
   throw lastErr ?? new Error('all voice engines failed');
 }
@@ -227,5 +258,5 @@ async function polishMp3ToMp3(mp3: Buffer): Promise<Buffer> {
 /** What the dashboard shows for the voice pack card. */
 export function voicePackStatus(): { identity: VoicePackIdentity; engine: string } {
   const hasGemini = Boolean(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
-  return { identity: VOICE_PACK, engine: hasGemini ? 'Gemini TTS (premium)' : 'Edge Neural (free)' };
+  return { identity: VOICE_PACK, engine: hasGemini ? 'Gemini TTS (premium)' : 'MIA neural (Edge + Polly, free)' };
 }
