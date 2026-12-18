@@ -6,7 +6,7 @@ import { runFfmpeg } from './video/assemble';
 import { syncProductData, ratingPriceBadge } from './providers/storeSync';
 import { seedRatingFor } from './seed';
 import { runStoreMonitor } from './monitor';
-import { edgeTtsWithFallback } from './providers/edgeVoice';
+import { synthesizeVoicePack } from './voice/pack';
 import {
   readDB,
   updateDB,
@@ -412,23 +412,24 @@ async function generatePackInner(
     captionVariants: [],
   }));
 
-  // Step 3 — voiceover  // Step 3 — voiceover: FREE Microsoft Edge Neural TTS (no API key).
-  // Indian English voices (Neerja/Prabhat). Failure is non-fatal — the video
-  // ships with the music bed + SFX only and the UI can use the client-side
-  // window.speechSynthesis preview as a fallback.
+  // Step 3 — voiceover: the MIA female voice pack (human-grade neural TTS +
+  // studio polish — see voice/pack.ts). NEVER a male or robotic fallback: if
+  // no human engine is reachable the video ships voiceless (captions + SFX
+  // carry it) and the UI's client-side preview covers review.
   let voiceRel: string | null = pack?.voiceoverRelPath ?? null;
   if (force || rePicked || !voiceRel || !(await fileExists(absOf(voiceRel)))) {
     voiceRel = null;
     try {
       const blueprint0 = buildPackBlueprint(products, db0.website.name || 'our store');
-      const { audio, voice } = await edgeTtsWithFallback(blueprint0.voiceoverScript);
+      const vp = await synthesizeVoicePack(blueprint0.voiceoverScript);
+      const audio = vp.audio;
       const fileName = `pack-${date}-voice.mp3`;
       await fs.mkdir(AUDIO_DIR, { recursive: true });
       await fs.writeFile(path.join(AUDIO_DIR, fileName), audio);
       voiceRel = path.join('audio', fileName);
-      await log('pack', `Pack voiceover generated via Edge TTS (${voice})`, 'success');
+      await log('pack', `Voiceover generated via MIA voice pack (${vp.engine} · ${vp.voice})`, 'success');
     } catch (err) {
-      await log('pack', `Voiceover unavailable (${(err as Error).message}) — music-only video, client TTS fallback in UI`, 'warn');
+      await log('pack', `Voiceover unavailable (${(err as Error).message}) — voiceless video (SFX + captions carry it); NEVER a robot voice`, 'warn');
     }
     await persistPack((p) => {
       p.voiceoverRelPath = voiceRel;
@@ -646,11 +647,12 @@ export async function getDailyPack(date = todayStr()): Promise<DailyPack | null>
  */
 /**
  * Audio-content signature stamped onto every built video. Bump it whenever
- * the audio policy changes (this one: owner banned ALL music — copyright).
- * A ready pack whose video carries an older signature is stale and rebuilds
- * automatically (same product selection) on the next trigger.
+ * the audio policy changes (v1: owner banned ALL music — copyright; v2: the
+ * MIA female voice pack replaced the old TTS voice). A ready pack whose video
+ * carries an older signature is stale and rebuilds automatically (same
+ * product selection) on the next trigger.
  */
-export const AUDIO_SIG = 'voice+sfx-nomusic-v1';
+export const AUDIO_SIG = 'mia-voice+sfx-nomusic-v2';
 
 export async function ensureDailyPack(opts: { force?: boolean; date?: string } = {}): Promise<DailyPack> {
   const date = opts.date ?? todayStr();

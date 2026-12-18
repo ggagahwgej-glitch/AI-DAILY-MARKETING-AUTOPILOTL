@@ -16,6 +16,7 @@
 
 import crypto from 'crypto';
 import { readDB, updateDB, log } from '../store';
+import { AUDIO_SIG } from '../dailyPack';
 import { storagePublicUrl, sharedStorageEnabled } from '../storage';
 import { encryptSecret, decryptSecret } from './igAuth';
 import type { DailyPack, YtPublishRecord, YtStoredAccount } from '../types';
@@ -273,7 +274,7 @@ export async function publishDailyPackToYoutube(opts: { force?: boolean } = {}):
   // (a stale-sig video must never ship), oldest first.
   const cutoff = Date.now() - 7 * 24 * 3600 * 1000;
   const pendingPacks = db.packs
-    .filter((p) => p.status === 'ready' && p.videoRelPath && (p.audioSig ?? '') === 'voice+sfx-nomusic-v1' && Date.parse(`${p.date}T00:00:00Z`) >= cutoff)
+    .filter((p) => p.status === 'ready' && p.videoRelPath && (p.audioSig ?? '') === AUDIO_SIG && Date.parse(`${p.date}T00:00:00Z`) >= cutoff)
     .sort((a, b) => a.date.localeCompare(b.date));
   if (pendingPacks.length === 0) return { skipped: 'no ready video waiting to publish', results: [] };
 

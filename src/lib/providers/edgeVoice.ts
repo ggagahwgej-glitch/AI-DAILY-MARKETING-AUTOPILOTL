@@ -20,7 +20,7 @@ const OUTPUT_FORMAT = 'audio-24khz-48kbitrate-mono-mp3';
 
 export async function edgeTtsSynth(
   text: string,
-  opts: { voice?: string; rate?: string } = {},
+  opts: { voice?: string; rate?: string; outputFormat?: string } = {},
 ): Promise<Buffer> {
   const voice = opts.voice && Object.values(EDGE_VOICES).includes(opts.voice as never)
     ? opts.voice
@@ -28,7 +28,7 @@ export async function edgeTtsSynth(
   const tts = new EdgeTTS({
     voice,
     lang: 'en-IN',
-    outputFormat: OUTPUT_FORMAT,
+    outputFormat: opts.outputFormat ?? OUTPUT_FORMAT,
     rate: opts.rate ?? '+0%',
     timeout: 25000,
   });

@@ -24,6 +24,9 @@ export default function SettingsPage() {
     log?: { date: string; account: string; placement: string; status: string; error?: string; at: string }[];
   } | null>(null);
   const [igCheck, setIgCheck] = useState<{ name: string; ok: boolean; username?: string; accountType?: string; error?: string }[] | null>(null);
+  const [vp, setVp] = useState<{ engine?: string; identity?: { name: string; tagline: string } } | null>(null);
+  const [vpBusy, setVpBusy] = useState(false);
+  const [vpSample, setVpSample] = useState('');
   const [yt, setYt] = useState<{
     configured?: boolean;
     credentialsSaved?: boolean;
@@ -56,6 +59,15 @@ export default function SettingsPage() {
       /* transient */
     }
   };
+  const loadVp = async () => {
+    try {
+      const r = await api('/api/tts', 'GET');
+      const packInfo = (r as unknown as { pack?: { engine: string; identity: { name: string; tagline: string } } }).pack;
+      if (packInfo) setVp(packInfo);
+    } catch {
+      /* transient */
+    }
+  };
 
   useEffect(() => {
     if (state?.settings) setNoRepeat(state.settings.noRepeatDays);
@@ -64,6 +76,7 @@ export default function SettingsPage() {
   useEffect(() => {
     void loadIg();
     void loadYt();
+    void loadVp();
     const ytResult = new URLSearchParams(window.location.search).get('yt');
     if (ytResult === 'connected') {
       setToast('🎉 YouTube channel connected!');
@@ -204,6 +217,74 @@ export default function SettingsPage() {
               <div className="text-xs text-gray-500">Upload music on the Voice Studio page</div>
             </div>
             <StatusPill kind={s.video.musicFile ? 'ok' : 'idle'}>{s.video.musicFile ? 'music set' : 'none'}</StatusPill>
+          </div>
+        </div>
+      </Card>
+
+      {/* ── MIA — female voice pack ────────────────────────────────────── */}
+      <Card
+        title="🎙️ Voice Pack — MIA"
+        subtitle="Har video ki awaaz — natural female, human jaisi (robot bilkul nahi). Ek hi voice, hamesha."
+        actions={
+          <StatusPill kind={vp?.engine?.includes('Gemini') ? 'ok' : 'info'}>
+            {vp?.engine ?? 'checking…'}
+          </StatusPill>
+        }
+      >
+        <div className="grid gap-4 lg:grid-cols-2">
+          <div className="space-y-2">
+            <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] px-4 py-3 text-xs text-gray-400">
+              <strong className="text-gray-200">MIA</strong> — Indian-English female voice. Video voiceover, preview, sab jagah
+              <strong className="text-gray-200"> yahi ek voice</strong>. Pipeline: neural TTS → sentence-wise natural pacing
+              (saans jaisi pauses) → studio polish (EQ + compression + broadcast loudness).
+              <div className="mt-2 text-[11px] text-gray-500">
+                Robot/male fallback hamesha ke liye BAND — engine na mile to video bina voice ke banta hai, lekin robot kabhi nahi.
+                {vp?.engine?.includes('Gemini') ? '' : ' (Aur premium chahiye? Vercel me GEMINI_API_KEY daalte hi Gemini TTS activate ho jaata hai.)'}
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                className="btn-primary btn-sm"
+                disabled={vpBusy}
+                onClick={async () => {
+                  setVpBusy(true);
+                  try {
+                    const res = await fetch('/api/tts', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ text: "Today's 5 finds — curated from verified four star plus reviews. Explore the full collection on our store." }),
+                    });
+                    if (res.ok && res.headers.get('content-type')?.includes('audio')) {
+                      const blob = await res.blob();
+                      const url = URL.createObjectURL(blob);
+                      new Audio(url).play();
+                      setVpSample('MIA ki awaaz — abhi baji 🔊');
+                    } else {
+                      const j = await res.json();
+                      setVpSample(j.error ?? 'Preview fail — dobara try karein');
+                    }
+                  } catch {
+                    setVpSample('Preview fail — dobara try karein');
+                  }
+                  setVpBusy(false);
+                }}
+              >
+                {vpBusy ? 'Ban raha hai…' : '🔊 MIA ki awaaz suniye'}
+              </button>
+              <span className="self-center text-xs text-gray-500">{vpSample}</span>
+            </div>
+          </div>
+          <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-3 text-[11px] leading-relaxed text-gray-400">
+            <strong className="text-gray-200">Ye voice kahan-kahan:</strong>
+            <ul className="mt-1 list-disc space-y-1 pl-4">
+              <li>Roz ka daily video — voiceover (poori script)</li>
+              <li>Website previews — yahi sample</li>
+              <li>Future: Voice AI upgrades isi voice identity me</li>
+            </ul>
+            <div className="mt-2">
+              <strong className="text-gray-200">Quality rule:</strong> ElevenLabs/TikTok/Gemini class natural sound —
+              isliye studio-grade post-processing har audio par lagti hai.
+            </div>
           </div>
         </div>
       </Card>

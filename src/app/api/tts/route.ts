@@ -1,14 +1,21 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { edgeTtsSynth, EDGE_VOICES } from '@/lib/providers/edgeVoice';
+import { synthesizeVoicePack, voicePackStatus, VOICE_PACK } from '@/lib/voice/pack';
 
-export const maxDuration = 60;
+export const maxDuration = 120;
 
 /**
- * POST /api/tts — free Microsoft Edge Neural TTS (no API key).
- * Body: { text: string, voice?: 'en-IN-NeerjaNeural' | 'en-IN-PrabhatNeural', rate?: string }
- * Returns audio/mpeg. On failure returns { fallback: 'client' } so the UI can
- * use the browser's window.speechSynthesis instead.
+ * GET  /api/tts — the voice pack identity + engine status (dashboard card).
+ * POST /api/tts — synthesize speech.
+ *   { text }                      → the MIA voice pack (polished, human-grade)
+ *   { text, voice: 'en-IN-NeerjaNeural' | ... } → a raw named Edge voice
+ * Returns audio/mpeg. On engine failure returns { fallback: 'client' } so the
+ * UI can use the browser's window.speechSynthesis instead.
  */
+export async function GET() {
+  return NextResponse.json({ ok: true, pack: voicePackStatus() });
+}
+
 export async function POST(req: NextRequest) {
   let body: { text?: string; voice?: string; rate?: string };
   try {
@@ -21,10 +28,14 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: 'text is required' }, { status: 400 });
   }
   try {
-    const audio = await edgeTtsSynth(text, {
-      voice: body.voice && (Object.values(EDGE_VOICES) as string[]).includes(body.voice) ? body.voice : undefined,
-      rate: body.rate,
-    });
+    let audio: Buffer;
+    if (body.voice && (Object.values(EDGE_VOICES) as string[]).includes(body.voice)) {
+      // Legacy named voices (task-11) — raw Edge output, no polish.
+      audio = await edgeTtsSynth(text, { voice: body.voice, rate: body.rate });
+    } else {
+      // The voice pack — what the videos use.
+      ({ audio } = await synthesizeVoicePack(text));
+    }
     return new NextResponse(new Uint8Array(audio), {
       status: 200,
       headers: {
@@ -34,7 +45,7 @@ export async function POST(req: NextRequest) {
     });
   } catch (err) {
     return NextResponse.json(
-      { ok: false, error: (err as Error).message, fallback: 'client' },
+      { ok: false, error: (err as Error).message, fallback: 'client', pack: VOICE_PACK.name },
       { status: 502 },
     );
   }
