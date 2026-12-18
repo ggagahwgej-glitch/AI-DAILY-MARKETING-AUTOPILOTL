@@ -17,6 +17,15 @@ export async function GET(req: NextRequest) {
   // ?engine=polly|edge|gemini → force one engine (diagnostics).
   const text = (req.nextUrl.searchParams.get('text') ?? '').slice(0, 5000);
   const only = (req.nextUrl.searchParams.get('engine') ?? '').trim() || undefined;
+  if (req.nextUrl.searchParams.get('probe')) {
+    // diagnostics: model weight locations + last storage-mirror report
+    try {
+      const { modelDiagnostics } = await import('../../../lib/voice/model');
+      return NextResponse.json(await modelDiagnostics());
+    } catch (e) {
+      return NextResponse.json({ ok: false, error: String(e) });
+    }
+  }
   if (!text.trim()) {
     return NextResponse.json({ ok: true, pack: voicePackStatus() });
   }
