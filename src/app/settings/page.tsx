@@ -347,7 +347,7 @@ export default function SettingsPage() {
                   <a className="text-mint underline" href="https://console.cloud.google.com/" target="_blank" rel="noreferrer">console.cloud.google.com</a> → new project → <strong>APIs &amp; Services</strong> → “YouTube Data API v3” → <strong>Enable</strong>
                 </li>
                 <li><strong>OAuth consent screen</strong> → External → bas naam daalein → <strong>Publish</strong> (Testing me refresh token 7 din me marta hai — isliye Publish zaroor)</li>
-                <li><strong>Credentials → Create → OAuth client ID → Web application</strong> → Authorized redirect URI me yeh daalein: <code className="text-mint">{typeof window !== 'undefined' ? window.location.origin : ''}/api/publish/youtube/callback</code></li>
+                <li><strong>Credentials → Create → OAuth client ID → Web application</strong> → Authorized redirect URI me yeh daalein: <code className="text-mint">https://ai-daily-marketing-autopilot.vercel.app/api/publish/youtube/callback</code></li>
                 <li>Client ID + Client Secret copy karke <strong>UPAR paste</strong> karein → Save</li>
                 <li><strong>“Sign in with Google”</strong> dabayein — apne channel wale account se. Bas! 🎉</li>
               </ol>

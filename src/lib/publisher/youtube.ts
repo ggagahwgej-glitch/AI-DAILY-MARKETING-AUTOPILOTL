@@ -61,7 +61,11 @@ export async function ytAuthUrl(origin: string): Promise<{ ok: true; url: string
   const creds = await ytCredentials();
   if (!creds) return { ok: false, error: 'Save the Google Client ID/Secret first (box ①).' };
   const state = crypto.randomBytes(16).toString('hex');
-  const redirectUri = `${origin}/api/publish/youtube/callback`;
+  // Always use the CANONICAL production domain for the OAuth redirect: the
+  // generated Vercel alias hosts change with every deploy and would break the
+  // Google-registered redirect URI mid-flow. YT_REDIRECT_ORIGIN overrides.
+  const canonical = process.env.YT_REDIRECT_ORIGIN ?? 'https://ai-daily-marketing-autopilot.vercel.app';
+  const redirectUri = `${canonical}/api/publish/youtube/callback`;
   await updateDB((db) => {
     const a = db.youtubeAuth ?? { encClientId: '', encClientSecret: '', at: new Date().toISOString() };
     a.pendingState = state;
@@ -240,9 +244,13 @@ async function uploadVideo(accessToken: string, videoBytes: Buffer, meta: { titl
 }
 
 /**
- * Publish today's pack video to every connected YouTube channel — once per
- * day per channel (idempotent). Triggered automatically after the daily pack
+ * Publish the daily pack videos to every connected YouTube channel — once per
+ * (day, channel), idempotent. TRIGGERED automatically after the daily pack
  * builds (cron + monitor), and from the dashboard's "publish now" button.
+ *
+ * BACKFILL: not just today — every ready pack from the last 7 days that has
+ * not shipped yet goes out (oldest first). A day whose publish was blocked
+ * (e.g. the channel was connected later) is never lost.
  */
 export async function publishDailyPackToYoutube(opts: { force?: boolean } = {}): Promise<{ skipped?: string; results: YtPublishRecord[] }> {
   const db = await readDB();
@@ -250,59 +258,61 @@ export async function publishDailyPackToYoutube(opts: { force?: boolean } = {}):
   if (accounts.length === 0) return { skipped: 'no YouTube channel connected yet', results: [] };
   if (!sharedStorageEnabled) return { skipped: 'shared storage not connected — the video needs a public URL', results: [] };
 
-  const pack = db.packs.find((p) => p.date === new Date().toISOString().slice(0, 10)) ?? db.packs.find((p) => p.status === 'ready');
-  if (!pack || pack.status !== 'ready' || !pack.videoRelPath) return { skipped: "today's pack is not ready yet", results: [] };
-  // Never publish a video built under an older audio policy (e.g. the old
-  // music-era build) — the pack self-rebuilds on the next trigger.
-  if ((pack.audioSig ?? '') !== 'voice+sfx-nomusic-v1') {
-    return { skipped: 'video predates the no-music audio policy — it is being rebuilt; publish again in a few minutes', results: [] };
-  }
-
-  const videoUrl = storagePublicUrl(pack.videoRelPath);
-  if (!videoUrl) return { skipped: 'no public video URL', results: [] };
-
-  // Download once; the file is a few MB.
-  let videoBytes: Buffer;
-  try {
-    const res = await fetch(videoUrl, { cache: 'no-store' });
-    if (!res.ok) return { skipped: `video not reachable (${res.status})`, results: [] };
-    videoBytes = Buffer.from(await res.arrayBuffer());
-  } catch {
-    return { skipped: 'video URL unreachable', results: [] };
-  }
+  // Ready videos awaiting publish: last 7 days, current audio policy only
+  // (a stale-sig video must never ship), oldest first.
+  const cutoff = Date.now() - 7 * 24 * 3600 * 1000;
+  const pendingPacks = db.packs
+    .filter((p) => p.status === 'ready' && p.videoRelPath && (p.audioSig ?? '') === 'voice+sfx-nomusic-v1' && Date.parse(`${p.date}T00:00:00Z`) >= cutoff)
+    .sort((a, b) => a.date.localeCompare(b.date));
+  if (pendingPacks.length === 0) return { skipped: 'no ready video waiting to publish', results: [] };
 
   const prices = new Map<string, string>();
   for (const p of db.products) {
     if (p.price?.value) prices.set(p.id, p.price.value);
   }
   const siteUrl = db.website.ctaUrl || db.website.url || 'https://machiavelli-in.vercel.app/';
-  const meta = {
-    title: ytTitle(pack),
-    description: ytDescription(pack, prices, siteUrl),
-    tags: ['shorts', 'shopping', 'findyours', 'shoponline', 'machiavelli', 'trending', 'daily finds'],
-  };
 
   const results: YtPublishRecord[] = [];
-  const done = new Set((db.youtubeLog ?? []).filter((r) => r.date === pack.date && r.status === 'ok').map((r) => r.channel));
+  const done = new Set((db.youtubeLog ?? []).filter((r) => r.status === 'ok').map((r) => `${r.date}|${r.channel}`));
 
-  for (const account of accounts) {
-    if (!opts.force && done.has(account.name)) continue;
-    const rec: YtPublishRecord = { date: pack.date, channel: account.name, status: 'error', at: new Date().toISOString() };
-    try {
-      const token = await accessTokenFor(account);
-      if (!token) throw new Error('token refresh failed — reconnect this channel');
-      const videoId = await uploadVideo(token, videoBytes, meta);
-      rec.status = 'ok';
-      rec.videoId = videoId;
-    } catch (err) {
-      rec.error = (err as Error).message;
+  for (const pack of pendingPacks) {
+    const meta = {
+      title: ytTitle(pack),
+      description: ytDescription(pack, prices, siteUrl),
+      tags: ['shorts', 'shopping', 'findyours', 'shoponline', 'machiavelli', 'trending', 'daily finds'],
+    };
+
+    // Download this pack's video at most once (shared across accounts).
+    let videoBytes: Buffer | null = null;
+
+    for (const account of accounts) {
+      if (!opts.force && done.has(`${pack.date}|${account.name}`)) continue;
+
+      const rec: YtPublishRecord = { date: pack.date, channel: account.name, status: 'error', at: new Date().toISOString() };
+      try {
+        const videoUrl = storagePublicUrl(pack.videoRelPath!);
+        if (!videoUrl) throw new Error('no public video URL');
+        if (!videoBytes) {
+          const res = await fetch(videoUrl, { cache: 'no-store' });
+          if (!res.ok) throw new Error(`video not reachable (${res.status})`);
+          videoBytes = Buffer.from(await res.arrayBuffer());
+        }
+        const token = await accessTokenFor(account);
+        if (!token) throw new Error('token refresh failed — reconnect this channel');
+        const videoId = await uploadVideo(token, videoBytes, meta);
+        rec.status = 'ok';
+        rec.videoId = videoId;
+        done.add(`${pack.date}|${account.name}`);
+      } catch (err) {
+        rec.error = (err as Error).message;
+      }
+      results.push(rec);
+      await updateDB((d) => {
+        d.youtubeLog = [rec, ...(d.youtubeLog ?? [])].slice(0, 120);
+        return undefined;
+      });
+      await log('publish', `YouTube Short ${pack.date} → ${account.name}: ${rec.status}${rec.videoId ? ` (${rec.videoId})` : ''}${rec.error ? ` (${rec.error})` : ''}`, rec.status === 'ok' ? 'success' : 'warn').catch(() => undefined);
     }
-    results.push(rec);
-    await updateDB((d) => {
-      d.youtubeLog = [rec, ...(d.youtubeLog ?? [])].slice(0, 120);
-      return undefined;
-    });
-    await log('publish', `YouTube Short → ${account.name}: ${rec.status}${rec.videoId ? ` (${rec.videoId})` : ''}${rec.error ? ` (${rec.error})` : ''}`, rec.status === 'ok' ? 'success' : 'warn').catch(() => undefined);
   }
 
   return { results };
