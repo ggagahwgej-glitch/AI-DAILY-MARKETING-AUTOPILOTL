@@ -210,6 +210,8 @@ export interface AppSettings {
   brain: BrainSettings;
   /** Instagram auto-publish (Meta Graph API). Tokens live in env, never here. */
   instagram?: InstagramSettings;
+  /** YouTube auto-publish switch — publishing requires enabled === true (strict owner opt-in). */
+  youtube?: { enabled: boolean };
 }
 
 // ── Instagram auto-publish (Meta Graph API) ─────────────────────────────────
@@ -263,7 +265,7 @@ export interface YtStoredAccount {
 export interface YtPublishRecord {
   date: string;
   channel: string;
-  status: 'ok' | 'error';
+  status: 'ok' | 'error' | 'withdrawn';
   videoId?: string;
   error?: string;
   at: string;

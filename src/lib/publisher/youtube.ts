@@ -254,6 +254,11 @@ async function uploadVideo(accessToken: string, videoBytes: Buffer, meta: { titl
  */
 export async function publishDailyPackToYoutube(opts: { force?: boolean } = {}): Promise<{ skipped?: string; results: YtPublishRecord[] }> {
   const db = await readDB();
+  // OWNER SWITCH — publishing is strictly opt-in: until the owner turns the
+  // toggle ON in Settings, nothing ever ships (they review the videos first).
+  if (db.settings.youtube?.enabled !== true && !opts.force) {
+    return { skipped: 'auto-publish is OFF (Settings → YouTube toggle) — nothing will publish until you enable it', results: [] };
+  }
   const accounts = db.youtubeAccounts ?? [];
   if (accounts.length === 0) return { skipped: 'no YouTube channel connected yet', results: [] };
   if (!sharedStorageEnabled) return { skipped: 'shared storage not connected — the video needs a public URL', results: [] };
@@ -316,4 +321,56 @@ export async function publishDailyPackToYoutube(opts: { force?: boolean } = {}):
   }
 
   return { results };
+}
+
+/**
+ * UNDO: delete every video this system published (owner said "publish nahi
+ * karna tha"). Attempts the API delete first (videos.delete accepts the
+ * youtube.upload scope for the owner's own uploads); anything the API
+ * refuses is reported back so the owner can remove it in YouTube Studio.
+ * Also flips the auto-publish toggle OFF as part of the withdraw.
+ */
+export async function withdrawPublished(): Promise<{ deleted: string[]; failed: { id: string; error: string }[]; message: string }> {
+  const db = await readDB();
+  const deleted: string[] = [];
+  const failed: { id: string; error: string }[] = [];
+  const okRecords = (db.youtubeLog ?? []).filter((r) => r.status === 'ok' && r.videoId);
+  const accountByName = new Map((db.youtubeAccounts ?? []).map((a) => [a.name, a]));
+
+  for (const rec of okRecords) {
+    const account = accountByName.get(rec.channel) ?? (db.youtubeAccounts ?? [])[0];
+    if (!account) {
+      failed.push({ id: rec.videoId!, error: 'no connected account with a token' });
+      continue;
+    }
+    try {
+      const token = await accessTokenFor(account);
+      if (!token) throw new Error('token refresh failed');
+      const res = await fetch(`${API}/videos?id=${encodeURIComponent(rec.videoId!)}&access_token=${encodeURIComponent(token)}`, { method: 'DELETE', cache: 'no-store' });
+      if (res.status === 204 || res.ok) {
+        deleted.push(rec.videoId!);
+      } else {
+        const j = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
+        failed.push({ id: rec.videoId!, error: j.error?.message ?? `delete failed (${res.status})` });
+      }
+    } catch (err) {
+      failed.push({ id: rec.videoId!, error: (err as Error).message });
+    }
+    await updateDB((d) => {
+      const rec2 = (d.youtubeLog ?? []).find((r) => r.videoId === rec.videoId && r.status === 'ok');
+      if (rec2 && deleted.includes(rec.videoId!)) rec2.status = 'withdrawn';
+      return undefined;
+    });
+  }
+
+  await updateDB((d) => {
+    d.settings.youtube = { enabled: false };
+    return undefined;
+  });
+
+  return {
+    deleted,
+    failed,
+    message: `${deleted.length} video(s) deleted; ${failed.length} need manual removal (YouTube Studio → Content)`,
+  };
 }

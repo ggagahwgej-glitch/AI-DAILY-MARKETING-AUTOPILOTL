@@ -27,6 +27,7 @@ export default function SettingsPage() {
   const [yt, setYt] = useState<{
     configured?: boolean;
     credentialsSaved?: boolean;
+    settings?: { enabled: boolean };
     accounts?: { id: string; name: string; channelId: string; subscriberCount?: string }[];
     log?: { date: string; channel: string; status: string; videoId?: string; error?: string; at: string }[];
   } | null>(null);
@@ -220,6 +221,20 @@ export default function SettingsPage() {
         <div className="grid gap-4 lg:grid-cols-2">
           {/* LEFT: status + publish controls */}
           <div className="space-y-2">
+            <div className="flex items-center justify-between rounded-xl border border-white/[0.07] bg-white/[0.02] px-4 py-3">
+              <div>
+                <div className="text-sm font-medium text-white">Auto-publish ON</div>
+                <div className="text-xs text-gray-500">OFF = kuch bhi publish nahi hoga (sirf aapke “Publish now” se)</div>
+              </div>
+              <Toggle
+                checked={yt?.settings?.enabled === true}
+                onChange={async (v) => {
+                  await api('/api/settings', 'PUT', { youtube: { enabled: v } });
+                  await loadYt();
+                  setToast(v ? 'Auto-publish ON — kal se roz jaayega' : 'Auto-publish OFF — kuch publish nahi hoga');
+                }}
+              />
+            </div>
             <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] px-4 py-3 text-xs text-gray-400">
               Daily pack ready hote hi video <strong className="text-gray-200">Short</strong> ban kar channel par chala jaata hai — title, description, prices aur site link sab automatic. Roz sirf ek baar. (Music nahi — copyright-safe video + AI voiceover.)
             </div>

@@ -7,6 +7,7 @@ import {
   checkYtConnection,
   disconnectYtChannel,
   publishDailyPackToYoutube,
+  withdrawPublished,
 } from '@/lib/publisher/youtube';
 import { readDB } from '@/lib/store';
 
@@ -15,6 +16,8 @@ export const maxDuration = 300;
 
 /**
  * GET  /api/publish/youtube — connection state + channels + publish log.
+ * GET  /api/publish/youtube?withdraw=1 — UNDO: delete published videos and
+ *      switch auto-publish OFF (owner said publish nahi karna tha).
  * POST /api/publish/youtube — one of:
  *   { action: 'save-auth', clientId, clientSecret }  save Google OAuth client
  *   { action: 'connect' }   → { url } the Google sign-in URL for this site
@@ -22,13 +25,20 @@ export const maxDuration = 300;
  *   { action: 'check' }     verify every channel's token
  *   { action: 'publish-now' }
  */
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
     const db = await readDB();
+
+    if (new URL(req.url).searchParams.get('withdraw') === '1') {
+      const w = await withdrawPublished();
+      return ok({ ...w, settings: { enabled: false } });
+    }
+
     const today = new Date().toISOString().slice(0, 10);
     return ok({
       configured: (db.youtubeAccounts ?? []).length > 0,
       credentialsSaved: await ytAuthReady(),
+      settings: { enabled: db.settings.youtube?.enabled === true },
       accounts: (db.youtubeAccounts ?? []).map((a) => {
         const { encRefreshToken: _enc, ...rest } = a;
         return rest;
