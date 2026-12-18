@@ -53,10 +53,13 @@ async function exists(p: string): Promise<boolean> {
   }
 }
 
-async function uploadToStorage(sb: { url: string; key: string; bucket: string }, rel: string, body: Buffer): Promise<{ ok: boolean; err?: string }> {
-  // The plain object endpoint hard-caps uploads (413 EntityTooLarge around ~50MB
-  // at the gateway regardless of bucket file_size_limit) — big files use TUS.
-  if (body.length > 40 * 1024 * 1024) return uploadResumable(sb, rel, body);
+// The project's per-file upload limit (tenant-level, ~50MB) blocks any single
+// big object on BOTH the plain endpoint (413) and TUS create (413). The one
+// deterministic path: split big files into <19MB parts, upload each with the
+// plain POST (proven working), and reassemble on download.
+const CHUNK_SIZE = 19 * 1024 * 1024;
+
+async function uploadPart(sb: { url: string; key: string; bucket: string }, rel: string, body: Buffer): Promise<{ ok: boolean; err?: string }> {
   try {
     const res = await fetch(`${sb.url}/storage/v1/object/${sb.bucket}/${KOKORO_STORAGE_PREFIX}/${rel}`, {
       method: 'POST',
@@ -73,70 +76,44 @@ async function uploadToStorage(sb: { url: string; key: string; bucket: string },
   }
 }
 
-/** TUS resumable upload — kept as a fallback path for very big files. */
-function b64(s: string): string {
-  return Buffer.from(s, 'utf8').toString('base64');
-}
-
-export async function uploadResumable(sb: { url: string; key: string; bucket: string }, rel: string, body: Buffer): Promise<{ ok: boolean; err?: string }> {
+async function headExists(sb: { url: string; key: string; bucket: string }, rel: string): Promise<boolean> {
   try {
-    const objectPath = `${KOKORO_STORAGE_PREFIX}/${rel}`;
-    // Per supabase/storage tus namingFunction: metadata keys are
-    // `bucketName` + `objectName` + `contentType`, values standard base64.
-    const meta = [`bucketName ${b64(sb.bucket)}`, `objectName ${b64(objectPath)}`, `contentType ${b64('application/octet-stream')}`].join(',');
-    const create = await fetch(`${sb.url}/storage/v1/upload/resumable`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${sb.key}`,
-        'x-upsert': 'true',
-        'Tus-Resumable': '1.0.0',
-        'Upload-Length': String(body.length),
-        'Upload-Metadata': meta,
-      },
+    const res = await fetch(`${sb.url}/storage/v1/object/${sb.bucket}/${KOKORO_STORAGE_PREFIX}/${rel}`, {
+      method: 'HEAD',
+      headers: { Authorization: `Bearer ${sb.key}` },
     });
-    if (!create.ok) return { ok: false, err: `TUS create ${create.status}: ${(await create.text()).slice(0, 300)}` };
-    let uploadUrl = create.headers.get('location') || '';
-    if (!uploadUrl) {
-      try {
-        const j = (await create.json()) as { upload_url?: string };
-        uploadUrl = j.upload_url || '';
-      } catch {
-        /* no body */
-      }
-    }
-    if (!uploadUrl) return { ok: false, err: 'TUS create: no Location/upload_url' };
-    if (uploadUrl.startsWith('/')) uploadUrl = `${sb.url}${uploadUrl}`;
-    const CHUNK = 6 * 1024 * 1024;
-    let offset = 0;
-    while (offset < body.length) {
-      const chunk = body.subarray(offset, offset + CHUNK);
-      const patch = await fetch(uploadUrl, {
-        method: 'PATCH',
-        headers: {
-          Authorization: `Bearer ${sb.key}`,
-          'Tus-Resumable': '1.0.0',
-          'Upload-Offset': String(offset),
-          'Content-Type': 'application/offset+octet-stream',
-        },
-        body: new Uint8Array(chunk),
-      });
-      if (!patch.ok) return { ok: false, err: `TUS patch@${offset} ${patch.status}: ${(await patch.text()).slice(0, 300)}` };
-      offset += chunk.length;
-    }
-    return { ok: true };
-  } catch (e) {
-    return { ok: false, err: `TUS throw: ${String(e)}` };
+    return res.ok;
+  } catch {
+    return false;
   }
 }
 
 async function downloadFromStorage(sb: { url: string; key: string; bucket: string }, rel: string): Promise<Buffer | null> {
   try {
+    // whole file first (small files, or legacy single-object big files)
     const res = await fetch(`${sb.url}/storage/v1/object/${sb.bucket}/${KOKORO_STORAGE_PREFIX}/${rel}`, {
       headers: { Authorization: `Bearer ${sb.key}` },
       cache: 'no-store',
     });
-    if (!res.ok) return null;
-    return Buffer.from(await res.arrayBuffer());
+    if (res.ok) return Buffer.from(await res.arrayBuffer());
+    // chunked parts: <rel>.parts holds the part count, parts are <rel>.part0..N-1
+    const sentinel = await fetch(`${sb.url}/storage/v1/object/${sb.bucket}/${KOKORO_STORAGE_PREFIX}/${rel}.parts`, {
+      headers: { Authorization: `Bearer ${sb.key}` },
+      cache: 'no-store',
+    });
+    if (!sentinel.ok) return null;
+    const count = Number((await sentinel.text()).trim());
+    if (!Number.isInteger(count) || count < 1) return null;
+    const chunks: Buffer[] = [];
+    for (let i = 0; i < count; i++) {
+      const pr = await fetch(`${sb.url}/storage/v1/object/${sb.bucket}/${KOKORO_STORAGE_PREFIX}/${rel}.part${i}`, {
+        headers: { Authorization: `Bearer ${sb.key}` },
+        cache: 'no-store',
+      });
+      if (!pr.ok) return null;
+      chunks.push(Buffer.from(await pr.arrayBuffer()));
+    }
+    return Buffer.concat(chunks);
   } catch {
     return null;
   }
@@ -173,20 +150,34 @@ async function mirrorToStorage(sb: { url: string; key: string; bucket: string },
       report.push({ file: rel, ok: false, skipped: true, err: 'not local' });
       continue;
     }
-    try {
-      const head = await fetch(`${sb.url}/storage/v1/object/${sb.bucket}/${KOKORO_STORAGE_PREFIX}/${rel}`, {
-        method: 'HEAD',
-        headers: { Authorization: `Bearer ${sb.key}` },
-      });
-      if (head.ok) {
-        report.push({ file: rel, ok: true, skipped: true });
-        continue; // already durable
-      }
-    } catch {
-      /* fall through to upload */
-    }
     const body = await fs.readFile(p);
-    const res = await uploadToStorage(sb, rel, body);
+    if (body.length > 40 * 1024 * 1024) {
+      // chunked: parts first, sentinel last (a half-mirrored file has no
+      // sentinel, so downloads fall back cleanly and the next run re-uploads).
+      const count = Math.ceil(body.length / CHUNK_SIZE);
+      for (let i = 0; i < count; i++) {
+        const partRel = `${rel}.part${i}`;
+        if (await headExists(sb, partRel)) {
+          report.push({ file: partRel, ok: true, skipped: true });
+          continue;
+        }
+        const chunk = body.subarray(i * CHUNK_SIZE, Math.min((i + 1) * CHUNK_SIZE, body.length));
+        const res = await uploadPart(sb, partRel, Buffer.from(chunk));
+        report.push({ file: partRel, ok: res.ok, err: res.err });
+      }
+      if (!(await headExists(sb, `${rel}.parts`))) {
+        const res = await uploadPart(sb, `${rel}.parts`, Buffer.from(String(count)));
+        report.push({ file: `${rel}.parts`, ok: res.ok, err: res.err });
+      } else {
+        report.push({ file: `${rel}.parts`, ok: true, skipped: true });
+      }
+      continue;
+    }
+    if (await headExists(sb, rel)) {
+      report.push({ file: rel, ok: true, skipped: true });
+      continue;
+    }
+    const res = await uploadPart(sb, rel, body);
     report.push({ file: rel, ok: res.ok, err: res.err });
   }
 }
