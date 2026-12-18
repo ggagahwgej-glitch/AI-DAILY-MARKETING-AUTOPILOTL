@@ -54,6 +54,9 @@ async function exists(p: string): Promise<boolean> {
 }
 
 async function uploadToStorage(sb: { url: string; key: string; bucket: string }, rel: string, body: Buffer): Promise<{ ok: boolean; err?: string }> {
+  // The plain object endpoint hard-caps uploads (413 EntityTooLarge around ~50MB
+  // at the gateway regardless of bucket file_size_limit) — big files use TUS.
+  if (body.length > 40 * 1024 * 1024) return uploadResumable(sb, rel, body);
   try {
     const res = await fetch(`${sb.url}/storage/v1/object/${sb.bucket}/${KOKORO_STORAGE_PREFIX}/${rel}`, {
       method: 'POST',
@@ -78,7 +81,8 @@ function b64(s: string): string {
 export async function uploadResumable(sb: { url: string; key: string; bucket: string }, rel: string, body: Buffer): Promise<{ ok: boolean; err?: string }> {
   try {
     const objectPath = `${KOKORO_STORAGE_PREFIX}/${rel}`;
-    const meta = [`bucketId ${b64(sb.bucket)}`, `objectName ${b64(objectPath)}`, `contentType ${b64('application/octet-stream')}`].join(',');
+    // Supabase's TUS gateway parses metadata values as PLAINTEXT (base64 → "Bucket name invalid").
+    const meta = [`bucketId ${sb.bucket}`, `objectName ${objectPath}`, `contentType application/octet-stream`].join(',');
     const create = await fetch(`${sb.url}/storage/v1/upload/resumable`, {
       method: 'POST',
       headers: {
