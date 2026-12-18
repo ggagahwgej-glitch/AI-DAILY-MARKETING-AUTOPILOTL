@@ -123,7 +123,7 @@ export async function handleYtCallback(code: string, state: string): Promise<{ o
 
   const rec: YtStoredAccount = {
     id: crypto.randomUUID(),
-    name: item.snippet?.title ?? 'YouTube channel',
+    name: (item.snippet?.title ?? 'YouTube channel').trim(),
     channelId: item.id,
     encRefreshToken: enc,
     subscriberCount: item.statistics?.subscriberCount,
