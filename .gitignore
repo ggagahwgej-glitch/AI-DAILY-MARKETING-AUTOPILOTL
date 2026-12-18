@@ -25,3 +25,6 @@ next-env.d.ts
 image-search/
 
 C:\Users\*
+
+# MIA Local Core model weights (downloaded at runtime, never in git)
+models/

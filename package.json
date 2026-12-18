@@ -19,8 +19,10 @@
     "@napi-rs/canvas": "^0.1.65",
     "cheerio": "^1.0.0",
     "ffmpeg-static": "^5.2.0",
+    "kokoro-js": "^1.2.1",
     "next": "^15.1.6",
     "node-edge-tts": "^1.2.12",
+    "onnxruntime-node": "^1.31.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

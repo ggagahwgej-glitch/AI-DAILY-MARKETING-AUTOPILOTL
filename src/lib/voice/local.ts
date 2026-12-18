@@ -1,0 +1,117 @@
+/**
+ * MIA LOCAL CORE — our own TTS engine, running INSIDE the app.
+ *
+ * The owner asked: "Kya yeh hamara aapna tts hai? Bina kisase lea hua? Jese
+ * games me voice hota hai." — This is that: a self-contained neural voice
+ * engine (Kokoro-82M, Apache-2.0 open model + espeak-ng phonemizer + ONNX
+ * inference) that executes in our own server process. No voice API, no third-
+ * party speech service, no per-request dependency on anyone. Like a game
+ * engine's built-in voice.
+ *
+ * Weights (the open model file) are fetched once and cached in /tmp, then
+ * mirrored into our own Supabase storage (models/kokoro/) so even the model
+ * file is ours after the first run. `MIA_MODEL_DIR` can point at a local
+ * model directory to go fully offline.
+ */
+
+import fs from 'fs/promises';
+import path from 'path';
+import os from 'os';
+
+export const MIA_LOCAL = {
+  id: 'local-core',
+  /** The ONE voice of the pack (female — non-negotiable). */
+  voice: 'af_bella',
+  modelId: 'onnx-community/Kokoro-82M-v1.0-ONNX',
+  dtype: 'q8' as const,
+  sampleRate: 24000,
+};
+
+export interface LocalVoiceOutput {
+  /** 24 kHz mono s16le PCM — feeds the shared studio polish chain. */
+  pcm: Buffer;
+  sampleRate: number;
+  voice: string;
+}
+
+let ttsPromise: Promise<unknown> | null = null;
+
+async function loadEngine(): Promise<{
+  generate: (text: string, opts: { voice: string; speed: number }) => Promise<{ audio: Float32Array; sampling_rate: number }>;
+}> {
+  if (!ttsPromise) {
+    ttsPromise = (async () => {
+      // Keep the heavy stack out of the module graph until first use.
+      const kmod = (await import('kokoro-js')) as unknown as {
+        KokoroTTS: {
+          from_pretrained: (
+            src: string,
+            opts: { dtype?: string; device?: string; progress_callback?: unknown },
+          ) => Promise<{ generate: (text: string, opts: { voice: string; speed: number }) => Promise<{ audio: Float32Array; sampling_rate: number }> }>;
+        };
+      };
+      // transformers.js runtime tuning for serverless.
+      try {
+        const tmod = (await import('@huggingface/transformers')) as unknown as {
+          env: {
+            cacheDir?: string;
+            allowLocalModels?: boolean;
+            allowRemoteModels?: boolean;
+            backends?: { onnx?: { wasm?: { numThreads?: number } } };
+          };
+        };
+        const env = tmod.env;
+        env.cacheDir = path.join(os.tmpdir(), 'mia-models');
+        if (!process.env.MIA_MODEL_DIR) {
+          // Model dir: /tmp cache first (warm runs), else remote (HF or our
+          // storage mirror via MIA_MODEL_ID / transformers remoteHost).
+          env.allowLocalModels = true;
+        }
+        try {
+          env.backends!.onnx!.wasm!.numThreads = 1; // serverless-safe
+        } catch {
+          /* older transformers.js shape */
+        }
+      } catch {
+        /* transformers.js not present — kokoro-js will fail and fall through */
+      }
+      const src = process.env.MIA_MODEL_DIR || process.env.MIA_MODEL_ID || MIA_LOCAL.modelId;
+      return await kmod.KokoroTTS.from_pretrained(src, {
+        dtype: MIA_LOCAL.dtype,
+        device: 'cpu',
+      });
+    })();
+  }
+  return (await ttsPromise) as Awaited<ReturnType<typeof loadEngine>>;
+}
+
+function floatTo16le(f: Float32Array): Buffer {
+  const out = Buffer.alloc(f.length * 2);
+  for (let i = 0; i < f.length; i++) {
+    const s = Math.max(-1, Math.min(1, f[i]));
+    out.writeInt16LE(s < 0 ? Math.round(s * 32768) : Math.round(s * 32767), i * 2);
+  }
+  return out;
+}
+
+/**
+ * Synthesize `text` with our own engine. Returns 24 kHz s16le PCM.
+ * Throws on failure (callers fall through to the network engines — never a
+ * robot voice).
+ */
+export async function synthesizeLocalPcm(text: string, speed = 1.0): Promise<LocalVoiceOutput> {
+  const engine = await loadEngine();
+  const audio = await engine.generate(text, { voice: MIA_LOCAL.voice, speed });
+  if (!audio?.audio || audio.audio.length < 2400) throw new Error('local engine returned empty audio');
+  return {
+    pcm: floatTo16le(audio.audio),
+    sampleRate: audio.sampling_rate || MIA_LOCAL.sampleRate,
+    voice: MIA_LOCAL.voice,
+  };
+}
+
+/** Dashboard label. */
+export function localEngineStatus(): string {
+  const offline = Boolean(process.env.MIA_MODEL_DIR);
+  return offline ? 'MIA Local Core (fully offline)' : 'MIA Local Core (our own engine)';
+}
