@@ -83,8 +83,8 @@ async function geminiTtsPcm(text: string): Promise<Buffer> {
 
 const EDGE_PCM_FORMAT = 'raw-24khz-16bit-mono-pcm';
 
-async function edgeTtsPcm(text: string, voice: string, rate = '+0%'): Promise<Buffer> {
-  const tts = new EdgeTTS({ voice, lang: 'en-IN', outputFormat: EDGE_PCM_FORMAT, rate, timeout: 25000 });
+async function edgeTtsPcm(text: string, voice: string, rate = '+0%', outputFormat = EDGE_PCM_FORMAT): Promise<Buffer> {
+  const tts = new EdgeTTS({ voice, lang: 'en-IN', outputFormat, rate, timeout: 25000 });
   const chunks: Buffer[] = [];
   for await (const part of tts.streamAudio(text)) {
     if (Buffer.isBuffer(part)) chunks.push(part);
@@ -180,18 +180,48 @@ export async function synthesizeVoicePack(script: string): Promise<VoicePackOutp
   }
 
   // 2) Edge neural — female voices only, in order. Tiny per-sentence rate
-  //    variation (±2%) for natural prosody; no male fallback ever.
+  //    variation (±2%) for natural prosody; no male fallback ever. Raw PCM
+  //    feeds the polish chain best, but if Edge refuses the PCM format we
+  //    degrade to high-bitrate mp3 (still neural, still polished).
   let lastErr: Error | null = null;
   for (const voice of VOICE_PACK.edgeVoices) {
-    try {
-      const rates = ['+2%', '+0%', '+1%', '+0%', '-1%'];
-      const pcm = await synthPcmSegmented(text, (seg, i) => edgeTtsPcm(seg, voice, rates[i % rates.length]));
-      return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'edge-neural', voice };
-    } catch (err) {
-      lastErr = err as Error;
+    const rates = ['+2%', '+0%', '+1%', '+0%', '-1%'];
+    for (const mode of ['pcm', 'mp3'] as const) {
+      try {
+        const synth = (seg: string, i: number) =>
+          mode === 'pcm'
+            ? edgeTtsPcm(seg, voice, rates[i % rates.length])
+            : edgeTtsPcm(seg, voice, rates[i % rates.length], 'audio-24khz-96kbitrate-mono-mp3');
+        const raw = await synthPcmSegmented(text, synth);
+        const audio = mode === 'pcm'
+          ? await polishPcmToMp3(raw)
+          : await polishMp3ToMp3(raw);
+        return { audio, ext: 'mp3', engine: `edge-neural-${mode}`, voice };
+      } catch (err) {
+        lastErr = err as Error;
+      }
     }
   }
   throw lastErr ?? new Error('all voice engines failed');
+}
+
+/** Re-master already-compressed mp3 through the same studio chain. */
+async function polishMp3ToMp3(mp3: Buffer): Promise<Buffer> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mia-'));
+  const inMp3 = path.join(dir, 'in.mp3');
+  const outMp3 = path.join(dir, 'out.mp3');
+  await fs.writeFile(inMp3, mp3);
+  try {
+    const res = await runFfmpeg([
+      '-y', '-i', inMp3,
+      '-af', 'highpass=f=75,bass=g=1.6:f=140:width_type=q,treble=g=2.4:f=3200:width_type=q,acompressor=threshold=-19dB:ratio=3:attack=8:release=120:makeup=2.5,adeclip,aresample=44100,loudnorm=I=-16:TP=-1.5:LRA=11',
+      '-ac', '1', '-ar', '44100', '-b:a', '192k', outMp3,
+    ]);
+    if (res.code !== 0) throw new Error(`polish ffmpeg failed (${res.code})`);
+    return await fs.readFile(outMp3);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
 }
 
 /** What the dashboard shows for the voice pack card. */

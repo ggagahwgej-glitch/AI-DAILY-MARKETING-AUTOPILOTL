@@ -12,8 +12,21 @@ export const maxDuration = 120;
  * Returns audio/mpeg. On engine failure returns { fallback: 'client' } so the
  * UI can use the browser's window.speechSynthesis instead.
  */
-export async function GET() {
-  return NextResponse.json({ ok: true, pack: voicePackStatus() });
+export async function GET(req: NextRequest) {
+  // ?text=... → live synthesis (used by the preview player and diagnostics).
+  const text = (req.nextUrl.searchParams.get('text') ?? '').slice(0, 5000);
+  if (!text.trim()) {
+    return NextResponse.json({ ok: true, pack: voicePackStatus() });
+  }
+  try {
+    const out = await synthesizeVoicePack(text);
+    return new NextResponse(new Uint8Array(out.audio), {
+      status: 200,
+      headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store', 'x-mia-engine': out.engine, 'x-mia-voice': out.voice },
+    });
+  } catch (err) {
+    return NextResponse.json({ ok: false, error: (err as Error).message, pack: VOICE_PACK.name }, { status: 502 });
+  }
 }
 
 export async function POST(req: NextRequest) {

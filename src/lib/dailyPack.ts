@@ -429,7 +429,12 @@ async function generatePackInner(
       voiceRel = path.join('audio', fileName);
       await log('pack', `Voiceover generated via MIA voice pack (${vp.engine} · ${vp.voice})`, 'success');
     } catch (err) {
-      await log('pack', `Voiceover unavailable (${(err as Error).message}) — voiceless video (SFX + captions carry it); NEVER a robot voice`, 'warn');
+      const msg = `Voiceover unavailable (${(err as Error).message}) — voiceless video (SFX + captions carry it); NEVER a robot voice`;
+      await log('pack', msg, 'warn');
+      await persistPack((p) => {
+        p.errors = p.errors.filter((e) => !e.startsWith('Voiceover unavailable'));
+        p.errors.push(msg);
+      }, date);
     }
     await persistPack((p) => {
       p.voiceoverRelPath = voiceRel;
