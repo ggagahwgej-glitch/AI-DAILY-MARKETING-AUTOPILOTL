@@ -233,5 +233,5 @@ export async function modelDiagnostics(): Promise<{ source: string; tmp: Record<
       tmp[f] = -1;
     }
   }
-  return { source: modelSourceLabel(), tmp, mirror: lastMirrorReport };
+  return { source: modelSourceLabel(), tmp, mirror: lastMirrorReport, deployment: process.env.VERCEL_DEPLOYMENT_ID || 'local' };
 }
