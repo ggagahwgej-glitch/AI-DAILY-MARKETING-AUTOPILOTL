@@ -149,7 +149,7 @@ export default function ProvidersPage() {
         <div className="rounded-xl bg-ink-950/70 p-4 font-mono text-xs leading-relaxed text-gray-400">
           <div>IMAGE:&nbsp;&nbsp;Pollinations → Hugging Face → <span className="text-mint">Built-in Poster Renderer (offline)</span></div>
           <div>VIDEO:&nbsp;&nbsp;<span className="text-mint">FFmpeg Slideshow (offline) — paid video APIs removed</span></div>
-          <div>VOICE:&nbsp;&nbsp;StreamElements → TTSMaker → <span className="text-mint">Script + manual recording</span></div>
+          <div>VOICE:&nbsp;&nbsp;MIA (our own engine, human female) → <span className="text-mint">Script + manual recording</span></div>
           <div>TEXT:&nbsp;&nbsp;&nbsp;Gemini → Groq → … → Pollinations → <span className="text-mint">Local Template Composer (offline)</span></div>
         </div>
         <p className="muted mt-3">

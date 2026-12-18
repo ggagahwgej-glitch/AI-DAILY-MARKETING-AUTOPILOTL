@@ -34,7 +34,6 @@ import type {
 import { scoreProduct } from './selection/agent';
 import { assembleVideo, cachedImagePath } from './video/assemble';
 import { executeWithFallback } from './providers/manager';
-import { streamElements, ttsmaker, type VoiceOutput } from './providers/voice';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // THE DAILY PACK — zero-touch content production.

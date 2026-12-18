@@ -6,8 +6,6 @@ import { useAppState, api, fileUrl, Card, StatusPill, Spinner, EmptyState } from
 const LANGS = [
   { id: 'en', label: 'English' },
   { id: 'hi', label: 'Hindi' },
-  { id: 'bn', label: 'Bengali' },
-  { id: 'as', label: 'Assamese' },
 ];
 const STYLES = ['professional', 'friendly', 'energetic', 'calm', 'advertising'];
 
@@ -23,7 +21,9 @@ export default function VoicePage() {
 
   useEffect(() => {
     if (state?.settings?.voice) {
-      setLang(state.settings.voice.language);
+      // English + Hindi only — legacy 'bn'/'as' collapse to 'en'.
+      const l = state.settings.voice.language;
+      setLang(l === 'hi' ? 'hi' : 'en');
       setVoiceStyle(state.settings.voice.voiceStyle);
     }
     if (state?.blueprint?.voiceoverScript) setScript(state.blueprint.voiceoverScript);
@@ -56,7 +56,7 @@ export default function VoicePage() {
     }
     window.speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(script.slice(0, 600));
-    u.lang = lang === 'hi' ? 'hi-IN' : lang === 'bn' ? 'bn-IN' : lang === 'as' ? 'as-IN' : 'en-US';
+    u.lang = lang === 'hi' ? 'hi-IN' : 'en-US';
     u.rate = voiceStyle === 'energetic' ? 1.12 : voiceStyle === 'calm' ? 0.9 : 1;
     window.speechSynthesis.speak(u);
     setToast('Playing browser speech preview (quality varies by browser/OS).');
@@ -66,7 +66,7 @@ export default function VoicePage() {
     <div className="space-y-6 animate-fade-in">
       <div>
         <h1 className="font-display text-2xl font-bold text-white sm:text-3xl">Voice <span className="gradient-text">Studio</span></h1>
-        <p className="muted mt-1">Generate the video voiceover in English, Hindi, Bengali or Assamese (where supported) — with a manual fallback that always works.</p>
+        <p className="muted mt-1">Generate the video voiceover in English or Hindi with <b className="text-white">MIA — our own human female voice</b> (apna engine, koi robotic nahi) — with a manual fallback that always works.</p>
       </div>
 
       {toast && <div className="card border-accent/40 bg-accent/10 px-4 py-3 text-sm text-white">{toast}</div>}
@@ -105,7 +105,7 @@ export default function VoicePage() {
           </div>
         </Card>
 
-        <Card title="Voice Settings & Generation" subtitle="Free-only chain: StreamElements → TTSMaker → manual upload">
+        <Card title="Voice Settings & Generation" subtitle="MIA (our own engine, human female) → manual upload fallback">
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="label">Language</label>

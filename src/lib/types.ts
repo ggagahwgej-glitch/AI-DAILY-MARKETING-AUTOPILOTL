@@ -147,7 +147,8 @@ export interface ProviderRuntimeState {
 }
 
 export interface VoiceSettings {
-  language: 'en' | 'hi' | 'bn' | 'as';
+  // English + Hindi only (Bengali/Assamese removed on the owner's request).
+  language: 'en' | 'hi';
   voiceStyle: 'professional' | 'friendly' | 'energetic' | 'calm' | 'advertising';
   voiceId: string | null;
   provider: string | null;
