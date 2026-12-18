@@ -25,7 +25,7 @@ export async function GET(req: NextRequest) {
       headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store', 'x-mia-engine': out.engine, 'x-mia-voice': out.voice },
     });
   } catch (err) {
-    return NextResponse.json({ ok: false, error: (err as Error).message, pack: VOICE_PACK.name }, { status: 502 });
+    return NextResponse.json({ ok: false, error: String((err as Error)?.message ?? err), stack: String((err as Error)?.stack ?? '').slice(0, 600), pack: VOICE_PACK.name });
   }
 }
 
