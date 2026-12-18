@@ -81,6 +81,7 @@ async function uploadResumable(sb: { url: string; key: string; bucket: string },
       headers: {
         Authorization: `Bearer ${sb.key}`,
         'x-upsert': 'true',
+        'Tus-Resumable': '1.0.0',
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
@@ -102,6 +103,7 @@ async function uploadResumable(sb: { url: string; key: string; bucket: string },
         method: 'PATCH',
         headers: {
           Authorization: `Bearer ${sb.key}`,
+          'Tus-Resumable': '1.0.0',
           'Upload-Offset': String(offset),
           'Content-Type': 'application/offset+octet-stream',
         },
