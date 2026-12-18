@@ -54,6 +54,9 @@ async function exists(p: string): Promise<boolean> {
 }
 
 async function uploadToStorage(sb: { url: string; key: string; bucket: string }, rel: string, body: Buffer): Promise<boolean> {
+  // Supabase's standard upload endpoint caps around 50MB at the gateway —
+  // big files (the ONNX model) go through TUS resumable uploads instead.
+  if (body.length > 40 * 1024 * 1024) return uploadResumable(sb, rel, body);
   try {
     const res = await fetch(`${sb.url}/storage/v1/object/${sb.bucket}/${KOKORO_STORAGE_PREFIX}/${rel}`, {
       method: 'POST',
@@ -65,6 +68,49 @@ async function uploadToStorage(sb: { url: string; key: string; bucket: string },
       body: new Uint8Array(body),
     });
     return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/** TUS resumable upload — chunked PATCHes, works for files of any size. */
+async function uploadResumable(sb: { url: string; key: string; bucket: string }, rel: string, body: Buffer): Promise<boolean> {
+  try {
+    const create = await fetch(`${sb.url}/storage/v1/upload/resumable`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${sb.key}`,
+        'x-upsert': 'true',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        bucket_id: sb.bucket,
+        object_name: `${KOKORO_STORAGE_PREFIX}/${rel}`,
+        content_type: 'application/octet-stream',
+        content_length: body.length,
+      }),
+    });
+    if (!create.ok) return false;
+    const { upload_url: uploadUrlRaw } = (await create.json()) as { upload_url?: string };
+    if (!uploadUrlRaw) return false;
+    const uploadUrl = uploadUrlRaw.startsWith('http') ? uploadUrlRaw : `${sb.url}${uploadUrlRaw}`;
+    const CHUNK = 6 * 1024 * 1024;
+    let offset = 0;
+    while (offset < body.length) {
+      const chunk = body.subarray(offset, offset + CHUNK);
+      const patch = await fetch(uploadUrl, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${sb.key}`,
+          'Upload-Offset': String(offset),
+          'Content-Type': 'application/offset+octet-stream',
+        },
+        body: new Uint8Array(chunk),
+      });
+      if (!patch.ok) return false;
+      offset += chunk.length;
+    }
+    return true;
   } catch {
     return false;
   }
