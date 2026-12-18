@@ -74,27 +74,36 @@ async function uploadToStorage(sb: { url: string; key: string; bucket: string },
 }
 
 /** TUS resumable upload — chunked PATCHes, works for files of any size. */
+function b64(s: string): string {
+  return Buffer.from(s, 'utf8').toString('base64');
+}
+
 async function uploadResumable(sb: { url: string; key: string; bucket: string }, rel: string, body: Buffer): Promise<{ ok: boolean; err?: string }> {
   try {
+    const objectPath = `${KOKORO_STORAGE_PREFIX}/${rel}`;
+    const meta = [`bucketId ${b64(sb.bucket)}`, `objectName ${b64(objectPath)}`, `contentType ${b64('application/octet-stream')}`].join(',');
     const create = await fetch(`${sb.url}/storage/v1/upload/resumable`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${sb.key}`,
         'x-upsert': 'true',
         'Tus-Resumable': '1.0.0',
-        'Content-Type': 'application/json',
+        'Upload-Length': String(body.length),
+        'Upload-Metadata': meta,
       },
-      body: JSON.stringify({
-        bucket_id: sb.bucket,
-        object_name: `${KOKORO_STORAGE_PREFIX}/${rel}`,
-        content_type: 'application/octet-stream',
-        content_length: body.length,
-      }),
     });
     if (!create.ok) return { ok: false, err: `TUS create ${create.status}: ${(await create.text()).slice(0, 300)}` };
-    const { upload_url: uploadUrlRaw } = (await create.json()) as { upload_url?: string };
-    if (!uploadUrlRaw) return { ok: false, err: 'TUS create: no upload_url' };
-    const uploadUrl = uploadUrlRaw.startsWith('http') ? uploadUrlRaw : `${sb.url}${uploadUrlRaw}`;
+    let uploadUrl = create.headers.get('location') || '';
+    if (!uploadUrl) {
+      try {
+        const j = (await create.json()) as { upload_url?: string };
+        uploadUrl = j.upload_url || '';
+      } catch {
+        /* no body */
+      }
+    }
+    if (!uploadUrl) return { ok: false, err: 'TUS create: no Location/upload_url' };
+    if (uploadUrl.startsWith('/')) uploadUrl = `${sb.url}${uploadUrl}`;
     const CHUNK = 6 * 1024 * 1024;
     let offset = 0;
     while (offset < body.length) {
