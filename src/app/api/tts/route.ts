@@ -14,12 +14,14 @@ export const maxDuration = 120;
  */
 export async function GET(req: NextRequest) {
   // ?text=... → live synthesis (used by the preview player and diagnostics).
+  // ?engine=polly|edge|gemini → force one engine (diagnostics).
   const text = (req.nextUrl.searchParams.get('text') ?? '').slice(0, 5000);
+  const only = (req.nextUrl.searchParams.get('engine') ?? '').trim() || undefined;
   if (!text.trim()) {
     return NextResponse.json({ ok: true, pack: voicePackStatus() });
   }
   try {
-    const out = await synthesizeVoicePack(text);
+    const out = await synthesizeVoicePack(text, { only });
     return new NextResponse(new Uint8Array(out.audio), {
       status: 200,
       headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store', 'x-mia-engine': out.engine, 'x-mia-voice': out.voice },

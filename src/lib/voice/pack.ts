@@ -28,6 +28,39 @@ import fs from 'fs/promises';
 import path from 'path';
 import { runFfmpeg } from '../video/ffmpeg';
 
+// node-edge-tts can leak unhandled rejections when its WebSocket cannot
+// connect (e.g. blocked egress) — on modern Node that KILLS the process,
+// surfacing as a platform 500 outside any try/catch. Shield the process so
+// the awaited promise can fail normally into our engine fallbacks.
+let shielded = false;
+function shieldProcess(): void {
+  if (shielded) return;
+  shielded = true;
+  process.on('unhandledRejection', () => {
+    /* engine-internal leak — the owning await already failed or timed out */
+  });
+  process.on('uncaughtException', () => {
+    /* engine-internal leak — keep the function alive */
+  });
+}
+
+/** Bound any engine attempt so a hang can never eat the function budget. */
+function withDeadline<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    p.then(
+      (v) => {
+        clearTimeout(t);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(t);
+        reject(e);
+      },
+    );
+  });
+}
+
 export interface VoicePackIdentity {
   id: string;
   name: string;
@@ -189,51 +222,68 @@ async function polishPcmToMp3(pcm: Buffer): Promise<Buffer> {
  * reachable — callers treat that as a voiceless video, which the owner
  * prefers over anything synthetic-sounding.
  */
-export async function synthesizeVoicePack(script: string): Promise<VoicePackOutput> {
+export async function synthesizeVoicePack(script: string, opts: { only?: string } = {}): Promise<VoicePackOutput> {
   const text = script.trim();
   if (!text) throw new Error('empty voiceover script');
+  shieldProcess();
 
   // 1) Gemini TTS — the premium engine when the key exists.
-  if (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY) {
+  if (!opts.only || opts.only === 'gemini') {
+    if (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY) {
+      try {
+        const pcm = await withDeadline(synthPcmSegmented(text, (seg) => geminiTtsPcm(seg)), 60000, 'gemini-tts');
+        return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'gemini-tts', voice: VOICE_PACK.geminiVoice };
+      } catch {
+        /* fall through */
+      }
+    }
+  }
+
+  // 2) StreamElements Polly (Raveena, en-IN female) — plain HTTPS, the
+  //    dependable floor that works from every network. Real female speech
+  //    (never a local synth), run through the same studio polish. Leads the
+  //    keyless engines because Edge's WebSocket is unreliable from serverless.
+  if (!opts.only || opts.only === 'polly') {
     try {
-      const pcm = await synthPcmSegmented(text, (seg) => geminiTtsPcm(seg));
-      return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'gemini-tts', voice: VOICE_PACK.geminiVoice };
+      const mp3 = await withDeadline(synthWhole(text, (script) => streamelementsMp3(script)), 30000, 'streamelements');
+      return { audio: await polishMp3ToMp3(mp3), ext: 'mp3', engine: 'streamelements-polly', voice: VOICE_PACK.streamelementsVoice };
     } catch {
-      /* fall through to Edge neural */
+      /* fall through */
     }
   }
 
-  // 2) Edge neural — female voices only, in order. Tiny per-sentence rate
+  // 3) Edge neural — female voices only, in order. Tiny per-sentence rate
   //    variation (±2%) for natural prosody; no male fallback ever. Raw PCM
-  //    feeds the polish chain best, but if Edge refuses the PCM format we
-  //    degrade to high-bitrate mp3 (still neural, still polished).
-  let lastErr: Error | null = null;
-  for (const voice of VOICE_PACK.edgeVoices) {
-    const rates = ['+2%', '+0%', '+1%', '+0%', '-1%'];
-    try {
-      const pcm = await synthPcmSegmented(text, (seg, i) => edgeTtsPcm(seg, voice, rates[i % rates.length]));
-      return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'edge-neural-pcm', voice };
-    } catch (err) {
-      lastErr = err as Error;
+  //    feeds the polish chain best; high-bitrate mp3 is the second try.
+  if (!opts.only || opts.only === 'edge') {
+    let lastErr: Error | null = null;
+    for (const voice of VOICE_PACK.edgeVoices) {
+      const rates = ['+2%', '+0%', '+1%', '+0%', '-1%'];
+      try {
+        const pcm = await withDeadline(
+          synthPcmSegmented(text, (seg, i) => edgeTtsPcm(seg, voice, rates[i % rates.length])),
+          40000,
+          `edge-pcm ${voice}`,
+        );
+        return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'edge-neural-pcm', voice };
+      } catch (err) {
+        lastErr = err as Error;
+      }
+      try {
+        const mp3 = await withDeadline(
+          synthWhole(text, (script) => edgeTtsPcm(script, voice, '+0%', 'audio-24khz-96kbitrate-mono-mp3')),
+          25000,
+          `edge-mp3 ${voice}`,
+        );
+        return { audio: await polishMp3ToMp3(mp3), ext: 'mp3', engine: 'edge-neural-mp3', voice };
+      } catch (err) {
+        lastErr = err as Error;
+      }
     }
-    try {
-      const mp3 = await synthWhole(text, (script) => edgeTtsPcm(script, voice, '+0%', 'audio-24khz-96kbitrate-mono-mp3'));
-      return { audio: await polishMp3ToMp3(mp3), ext: 'mp3', engine: 'edge-neural-mp3', voice };
-    } catch (err) {
-      lastErr = err as Error;
-    }
+    if (lastErr && opts.only === 'edge') throw lastErr;
   }
 
-  // 3) StreamElements Polly (Raveena, en-IN female) — plain HTTPS, the
-  //    dependable floor. Real female speech (never a local synth), run
-  //    through the same studio polish.
-  try {
-    const mp3 = await synthWhole(text, (script) => streamelementsMp3(script));
-    return { audio: await polishMp3ToMp3(mp3), ext: 'mp3', engine: 'streamelements-polly', voice: VOICE_PACK.streamelementsVoice };
-  } catch (err) {
-    lastErr = err as Error;
-  }
-  throw lastErr ?? new Error('all voice engines failed');
+  throw new Error('all voice engines failed');
 }
 
 /** Re-master already-compressed mp3 through the same studio chain. */
