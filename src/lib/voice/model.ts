@@ -54,9 +54,6 @@ async function exists(p: string): Promise<boolean> {
 }
 
 async function uploadToStorage(sb: { url: string; key: string; bucket: string }, rel: string, body: Buffer): Promise<{ ok: boolean; err?: string }> {
-  // Supabase's standard upload endpoint caps around 50MB at the gateway —
-  // big files (the ONNX model) go through TUS resumable uploads instead.
-  if (body.length > 40 * 1024 * 1024) return uploadResumable(sb, rel, body);
   try {
     const res = await fetch(`${sb.url}/storage/v1/object/${sb.bucket}/${KOKORO_STORAGE_PREFIX}/${rel}`, {
       method: 'POST',
@@ -73,12 +70,12 @@ async function uploadToStorage(sb: { url: string; key: string; bucket: string },
   }
 }
 
-/** TUS resumable upload — chunked PATCHes, works for files of any size. */
+/** TUS resumable upload — kept as a fallback path for very big files. */
 function b64(s: string): string {
   return Buffer.from(s, 'utf8').toString('base64');
 }
 
-async function uploadResumable(sb: { url: string; key: string; bucket: string }, rel: string, body: Buffer): Promise<{ ok: boolean; err?: string }> {
+export async function uploadResumable(sb: { url: string; key: string; bucket: string }, rel: string, body: Buffer): Promise<{ ok: boolean; err?: string }> {
   try {
     const objectPath = `${KOKORO_STORAGE_PREFIX}/${rel}`;
     const meta = [`bucketId ${b64(sb.bucket)}`, `objectName ${b64(objectPath)}`, `contentType ${b64('application/octet-stream')}`].join(',');
