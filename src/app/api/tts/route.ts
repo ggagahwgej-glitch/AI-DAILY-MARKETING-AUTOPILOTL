@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { edgeTtsSynth, EDGE_VOICES } from '@/lib/providers/edgeVoice';
 import { synthesizeVoicePack, voicePackStatus, VOICE_PACK } from '@/lib/voice/pack';
 
-export const maxDuration = 120;
+export const maxDuration = 240;
 
 /**
  * GET  /api/tts — the voice pack identity + engine status (dashboard card).

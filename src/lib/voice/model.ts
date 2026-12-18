@@ -100,14 +100,23 @@ async function modelComplete(dir: string): Promise<boolean> {
   );
 }
 
-/** Mirror whatever is in the local model dir up to our storage (idempotent). */
+/** Mirror whatever is in the local model dir up to our storage (idempotent).
+ *  Skips files already present so only the first-ever run pays the upload. */
 async function mirrorToStorage(sb: { url: string; key: string; bucket: string }, dir: string): Promise<void> {
   for (const rel of MODEL_FILES) {
     const p = path.join(dir, rel);
-    if (await exists(p)) {
-      const body = await fs.readFile(p);
-      await uploadToStorage(sb, rel, body);
+    if (!(await exists(p))) continue;
+    try {
+      const head = await fetch(`${sb.url}/storage/v1/object/${sb.bucket}/${KOKORO_STORAGE_PREFIX}/${rel}`, {
+        method: 'HEAD',
+        headers: { Authorization: `Bearer ${sb.key}` },
+      });
+      if (head.ok) continue; // already durable
+    } catch {
+      /* fall through to upload */
     }
+    const body = await fs.readFile(p);
+    await uploadToStorage(sb, rel, body);
   }
 }
 
@@ -142,8 +151,11 @@ export async function ensureKokoroModel(): Promise<string> {
   }
 
   // Durable mirror: everything ends up in OUR storage for the next cold start.
+  // Blocking on purpose — serverless background work freezes with the
+  // response and the upload would be cut mid-file. After the first complete
+  // mirror the HEAD-skip makes this a no-op.
   if (sb) {
-    void mirrorToStorage(sb, dir).catch(() => undefined);
+    await mirrorToStorage(sb, dir).catch(() => undefined);
   }
   return dir;
 }
