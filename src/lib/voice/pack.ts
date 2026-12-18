@@ -27,7 +27,7 @@ import os from 'os';
 import fs from 'fs/promises';
 import path from 'path';
 import { runFfmpeg } from '../video/ffmpeg';
-import { synthesizeLocalPcm, localEngineStatus } from './local';
+import { synthesizeLocalPcm, localEngineStatus, MIA_LOCAL } from './local';
 
 // node-edge-tts can leak unhandled rejections when its WebSocket cannot
 // connect (e.g. blocked egress) — on modern Node that KILLS the process,
@@ -231,11 +231,18 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string 
 
   // 0) MIA LOCAL CORE — our own in-app engine (Kokoro-82M + espeak + ONNX,
   //    Apache-2.0). Like a game engine's built-in voice: no speech service
-  //    involved. This is the pack's real identity voice.
+  //    involved. This is the pack's real identity voice. Sentence-wise
+  //    synthesis with natural breaths + micro rate variation — the same human
+  //    prosody treatment the network engines get.
   if (!opts.only || opts.only === 'local') {
     try {
-      const out = await withDeadline(synthesizeLocalPcm(text), 180000, 'mia-local-core');
-      return { audio: await polishPcmToMp3(out.pcm), ext: 'mp3', engine: 'local-core (our own)', voice: out.voice };
+      const speeds = [1.02, 1.0, 1.01, 0.99, 1.0];
+      const pcm = await withDeadline(
+        synthPcmSegmented(text, (seg, i) => synthesizeLocalPcm(seg, speeds[i % speeds.length]).then((o) => o.pcm)),
+        180000,
+        'mia-local-core',
+      );
+      return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'local-core (our own)', voice: MIA_LOCAL.voice };
     } catch (err) {
       const msg = `local-core: ${(err as Error)?.message ?? err}`;
       if (opts.only === 'local') throw new Error(msg);

@@ -80,6 +80,9 @@ async function loadEngine(): Promise<{
           ) => Promise<{ generate: (text: string, opts: { voice: string; speed: number }) => Promise<{ audio: Float32Array; sampling_rate: number }> }>;
         };
       };
+      // Our own Supabase-hosted model weights (with /tmp cache + HF bootstrap).
+      const { ensureKokoroModel } = await import('./model');
+      const modelDir = await ensureKokoroModel();
       // transformers.js runtime tuning for serverless.
       try {
         const tmod = (await import('@huggingface/transformers')) as unknown as {
@@ -109,7 +112,7 @@ async function loadEngine(): Promise<{
       } catch {
         /* transformers.js not present — kokoro-js will fail and fall through */
       }
-      const src = process.env.MIA_MODEL_DIR || process.env.MIA_MODEL_ID || MIA_LOCAL.modelId;
+      const src = process.env.MIA_MODEL_ID || modelDir;
       return await kmod.KokoroTTS.from_pretrained(src, {
         dtype: MIA_LOCAL.dtype,
         device: 'cpu',
