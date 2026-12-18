@@ -227,6 +227,7 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string 
   const text = script.trim();
   if (!text) throw new Error('empty voiceover script');
   shieldProcess();
+  const causes: string[] = [];
 
   // 0) MIA LOCAL CORE — our own in-app engine (Kokoro-82M + espeak + ONNX,
   //    Apache-2.0). Like a game engine's built-in voice: no speech service
@@ -235,8 +236,10 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string 
     try {
       const out = await withDeadline(synthesizeLocalPcm(text), 180000, 'mia-local-core');
       return { audio: await polishPcmToMp3(out.pcm), ext: 'mp3', engine: 'local-core (our own)', voice: out.voice };
-    } catch {
-      /* fall through to the network engines */
+    } catch (err) {
+      const msg = `local-core: ${(err as Error)?.message ?? err}`;
+      if (opts.only === 'local') throw new Error(msg);
+      causes.push(msg);
     }
   }
 
@@ -246,8 +249,8 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string 
       try {
         const pcm = await withDeadline(synthPcmSegmented(text, (seg) => geminiTtsPcm(seg)), 60000, 'gemini-tts');
         return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'gemini-tts', voice: VOICE_PACK.geminiVoice };
-      } catch {
-        /* fall through */
+      } catch (err) {
+        causes.push(`gemini: ${(err as Error)?.message ?? err}`);
       }
     }
   }
@@ -260,8 +263,10 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string 
     try {
       const mp3 = await withDeadline(synthWhole(text, (script) => streamelementsMp3(script)), 30000, 'streamelements');
       return { audio: await polishMp3ToMp3(mp3), ext: 'mp3', engine: 'streamelements-polly', voice: VOICE_PACK.streamelementsVoice };
-    } catch {
-      /* fall through */
+    } catch (err) {
+      const msg = `polly: ${(err as Error)?.message ?? err}`;
+      if (opts.only === 'polly') throw new Error(msg);
+      causes.push(msg);
     }
   }
 
@@ -293,10 +298,14 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string 
         lastErr = err as Error;
       }
     }
-    if (lastErr && opts.only === 'edge') throw lastErr;
+    if (lastErr) {
+      const msg = `edge: ${lastErr.message}`;
+      if (opts.only === 'edge') throw new Error(msg);
+      causes.push(msg);
+    }
   }
 
-  throw new Error('all voice engines failed');
+  throw new Error(`all voice engines failed — ${causes.join(' | ')}`);
 }
 
 /** Re-master already-compressed mp3 through the same studio chain. */

@@ -8,7 +8,8 @@
     "prebuild": "node scripts/copy-ai-wasm.mjs",
     "build": "next build",
     "start": "next start -H 0.0.0.0 -p 3000",
-    "lint": "next lint"
+    "lint": "next lint",
+    "postbuild": "node scripts/postbuild-ai.mjs"
   },
   "dependencies": {
     "@expo-google-fonts/anton": "^0.4.2",
