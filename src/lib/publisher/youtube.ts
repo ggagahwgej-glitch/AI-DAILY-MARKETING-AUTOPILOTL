@@ -24,8 +24,14 @@ const TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token';
 const AUTH_ENDPOINT = 'https://accounts.google.com/o/oauth2/v2/auth';
 const UPLOAD_ENDPOINT = 'https://www.googleapis.com/upload/youtube/v3/videos';
 const API = 'https://www.googleapis.com/youtube/v3';
-// upload = put the video; readonly = read channel name/stats. No broader scope.
-const SCOPES = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube.readonly'].join(' ');
+// upload = put the video; readonly = channel info; `youtube` (full) = also
+// lets the OWNER undo (delete/unlist/retitle) what this system published —
+// needed for the review-first workflow and the withdraw action.
+const SCOPES = [
+  'https://www.googleapis.com/auth/youtube.upload',
+  'https://www.googleapis.com/auth/youtube.readonly',
+  'https://www.googleapis.com/auth/youtube',
+].join(' ');
 
 export async function saveYtCredentials(clientId: string, clientSecret: string): Promise<boolean> {
   const encId = encryptSecret(clientId.trim());
