@@ -7,19 +7,21 @@ const nextConfig = {
     'ffmpeg-static',
     'pdfkit',
     '@ffmpeg-installer/ffmpeg',
-    // MIA Local Core — the in-app TTS engine (Kokoro ONNX + espeak phonemizer).
-    // onnxruntime-node stays external for build safety but is intentionally
-    // NOT traced into lambdas — the runtime falls back to the WASM backend.
-    'kokoro-js',
-    '@huggingface/transformers',
+    // MIA Local Core: the ORT native backend is external for build safety but
+    // intentionally never traced into lambdas — the runtime uses the WASM
+    // backend instead (wasm files are copied to /public/ai by the prebuild
+    // script and fetched from our own origin).
     'onnxruntime-node',
-    'onnxruntime-web',
-    'phonemizer',
   ],
-  // Assets reached through dynamic fs paths are invisible to file tracing.
-  // IMPORTANT: every heavy route MUST share the byte-identical include list —
-  // unique per-route file sets split routes out of their shared lambda groups
-  // and blow the Hobby plan's 12-function limit.
+  // Assets reached through dynamic fs paths are invisible to file tracing:
+  //  - the full-featured ffmpeg binary (@ffmpeg-installer — drawtext/eq/…)
+  //  - canvas fonts (Poppins/Inter via @expo-google-fonts)
+  //  - the embedded PDF font + pdfkit's AFM data
+  // NOTE: every heavy route MUST keep the byte-identical include list — unique
+  // per-route file sets split routes out of shared lambda groups and blow the
+  // Hobby plan's 12-serverless-function limit. The MIA AI stack is bundled by
+  // webpack (no tracing) and its wasm lives in /public/ai, so it adds NO
+  // function groups here.
   outputFileTracingIncludes: {
     '/api/pack': [
       './src/lib/fonts/**',
@@ -27,11 +29,6 @@ const nextConfig = {
       './node_modules/ffmpeg-static/**',
       './node_modules/@ffmpeg-installer/**',
       './node_modules/@expo-google-fonts/**',
-      // MIA Local Core runtime (WASM backend — no native ORT).
-      './node_modules/onnxruntime-web/dist/**',
-      './node_modules/@huggingface/transformers/**',
-      './node_modules/kokoro-js/**',
-      './node_modules/phonemizer/**',
     ],
     '/api/cron/daily': [
       './src/lib/fonts/**',
@@ -39,10 +36,6 @@ const nextConfig = {
       './node_modules/ffmpeg-static/**',
       './node_modules/@ffmpeg-installer/**',
       './node_modules/@expo-google-fonts/**',
-      './node_modules/onnxruntime-web/dist/**',
-      './node_modules/@huggingface/transformers/**',
-      './node_modules/kokoro-js/**',
-      './node_modules/phonemizer/**',
     ],
     '/api/pack/file': [
       './src/lib/fonts/**',
@@ -50,10 +43,6 @@ const nextConfig = {
       './node_modules/ffmpeg-static/**',
       './node_modules/@ffmpeg-installer/**',
       './node_modules/@expo-google-fonts/**',
-      './node_modules/onnxruntime-web/dist/**',
-      './node_modules/@huggingface/transformers/**',
-      './node_modules/kokoro-js/**',
-      './node_modules/phonemizer/**',
     ],
     '/api/video': [
       './src/lib/fonts/**',
@@ -61,10 +50,6 @@ const nextConfig = {
       './node_modules/ffmpeg-static/**',
       './node_modules/@ffmpeg-installer/**',
       './node_modules/@expo-google-fonts/**',
-      './node_modules/onnxruntime-web/dist/**',
-      './node_modules/@huggingface/transformers/**',
-      './node_modules/kokoro-js/**',
-      './node_modules/phonemizer/**',
     ],
     '/api/exports': [
       './src/lib/fonts/**',
@@ -72,21 +57,6 @@ const nextConfig = {
       './node_modules/ffmpeg-static/**',
       './node_modules/@ffmpeg-installer/**',
       './node_modules/@expo-google-fonts/**',
-      './node_modules/onnxruntime-web/dist/**',
-      './node_modules/@huggingface/transformers/**',
-      './node_modules/kokoro-js/**',
-      './node_modules/phonemizer/**',
-    ],
-    '/api/tts': [
-      './src/lib/fonts/**',
-      './node_modules/pdfkit/js/data/**',
-      './node_modules/ffmpeg-static/**',
-      './node_modules/@ffmpeg-installer/**',
-      './node_modules/@expo-google-fonts/**',
-      './node_modules/onnxruntime-web/dist/**',
-      './node_modules/@huggingface/transformers/**',
-      './node_modules/kokoro-js/**',
-      './node_modules/phonemizer/**',
     ],
     '/api/posters': ['./src/lib/fonts/**', './node_modules/@expo-google-fonts/**'],
     '/api/captions': ['./src/lib/fonts/**', './node_modules/@expo-google-fonts/**'],

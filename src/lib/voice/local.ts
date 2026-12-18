@@ -57,7 +57,7 @@ async function loadEngine(): Promise<{
             cacheDir?: string;
             allowLocalModels?: boolean;
             allowRemoteModels?: boolean;
-            backends?: { onnx?: { wasm?: { numThreads?: number } } };
+            backends?: { onnx?: { wasm?: { numThreads?: number; wasmPaths?: string } } };
           };
         };
         const env = tmod.env;
@@ -68,7 +68,11 @@ async function loadEngine(): Promise<{
           env.allowLocalModels = true;
         }
         try {
-          env.backends!.onnx!.wasm!.numThreads = 1; // serverless-safe
+          const w = env.backends!.onnx!.wasm!;
+          w.numThreads = 1; // serverless-safe
+          // The bundled ORT cannot find its wasm inside the webpack bundle —
+          // serve the copies from our own /public/ai statics instead.
+          w.wasmPaths = process.env.MIA_WASM_PATHS || 'https://ai-daily-marketing-autopilot.vercel.app/ai/';
         } catch {
           /* older transformers.js shape */
         }

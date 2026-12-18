@@ -5,6 +5,7 @@
   "description": "AI-powered daily marketing automation platform for product listing websites",
   "scripts": {
     "dev": "next dev -H 0.0.0.0 -p 3000",
+    "prebuild": "node scripts/copy-ai-wasm.mjs",
     "build": "next build",
     "start": "next start -H 0.0.0.0 -p 3000",
     "lint": "next lint"
