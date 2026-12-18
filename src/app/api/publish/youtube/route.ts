@@ -16,6 +16,7 @@ export const maxDuration = 300;
 
 /**
  * GET  /api/publish/youtube — connection state + channels + publish log.
+ * GET  /api/publish/youtube?preview=1 — the catchy caption that would publish.
  * GET  /api/publish/youtube?withdraw=1 — UNDO: delete published videos and
  *      switch auto-publish OFF (owner said publish nahi karna tha).
  * POST /api/publish/youtube — one of:
@@ -32,6 +33,21 @@ export async function GET(req: NextRequest) {
     if (new URL(req.url).searchParams.get('withdraw') === '1') {
       const w = await withdrawPublished();
       return ok({ ...w, settings: { enabled: false } });
+    }
+
+    // ?preview=1 — the caption that WOULD be published (catchy AI copy), for
+    // the dashboard + verification. Never uploads anything.
+    if (new URL(req.url).searchParams.get('preview') === '1') {
+      const { generatePackMeta } = await import('@/lib/publisher/captions');
+      const pack = (db.packs ?? []).filter((p) => p.status === 'ready' && p.videoRelPath).sort((a, b) => b.date.localeCompare(a.date))[0];
+      if (!pack) return fail('no ready pack to preview');
+      const prices = new Map<string, string>();
+      for (const p of db.products) {
+        if (p.price?.value) prices.set(p.id, p.price.value);
+      }
+      const siteUrl = db.website.ctaUrl || db.website.url || 'https://machiavelli-in.vercel.app/';
+      const meta = await generatePackMeta(pack, prices, siteUrl);
+      return ok({ date: pack.date, meta });
     }
 
     const today = new Date().toISOString().slice(0, 10);

@@ -19,6 +19,7 @@ import { readDB, updateDB, log } from '../store';
 import { AUDIO_SIG } from '../dailyPack';
 import { storagePublicUrl, sharedStorageEnabled } from '../storage';
 import { encryptSecret, decryptSecret } from './igAuth';
+import { generatePackMeta } from './captions';
 import type { DailyPack, YtPublishRecord, YtStoredAccount } from '../types';
 
 const TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token';
@@ -194,9 +195,10 @@ export async function disconnectYtChannel(id: string): Promise<void> {
 // ── Metadata builders (pure, testable) ─────────────────────────────────────
 
 export function ytTitle(pack: DailyPack): string {
+  // Fallback template — the AI copywriter (generatePackMeta) is the primary.
   const names = pack.items.slice(0, 5).map((i) => i.productName.split(',')[0]);
-  let title = `TODAY'S 5 FINDS — ${names.join(' · ')} #Shorts`;
-  if (title.length > 100) title = `TODAY'S 5 FINDS — ${names[0]} · ${names[1]} +3 more #Shorts`.slice(0, 100);
+  let title = `TODAY'S 5 FINDS 🔥 ${names[0]} · ${names[1]} & More — Wait For #5! #Shorts`;
+  if (title.length > 100) title = `TODAY'S 5 FINDS 🔥 ${names[0]} + ${names[1]} Steals You Need Today #Shorts`.slice(0, 100);
   return title;
 }
 
@@ -288,11 +290,19 @@ export async function publishDailyPackToYoutube(opts: { force?: boolean } = {}):
   const done = new Set((db.youtubeLog ?? []).filter((r) => r.status === 'ok').map((r) => `${r.date}|${r.channel}`));
 
   for (const pack of pendingPacks) {
-    const meta = {
-      title: ytTitle(pack),
-      description: ytDescription(pack, prices, siteUrl),
-      tags: ['shorts', 'shopping', 'findyours', 'shoponline', 'machiavelli', 'trending', 'daily finds'],
-    };
+    // AI-written catchy metadata (owner: captions must not be bare product
+    // names) — falls back to punchy templates when no AI key is available.
+    let meta: { title: string; description: string; tags: string[] };
+    try {
+      const gen = await generatePackMeta(pack, prices, siteUrl);
+      meta = { title: gen.title, description: gen.description, tags: gen.tags };
+    } catch {
+      meta = {
+        title: ytTitle(pack),
+        description: ytDescription(pack, prices, siteUrl),
+        tags: ['shorts', 'shopping', 'findyours', 'shoponline', 'machiavelli', 'trending', 'daily finds'],
+      };
+    }
 
     // Download this pack's video at most once (shared across accounts).
     let videoBytes: Buffer | null = null;

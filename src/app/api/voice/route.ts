@@ -14,18 +14,36 @@ export const maxDuration = 240;
 // The old StreamElements Brian/Amy + TTSMaker chains are BANNED (male/robotic).
 const PROVIDER_LABEL = 'MIA (our own engine)';
 
+/**
+ * Synthesize with MIA, write the mp3 AND push it to shared storage BEFORE
+ * returning — lambdas don't share a disk, so storage is the only place the
+ * file survives ("supabase me rakhna taki gum na ho").
+ */
+async function generateVoiceover(recId: string, selectionDate: string, script: string, settings: VoiceSettings): Promise<{ relPath: string; note: string; bytes: number }> {
+  const out: VoiceOutput = await miaVoice.run(script, settings);
+  const fileName = `${selectionDate}-${hashId(recId)}.mp3`;
+  const abs = path.join(AUDIO_DIR, fileName);
+  await fs.mkdir(AUDIO_DIR, { recursive: true });
+  await fs.writeFile(abs, out.audio);
+  const relPath = path.join('audio', fileName);
+  await persistDataFile(relPath); // blocking — durable before response
+  return { relPath, note: out.note, bytes: out.audio.length };
+}
+
 export async function GET(req: Request) {
   const url = new URL(req.url);
-  // ?generate=1&text=… — direct synthesis test (JSON proof: engine + bytes).
+  // ?generate=1&text=… — runs the REAL full path (synth + save + storage).
   if (url.searchParams.get('generate')) {
     const text = (url.searchParams.get('text') ?? '').slice(0, 5000) || 'Hello, this is MIA speaking from our own voice engine.';
     try {
-      const out: VoiceOutput = await miaVoice.run(text, { language: 'en', voiceStyle: 'professional', voiceId: null, provider: 'mia' });
+      const out = await generateVoiceover('live-test', new Date().toISOString().slice(0, 10), text, { language: 'en', voiceStyle: 'professional', voiceId: null, provider: 'mia' });
       return ok({
         message: `Voiceover ready (${PROVIDER_LABEL} — ${out.note}).`,
         provider: PROVIDER_LABEL,
         note: out.note,
-        bytes: out.audio.length,
+        bytes: out.bytes,
+        relPath: out.relPath,
+        playUrl: `/api/files/${out.relPath.replace(/\\/g, '/')}`,
         textPreview: text.slice(0, 120),
       });
     } catch (err) {
@@ -86,19 +104,12 @@ export async function POST(req: Request) {
   };
 
   try {
-    const out = await miaVoice.run(script, settings);
-    const fileName = `${rec.selectionDate}-${hashId(rec.id)}.mp3`;
-    const abs = path.join(AUDIO_DIR, fileName);
-    await fs.writeFile(abs, out.audio);
-    const relPath = path.join('audio', fileName);
-    // Push to shared storage IMMEDIATELY — lambdas don't share a disk, so the
-    // file must be durable before this response returns (no post-response work).
-    await persistDataFile(relPath);
+    const out = await generateVoiceover(rec.id, rec.selectionDate, script, settings);
     await updateDB((d) => {
       const r = d.promotions.find((p) => p.id === rec.id);
       if (r) {
         r.content.voiceoverGenerated = true;
-        r.content.voiceoverFile = relPath;
+        r.content.voiceoverFile = out.relPath;
         r.content.voiceProvider = `${PROVIDER_LABEL} — ${out.note}`;
       }
       return undefined;
@@ -106,7 +117,7 @@ export async function POST(req: Request) {
     await log('voice', `Voiceover generated via ${PROVIDER_LABEL} (${out.note})`, 'success');
     return ok({
       message: `Voiceover ready (${PROVIDER_LABEL} — ${out.note}).`,
-      voiceover: { relPath, provider: PROVIDER_LABEL },
+      voiceover: { relPath: out.relPath, provider: PROVIDER_LABEL },
       attempts: [{ provider: PROVIDER_LABEL, ok: true, message: out.note }],
       script,
     });
