@@ -23,7 +23,7 @@ import { EdgeTTS } from 'node-edge-tts';
 import os from 'os';
 import fs from 'fs/promises';
 import path from 'path';
-import { runFfmpeg } from '../video/assemble';
+import { runFfmpeg } from '../video/ffmpeg';
 
 export interface VoicePackIdentity {
   id: string;
