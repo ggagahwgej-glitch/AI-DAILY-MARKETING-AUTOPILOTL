@@ -222,7 +222,7 @@ export function modelSourceLabel(): string {
   return supabaseBase() ? 'Supabase storage (ours) + cache' : 'HuggingFace bootstrap';
 }
 
-export async function modelDiagnostics(): Promise<{ source: string; tmp: Record<string, number>; mirror: MirrorReport[] }> {
+export async function modelDiagnostics(): Promise<{ source: string; tmp: Record<string, number>; mirror: MirrorReport[]; deployment: string }> {
   const dir = await ensureKokoroModel();
   const tmp: Record<string, number> = {};
   for (const f of MODEL_FILES) {
