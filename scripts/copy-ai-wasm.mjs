@@ -41,6 +41,9 @@ const voicesDir = join(root, 'node_modules', 'kokoro-js', 'voices');
 const outBin = join(voicesDir, `${VOICE}.bin`);
 if (existsSync(outBin) && statSync(outBin).size >= VOICE_STRIDE) {
   console.log(`prepare-ai-runtime: ${VOICE}.bin already shipped with kokoro-js ✓`);
+  // Serve it from our own statics — the bundled runtime fetches it here.
+  copyFileSync(outBin, join(dst, `${VOICE}.bin`));
+  console.log(`prepare-ai-runtime: ${VOICE}.bin -> public/ai/`);
 } else {
   const models = join(root, 'models');
   mkdirSync(models, { recursive: true });
@@ -65,5 +68,6 @@ if (existsSync(outBin) && statSync(outBin).size >= VOICE_STRIDE) {
   closeSync(fd);
   mkdirSync(voicesDir, { recursive: true });
   writeFileSync(outBin, slice);
-  console.log(`prepare-ai-runtime: ${VOICE}.bin (${slice.length}B) -> node_modules/kokoro-js/voices/`);
+  copyFileSync(outBin, join(dst, `${VOICE}.bin`));
+  console.log(`prepare-ai-runtime: ${VOICE}.bin (${slice.length}B) -> node_modules/kokoro-js/voices/ + public/ai/`);
 }

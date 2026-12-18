@@ -35,12 +35,42 @@ export interface LocalVoiceOutput {
 }
 
 let ttsPromise: Promise<unknown> | null = null;
+let voiceCache: Buffer | null = null;
+
+/**
+ * kokoro-js loads its voice embeddings with fs.readFile from
+ * `__dirname/../voices/<name>.bin` — a path that does not exist inside the
+ * webpack-bundled lambda (and .next files are not shipped by file tracing).
+ * Intercept exactly those reads and serve the embedding from our own
+ * /public/ai statics (same pattern as the ORT wasm).
+ */
+function patchVoiceLoading(): void {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const fsp = require('fs/promises') as {
+    readFile: (...args: unknown[]) => Promise<unknown>;
+  };
+  const orig = fsp.readFile.bind(fsp);
+  fsp.readFile = async (...args: unknown[]) => {
+    const p = args[0];
+    if (typeof p === 'string' && p.includes('voices') && p.endsWith('.bin')) {
+      if (!voiceCache) {
+        const origin = process.env.MIA_WASM_PATHS || 'https://ai-daily-marketing-autopilot.vercel.app/ai/';
+        const res = await fetch(`${origin}af_bella.bin`, { cache: 'no-store' });
+        if (!res.ok) throw new Error(`voice fetch failed (${res.status})`);
+        voiceCache = Buffer.from(await res.arrayBuffer());
+      }
+      return voiceCache;
+    }
+    return orig(...args);
+  };
+}
 
 async function loadEngine(): Promise<{
   generate: (text: string, opts: { voice: string; speed: number }) => Promise<{ audio: Float32Array; sampling_rate: number }>;
 }> {
   if (!ttsPromise) {
     ttsPromise = (async () => {
+      patchVoiceLoading();
       // Keep the heavy stack out of the module graph until first use.
       const kmod = (await import('kokoro-js')) as unknown as {
         KokoroTTS: {
