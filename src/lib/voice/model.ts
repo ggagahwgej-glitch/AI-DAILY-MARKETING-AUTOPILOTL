@@ -81,8 +81,9 @@ function b64(s: string): string {
 export async function uploadResumable(sb: { url: string; key: string; bucket: string }, rel: string, body: Buffer): Promise<{ ok: boolean; err?: string }> {
   try {
     const objectPath = `${KOKORO_STORAGE_PREFIX}/${rel}`;
-    // Supabase's TUS gateway parses metadata values as PLAINTEXT (base64 → "Bucket name invalid").
-    const meta = [`bucketId ${sb.bucket}`, `objectName ${objectPath}`, `contentType application/octet-stream`].join(',');
+    // Per supabase/storage tus namingFunction: metadata keys are
+    // `bucketName` + `objectName` + `contentType`, values standard base64.
+    const meta = [`bucketName ${b64(sb.bucket)}`, `objectName ${b64(objectPath)}`, `contentType ${b64('application/octet-stream')}`].join(',');
     const create = await fetch(`${sb.url}/storage/v1/upload/resumable`, {
       method: 'POST',
       headers: {
