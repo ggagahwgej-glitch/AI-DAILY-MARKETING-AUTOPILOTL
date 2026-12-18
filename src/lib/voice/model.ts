@@ -53,7 +53,7 @@ async function exists(p: string): Promise<boolean> {
   }
 }
 
-async function uploadToStorage(sb: { url: string; key: string; bucket: string }, rel: string, body: Buffer): Promise<boolean> {
+async function uploadToStorage(sb: { url: string; key: string; bucket: string }, rel: string, body: Buffer): Promise<{ ok: boolean; err?: string }> {
   // Supabase's standard upload endpoint caps around 50MB at the gateway —
   // big files (the ONNX model) go through TUS resumable uploads instead.
   if (body.length > 40 * 1024 * 1024) return uploadResumable(sb, rel, body);
@@ -67,14 +67,14 @@ async function uploadToStorage(sb: { url: string; key: string; bucket: string },
       },
       body: new Uint8Array(body),
     });
-    return res.ok;
-  } catch {
-    return false;
+    return res.ok ? { ok: true } : { ok: false, err: `POST ${res.status}: ${(await res.text()).slice(0, 300)}` };
+  } catch (e) {
+    return { ok: false, err: `POST throw: ${String(e)}` };
   }
 }
 
 /** TUS resumable upload — chunked PATCHes, works for files of any size. */
-async function uploadResumable(sb: { url: string; key: string; bucket: string }, rel: string, body: Buffer): Promise<boolean> {
+async function uploadResumable(sb: { url: string; key: string; bucket: string }, rel: string, body: Buffer): Promise<{ ok: boolean; err?: string }> {
   try {
     const create = await fetch(`${sb.url}/storage/v1/upload/resumable`, {
       method: 'POST',
@@ -90,9 +90,9 @@ async function uploadResumable(sb: { url: string; key: string; bucket: string },
         content_length: body.length,
       }),
     });
-    if (!create.ok) return false;
+    if (!create.ok) return { ok: false, err: `TUS create ${create.status}: ${(await create.text()).slice(0, 300)}` };
     const { upload_url: uploadUrlRaw } = (await create.json()) as { upload_url?: string };
-    if (!uploadUrlRaw) return false;
+    if (!uploadUrlRaw) return { ok: false, err: 'TUS create: no upload_url' };
     const uploadUrl = uploadUrlRaw.startsWith('http') ? uploadUrlRaw : `${sb.url}${uploadUrlRaw}`;
     const CHUNK = 6 * 1024 * 1024;
     let offset = 0;
@@ -107,12 +107,12 @@ async function uploadResumable(sb: { url: string; key: string; bucket: string },
         },
         body: new Uint8Array(chunk),
       });
-      if (!patch.ok) return false;
+      if (!patch.ok) return { ok: false, err: `TUS patch@${offset} ${patch.status}: ${(await patch.text()).slice(0, 300)}` };
       offset += chunk.length;
     }
-    return true;
-  } catch {
-    return false;
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, err: `TUS throw: ${String(e)}` };
   }
 }
 
@@ -148,21 +148,33 @@ async function modelComplete(dir: string): Promise<boolean> {
 
 /** Mirror whatever is in the local model dir up to our storage (idempotent).
  *  Skips files already present so only the first-ever run pays the upload. */
+export type MirrorReport = { file: string; ok: boolean; skipped?: boolean; err?: string };
+let lastMirrorReport: MirrorReport[] = [];
+
 async function mirrorToStorage(sb: { url: string; key: string; bucket: string }, dir: string): Promise<void> {
+  const report: MirrorReport[] = [];
+  lastMirrorReport = report;
   for (const rel of MODEL_FILES) {
     const p = path.join(dir, rel);
-    if (!(await exists(p))) continue;
+    if (!(await exists(p))) {
+      report.push({ file: rel, ok: false, skipped: true, err: 'not local' });
+      continue;
+    }
     try {
       const head = await fetch(`${sb.url}/storage/v1/object/${sb.bucket}/${KOKORO_STORAGE_PREFIX}/${rel}`, {
         method: 'HEAD',
         headers: { Authorization: `Bearer ${sb.key}` },
       });
-      if (head.ok) continue; // already durable
+      if (head.ok) {
+        report.push({ file: rel, ok: true, skipped: true });
+        continue; // already durable
+      }
     } catch {
       /* fall through to upload */
     }
     const body = await fs.readFile(p);
-    await uploadToStorage(sb, rel, body);
+    const res = await uploadToStorage(sb, rel, body);
+    report.push({ file: rel, ok: res.ok, err: res.err });
   }
 }
 
@@ -173,40 +185,49 @@ async function mirrorToStorage(sb: { url: string; key: string; bucket: string },
  */
 export async function ensureKokoroModel(): Promise<string> {
   const dir = localDir();
-  if (await modelComplete(dir)) return dir;
-
-  await fs.mkdir(path.join(dir, 'onnx'), { recursive: true });
   const sb = supabaseBase();
-  let gotCore = false;
-
-  for (const rel of MODEL_FILES) {
-    const p = path.join(dir, rel);
-    if (await exists(p)) {
-      gotCore = gotCore || rel === 'onnx/model_quantized.onnx';
-      continue;
-    }
-    // 2) OUR storage first — 3) HuggingFace as the first-run bootstrap.
-    const body = (sb ? await downloadFromStorage(sb, rel) : null) ?? (await downloadFromHf(rel));
-    if (!body) continue;
-    await fs.writeFile(p, body);
-    if (rel === 'onnx/model_quantized.onnx') gotCore = true;
-  }
 
   if (!(await modelComplete(dir))) {
-    throw new Error('kokoro model unavailable (core files missing)');
+    await fs.mkdir(path.join(dir, 'onnx'), { recursive: true });
+    for (const rel of MODEL_FILES) {
+      const p = path.join(dir, rel);
+      if (await exists(p)) continue;
+      // 2) OUR storage first — 3) HuggingFace as the first-run bootstrap.
+      const body = (sb ? await downloadFromStorage(sb, rel) : null) ?? (await downloadFromHf(rel));
+      if (!body) continue;
+      await fs.writeFile(p, body);
+    }
+    if (!(await modelComplete(dir))) {
+      throw new Error('kokoro model unavailable (core files missing)');
+    }
   }
 
-  // Durable mirror: everything ends up in OUR storage for the next cold start.
+  // Durable mirror: everything ends up in OUR storage. Runs on EVERY call
+  // (warm cache hits included — that early-return skip was the bug that left
+  // the big weights un-mirrored), but the HEAD-skip makes repeat calls cheap.
   // Blocking on purpose — serverless background work freezes with the
-  // response and the upload would be cut mid-file. After the first complete
-  // mirror the HEAD-skip makes this a no-op.
+  // response and the upload would be cut mid-file.
   if (sb) {
     await mirrorToStorage(sb, dir).catch(() => undefined);
   }
   return dir;
 }
 
-/** Dashboard/diagnostics: where the weights currently come from. */
+/** Dashboard/diagnostics: where the weights currently come from + last mirror run. */
 export function modelSourceLabel(): string {
   return supabaseBase() ? 'Supabase storage (ours) + cache' : 'HuggingFace bootstrap';
+}
+
+export async function modelDiagnostics(): Promise<{ source: string; tmp: Record<string, number>; mirror: MirrorReport[] }> {
+  const dir = await ensureKokoroModel();
+  const tmp: Record<string, number> = {};
+  for (const f of MODEL_FILES) {
+    try {
+      const st = await fs.stat(path.join(dir, f));
+      tmp[f] = st.size;
+    } catch {
+      tmp[f] = -1;
+    }
+  }
+  return { source: modelSourceLabel(), tmp, mirror: lastMirrorReport };
 }
