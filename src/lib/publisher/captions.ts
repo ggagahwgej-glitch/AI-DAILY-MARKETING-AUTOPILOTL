@@ -40,7 +40,7 @@ function facts(pack: DailyPack, prices: Map<string, string>): string {
 async function chatOnce(label: string, system: string, user: string, keyEnv: string[], baseUrl: string, model: string): Promise<string> {
   let key: string | null = null;
   for (const env of keyEnv) {
-    key = await resolveSecret(env);
+    key = process.env[env] ?? (await resolveSecret(env));
     if (key) break;
   }
   if (!key) throw new Error(`${keyEnv[0]} not configured`);
@@ -60,7 +60,7 @@ async function chatOnce(label: string, system: string, user: string, keyEnv: str
 async function geminiOnce(system: string, user: string): Promise<string> {
   let key: string | null = null;
   for (const env of ['GEMINI_API_KEY', 'GOOGLE_VEO_API_KEY', 'GOOGLE_API_KEY']) {
-    key = await resolveSecret(env);
+    key = process.env[env] ?? (await resolveSecret(env));
     if (key) break;
   }
   if (!key) throw new Error('GEMINI_API_KEY not configured');
@@ -93,11 +93,25 @@ function extractJson(text: string): { title?: string; intro?: string; tags?: str
 }
 
 // ── Template fallback (still catchy — rotating so days don't look identical) ──
+// Category words (not full product names — those make titles unreadable).
+function categoryWords(pack: DailyPack): string[] {
+  const joined = pack.items.map((i) => i.productName.toLowerCase()).join(' | ');
+  const cats: string[] = [];
+  if (/watch|jewel|bag|wallet/.test(joined)) cats.push('Accessories');
+  if (/shirt|tee|t-shirt|overshirt|jeans|dress|kurta|footwear|shoe|sneaker/.test(joined)) cats.push('Style');
+  if (/monitor|bp|health|massager|fitness|medical/.test(joined)) cats.push('Health Tech');
+  if (/cake|perfume|fragran|candle|skincare|serum|beauty/.test(joined)) cats.push('Self-Care');
+  if (/laptop|phone|earbud|headphone|speaker|charger|gadget|electronic/.test(joined)) cats.push('Tech');
+  if (/kitchen|cook|bottle|home|furniture|decor/.test(joined)) cats.push('Home Picks');
+  if (cats.length < 2) cats.push('Daily Essentials', 'Trending Now', 'Value Picks');
+  return cats.slice(0, 3);
+}
+
 const TITLE_TEMPLATES = [
-  (a: string, b: string) => `TODAY'S 5 FINDS 🔥 ${a}, ${b} & More — Wait For #5! #Shorts`,
-  (a: string, b: string) => `TODAY'S 5 FINDS 🛍️ ${a} + ${b} Steals You Need Today #Shorts`,
-  (a: string, b: string) => `TODAY'S 5 FINDS ✨ ${a} · ${b} · & 3 More Fire Picks #Shorts`,
-  (a: string, b: string) => `TODAY'S 5 FINDS — ${a} Se Lekar ${b} Tak, Sab Kuch Yahan! #Shorts`,
+  (c: string[]) => `TODAY'S 5 FINDS 🔥 ${c.join(', ')} & More — Wait For #5! #Shorts`,
+  (c: string[]) => `TODAY'S 5 FINDS 🛍️ ${c[0]} Se ${c[1] ?? 'More'} Tak — Aaj Ke Best Picks #Shorts`,
+  (c: string[]) => `TODAY'S 5 FINDS ✨ ${c.join(' · ')} — Ye Wali Miss Mat Karna #Shorts`,
+  (c: string[]) => `TODAY'S 5 FINDS 🚀 ${c[0]}, ${c[1] ?? 'Deals'} + 3 More Fire Finds #Shorts`,
 ];
 const INTRO_TEMPLATES = [
   (n: number) => `Aaj ke ${n} picks ready hain — har ek real buyer reviews se curated 🛍️\nScroll mat kijiye, #5 sabse damdaar hai 👀`,
@@ -106,13 +120,13 @@ const INTRO_TEMPLATES = [
 ];
 
 function templateMeta(pack: DailyPack, prices: Map<string, string>, siteUrl: string): PackMeta {
-  const ns = names(pack);
+  const cats = categoryWords(pack);
   const t = TITLE_TEMPLATES[Math.floor(Date.parse(`${pack.date}T00:00:00Z`) / 86400000) % TITLE_TEMPLATES.length];
-  const intro = INTRO_TEMPLATES[Math.floor(Date.parse(`${pack.date}T00:00:00Z`) / 86400000) % INTRO_TEMPLATES.length](ns.length);
+  const intro = INTRO_TEMPLATES[Math.floor(Date.parse(`${pack.date}T00:00:00Z`) / 86400000) % INTRO_TEMPLATES.length](pack.items.slice(0, 5).length);
   return assemble(pack, prices, siteUrl, {
-    title: t(ns[0] ?? 'Deals', ns[1] ?? 'More'),
+    title: t(cats),
     intro,
-    tags: ['shorts', 'shopping', 'findyours', 'shoponline', 'trending', 'daily finds', 'machiavelli'],
+    tags: ['shorts', 'shopping', 'findyours', 'shoponline', 'trending', 'daily finds', 'machiavelli', ...cats.map((c) => c.toLowerCase().replace(/\s+/g, ''))],
     source: 'template',
   });
 }
@@ -120,7 +134,12 @@ function templateMeta(pack: DailyPack, prices: Map<string, string>, siteUrl: str
 function assemble(pack: DailyPack, prices: Map<string, string>, siteUrl: string, parts: { title: string; intro: string; tags: string[]; source: string }): PackMeta {
   let title = parts.title.replace(/\s+/g, ' ').trim();
   if (!/#Shorts/i.test(title)) title = `${title} #Shorts`;
-  if (title.length > 100) title = title.slice(0, 97).trimEnd() + '…';
+  if (title.length > 100) {
+    // Trim at a word boundary and keep #Shorts intact.
+    const hash = title.indexOf('#Shorts');
+    const head = title.slice(0, hash).trim();
+    title = `${head.slice(0, Math.max(0, 93 - 8)).trimEnd()}… #Shorts`;
+  }
 
   const lines: string[] = [parts.intro.trim(), ''];
   let i = 1;
