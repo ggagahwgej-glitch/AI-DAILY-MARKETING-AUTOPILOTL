@@ -22,6 +22,7 @@ export default function VoicePage() {
 
   // ── Standalone MIA test — works WITHOUT any product selected ──────────────
   const [testText, setTestText] = useState(SAMPLE);
+  const [testLang, setTestLang] = useState<'en' | 'hi'>('en');
   const [testBusy, setTestBusy] = useState(false);
   const [testAudio, setTestAudio] = useState<string | null>(null);
   const [testNote, setTestNote] = useState<string | null>(null);
@@ -30,9 +31,9 @@ export default function VoicePage() {
     if (!testText.trim()) return;
     setTestBusy(true);
     setTestAudio(null);
-    setTestNote('MIA bol rahi hai…');
+    setTestNote(testLang === 'hi' ? 'MIA Hindi me bol rahi hai…' : 'MIA bol rahi hai…');
     try {
-      const res = await fetch(`/api/voice?generate=1&text=${encodeURIComponent(testText.slice(0, 5000))}`, { cache: 'no-store' });
+      const res = await fetch(`/api/voice?generate=1&lang=${testLang}&text=${encodeURIComponent(testText.slice(0, 5000))}`, { cache: 'no-store' });
       const data = (await res.json()) as { ok?: boolean; note?: string; message?: string; error?: string; playUrl?: string; bytes?: number };
       if (data.ok && data.playUrl) {
         setTestAudio(`${data.playUrl}?cb=${Date.now()}`);
@@ -101,6 +102,18 @@ export default function VoicePage() {
           placeholder="Jo bhi bolwana hai yahan likho…"
         />
         <div className="mt-3 flex flex-wrap items-center gap-2">
+          {/* Language: Hindi → real Hindi female voice (hi-IN-Swara) */}
+          <div className="flex overflow-hidden rounded-xl border border-white/[0.12]">
+            {([['en', 'English'], ['hi', 'Hindi (asli Hindi awaaz)']] as const).map(([id, label]) => (
+              <button
+                key={id}
+                onClick={() => setTestLang(id)}
+                className={`px-3 py-1.5 text-xs font-semibold transition ${testLang === id ? 'bg-accent text-white' : 'bg-white/[0.03] text-gray-400'}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           <button className="btn-primary" disabled={testBusy || !testText.trim()} onClick={() => void runMiaTest()}>
             {testBusy ? <Spinner label="Synthesizing…" /> : '▶ MIA se bolwao'}
           </button>

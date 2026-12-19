@@ -49,7 +49,7 @@ function styleHint(style: VoiceSettings['voiceStyle']): string {
 export const miaVoice: { info: ProviderInfo; run: (text: string, s: VoiceSettings) => Promise<VoiceOutput> } = {
   info: providerInfo('mia-local-core')!,
   run: async (text, settings) => {
-    const out = await synthesizeVoicePack(text.slice(0, 5000));
+    const out = await synthesizeVoicePack(text.slice(0, 5000), { language: settings.language === 'hi' ? 'hi' : 'en' });
     return {
       audio: out.audio,
       contentType: 'audio/mpeg',

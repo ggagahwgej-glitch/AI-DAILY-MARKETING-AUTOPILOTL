@@ -21,7 +21,10 @@ const PROVIDER_LABEL = 'MIA (our own engine)';
  */
 async function generateVoiceover(recId: string, selectionDate: string, script: string, settings: VoiceSettings): Promise<{ relPath: string; note: string; bytes: number }> {
   const out: VoiceOutput = await miaVoice.run(script, settings);
-  const fileName = `${selectionDate}-${hashId(recId)}.mp3`;
+  // UNIQUE filename per generation — a fixed name gets cached by other lambdas
+  // (readDataFile keeps a local copy) and the player would serve the PREVIOUS
+  // take ("galat text bol raha hai" bug). Timestamp suffix = always fresh.
+  const fileName = `${selectionDate}-${hashId(recId)}-${Date.now().toString(36)}.mp3`;
   const abs = path.join(AUDIO_DIR, fileName);
   await fs.mkdir(AUDIO_DIR, { recursive: true });
   await fs.writeFile(abs, out.audio);
@@ -32,11 +35,12 @@ async function generateVoiceover(recId: string, selectionDate: string, script: s
 
 export async function GET(req: Request) {
   const url = new URL(req.url);
-  // ?generate=1&text=… — runs the REAL full path (synth + save + storage).
+  // ?generate=1&text=…[&lang=hi] — runs the REAL full path (synth + save + storage).
   if (url.searchParams.get('generate')) {
     const text = (url.searchParams.get('text') ?? '').slice(0, 5000) || 'Hello, this is MIA speaking from our own voice engine.';
+    const language: VoiceSettings['language'] = url.searchParams.get('lang') === 'hi' ? 'hi' : 'en';
     try {
-      const out = await generateVoiceover('live-test', new Date().toISOString().slice(0, 10), text, { language: 'en', voiceStyle: 'professional', voiceId: null, provider: 'mia' });
+      const out = await generateVoiceover('live-test', new Date().toISOString().slice(0, 10), text, { language, voiceStyle: 'professional', voiceId: null, provider: 'mia' });
       return ok({
         message: `Voiceover ready (${PROVIDER_LABEL} — ${out.note}).`,
         provider: PROVIDER_LABEL,

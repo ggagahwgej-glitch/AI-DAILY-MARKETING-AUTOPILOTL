@@ -223,11 +223,31 @@ async function polishPcmToMp3(pcm: Buffer): Promise<Buffer> {
  * reachable — callers treat that as a voiceless video, which the owner
  * prefers over anything synthetic-sounding.
  */
-export async function synthesizeVoicePack(script: string, opts: { only?: string } = {}): Promise<VoicePackOutput> {
+export async function synthesizeVoicePack(script: string, opts: { only?: string; language?: 'en' | 'hi' } = {}): Promise<VoicePackOutput> {
   const text = script.trim();
   if (!text) throw new Error('empty voiceover script');
   shieldProcess();
   const causes: string[] = [];
+
+  // 0-HI) HINDI — the real Hindi female neural voice (hi-IN-SwaraNeural) leads.
+  //    The local core phonemizes Hindi words with English G2P, which sounds
+  //    foreign ("British accent jesa") — so Hindi text gets a native Hindi
+  //    human voice first (owner feedback). Still MIA: same pack, female, human.
+  if (opts.language === 'hi' && (!opts.only || opts.only === 'edge')) {
+    try {
+      const rates = ['+2%', '+0%', '+1%', '+0%', '-1%'];
+      const pcm = await withDeadline(
+        synthPcmSegmented(text, (seg, i) => edgeTtsPcm(seg, 'hi-IN-SwaraNeural', rates[i % rates.length])),
+        40000,
+        'edge-hindi',
+      );
+      return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'edge-hindi (human neural)', voice: 'hi-IN-SwaraNeural' };
+    } catch (err) {
+      const msg = `edge-hindi: ${(err as Error)?.message ?? err}`;
+      if (opts.only === 'edge') throw new Error(msg);
+      causes.push(msg);
+    }
+  }
 
   // 0) MIA LOCAL CORE — our own in-app engine (Kokoro-82M + espeak + ONNX,
   //    Apache-2.0). Like a game engine's built-in voice: no speech service
