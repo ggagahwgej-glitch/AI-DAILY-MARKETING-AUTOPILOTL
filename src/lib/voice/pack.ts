@@ -28,6 +28,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import { runFfmpeg } from '../video/ffmpeg';
 import { synthesizeLocalPcm, localEngineStatus, MIA_LOCAL } from './local';
+import { resolveSecret } from '../store';
 
 // node-edge-tts can leak unhandled rejections when its WebSocket cannot
 // connect (e.g. blocked egress) — on modern Node that KILLS the process,
@@ -101,8 +102,15 @@ export interface VoicePackOutput {
 const HUMAN_STYLE =
   'In a warm, friendly, human conversational voice — relaxed natural pacing, gentle pauses, soft breaths between thoughts, expressive but never an announcer or robot — say: ';
 
+/** Resolve the Gemini key from Vercel env OR the dashboard Providers secret
+ *  store (resolveSecret checks both) — a key pasted in the dashboard must
+ *  switch Gemini TTS on exactly like an env key. */
+async function geminiKey(): Promise<string | null> {
+  return (await resolveSecret('GEMINI_API_KEY')) ?? (await resolveSecret('GOOGLE_API_KEY'));
+}
+
 async function geminiTtsPcm(text: string): Promise<Buffer> {
-  const key = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
+  const key = await geminiKey();
   if (!key) throw new Error('no GEMINI_API_KEY');
   const model = process.env.GEMINI_TTS_MODEL || 'gemini-2.5-flash-preview-tts';
   const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
@@ -302,7 +310,7 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
   //    bar the owner named ("Gemini AI jesa… 99% human"). The style directive
   //    below steers it to warm conversation. Free tier, key from
   //    aistudio.google.com.
-  if (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY) {
+  if (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || (await geminiKey())) {
     if (!opts.only || opts.only === 'gemini') {
       try {
         const pcm = await withDeadline(
@@ -380,7 +388,7 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
 
   // 1) Gemini TTS — the premium engine when the key exists.
   if (!opts.only || opts.only === 'gemini') {
-    if (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY) {
+    if (await geminiKey()) {
       try {
         const pcm = await withDeadline(synthPcmSegmented(text, (seg) => geminiTtsPcm(seg)), 60000, 'gemini-tts');
         return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'gemini-tts', voice: VOICE_PACK.geminiVoice, causes };
