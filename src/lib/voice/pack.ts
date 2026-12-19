@@ -141,12 +141,48 @@ async function edgeTtsPcm(text: string, voice: string, rate = '+0%', outputForma
 // ── StreamElements Polly (keyless, plain HTTPS — the dependable floor) ─────
 
 async function streamelementsMp3(text: string, voice = VOICE_PACK.streamelementsVoice): Promise<Buffer> {
-  const url = `https://api.streamelements.com/kappa/v2/speech?voice=${encodeURIComponent(voice)}&text=${encodeURIComponent(text)}`;
-  const res = await fetch(url, { cache: 'no-store' });
+  const url = `https://api.streamelements.com/kappa/v2/speech?voice=${encodeURIComponent(voice)}&text=${encodeURIComponent(text)}`;  const res = await fetch(url, { cache: 'no-store' });
   if (!res.ok) throw new Error(`StreamElements TTS ${res.status}`);
   const buf = Buffer.from(await res.arrayBuffer());
   if (buf.length < 2048) throw new Error('StreamElements TTS returned empty audio');
   return buf;
+}
+
+/**
+ * Google Translate TTS (the gTTS engine) — keyless, natural human voices for
+ * Hindi and English. ~180 char limit per request, so we chunk at word
+ * boundaries and concatenate the mp3 frames (same codec per chunk).
+ */
+async function googleTranslateMp3(text: string, lang: 'hi' | 'en'): Promise<Buffer> {
+  const pieces: string[] = [];
+  for (const sentence of text.split(/(?<=[.!?।])\s+/)) {
+    let rest = sentence.trim();
+    while (rest.length > 180) {
+      let cut = rest.lastIndexOf(' ', 180);
+      if (cut < 60) cut = 180;
+      pieces.push(rest.slice(0, cut).trim());
+      rest = rest.slice(cut).trim();
+    }
+    if (rest) pieces.push(rest);
+  }
+  if (!pieces.length) throw new Error('google-tts: empty text');
+  const out: Buffer[] = [];
+  for (let i = 0; i < pieces.length; i++) {
+    const q = encodeURIComponent(pieces[i]);
+    const url = `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${lang}&ttsspeed=1&total=${pieces.length}&idx=${i}&textlen=${pieces[i].length}&q=${q}`;
+    const res = await fetch(url, {
+      cache: 'no-store',
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36',
+        Referer: 'https://translate.google.com/',
+      },
+    });
+    if (!res.ok) throw new Error(`Google TTS ${res.status}`);
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length < 512) throw new Error('Google TTS returned empty audio');
+    out.push(buf);
+  }
+  return Buffer.concat(out);
 }
 
 // ── Prosody: sentence-wise synthesis with natural breaths ──────────────────
@@ -234,8 +270,8 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
   // 0-HI) HINDI — real Hindi diction first. The local core phonemizes Hindi
   //    with English G2P ("British accent jesa" — owner), so Hindi text gets
   //    native Hindi human voices first: hi-IN-SwaraNeural (Edge neural), then
-  //    Polly's Hindi females via StreamElements (plain HTTPS). The local core
-  //    stays as the LAST resort only. Still MIA: female, human, one pack.
+  //    Google Translate TTS Hindi (the gTTS engine — natural Hindi female,
+  //    keyless). The local core stays as the LAST resort only.
   if (opts.language === 'hi') {
     const rates = ['+2%', '+0%', '+1%', '+0%', '-1%'];
     if (!opts.only || opts.only === 'edge') {
@@ -256,14 +292,12 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
         causes.push(`edge-hindi: ${(err as Error)?.message ?? err}`);
       }
     }
-    if (!opts.only || opts.only === 'polly') {
-      for (const voice of ['Aditi', 'Kajal']) {
-        try {
-          const mp3 = await withDeadline(synthWhole(text, (script) => streamelementsMp3(script, voice)), 30000, `polly-hi ${voice}`);
-          return { audio: await polishMp3ToMp3(mp3), ext: 'mp3', engine: 'polly-hindi (human)', voice, causes };
-        } catch (err) {
-          causes.push(`polly-hi ${voice}: ${(err as Error)?.message ?? err}`);
-        }
+    if (!opts.only || opts.only === 'google') {
+      try {
+        const mp3 = await withDeadline(googleTranslateMp3(text, 'hi'), 30000, 'google-hindi');
+        return { audio: await polishMp3ToMp3(mp3), ext: 'mp3', engine: 'google-hindi (human)', voice: 'Google hi-IN', causes };
+      } catch (err) {
+        causes.push(`google-hindi: ${(err as Error)?.message ?? err}`);
       }
     }
     // fall through — the chain below runs as the LAST resort (local core etc.)
