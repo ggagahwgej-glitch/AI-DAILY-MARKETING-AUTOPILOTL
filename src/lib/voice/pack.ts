@@ -282,7 +282,7 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
         180000,
         'mia-local-core',
       );
-      return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'local-core (our own)', voice: MIA_LOCAL.voice };
+      return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'local-core (our own)', voice: MIA_LOCAL.voice, causes };
     } catch (err) {
       const msg = `local-core: ${(err as Error)?.message ?? err}`;
       if (opts.only === 'local') throw new Error(msg);
