@@ -96,7 +96,9 @@ export async function POST(req: Request) {
     return ok({ message: 'Voice settings saved.' });
   }
 
-  const blueprint = db.blueprints[rec.id] ?? buildBlueprint(product, db.website, db.settings.video.style, db.settings.video.durationSec);
+  const blueprint =
+    db.blueprints[rec.id] ??
+    buildBlueprint(product, db.website, db.settings.video.style, db.settings.video.durationSec, undefined, body.language === 'hi' ? 'hi' : 'en');
   const script = body.text ?? blueprint.voiceoverScript;
 
   if (body.action === 'script') {

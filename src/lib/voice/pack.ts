@@ -96,6 +96,11 @@ export interface VoicePackOutput {
 
 // ── Gemini TTS (optional upgrade — free tier) ───────────────────────────────
 
+/** Style directive that turns flat TTS into human conversation (owner wants
+ *  "saas lene jesa feel" — natural pauses, breaths, friendly tone). */
+const HUMAN_STYLE =
+  'In a warm, friendly, human conversational voice — relaxed natural pacing, gentle pauses, soft breaths between thoughts, expressive but never an announcer or robot — say: ';
+
 async function geminiTtsPcm(text: string): Promise<Buffer> {
   const key = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
   if (!key) throw new Error('no GEMINI_API_KEY');
@@ -104,7 +109,7 @@ async function geminiTtsPcm(text: string): Promise<Buffer> {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
     body: JSON.stringify({
-      contents: [{ parts: [{ text }] }],
+      contents: [{ parts: [{ text: HUMAN_STYLE + text }] }],
       generationConfig: {
         responseModalities: ['AUDIO'],
         speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE_PACK.geminiVoice } } },
@@ -185,6 +190,27 @@ async function googleTranslateMp3(text: string, lang: 'hi' | 'en'): Promise<Buff
   return Buffer.concat(out);
 }
 
+/** Decode an mp3 buffer to 24 kHz mono s16le PCM (for segmented stitching). */
+async function mp3ToPcm(mp3: Buffer): Promise<Buffer> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mia-dec-'));
+  const inMp3 = path.join(dir, 'in.mp3');
+  const outPcm = path.join(dir, 'out.pcm');
+  await fs.writeFile(inMp3, mp3);
+  try {
+    const res = await runFfmpeg(['-y', '-i', inMp3, '-f', 's16le', '-ar', '24000', '-ac', '1', outPcm]);
+    if (res.code !== 0) throw new Error(`mp3 decode failed (${res.code})`);
+    return await fs.readFile(outPcm);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+/** Google Translate TTS for one segment → raw PCM (goes through the breath
+ *  gap stitching + studio polish like every other engine). */
+async function googleTranslatePcm(text: string, lang: 'hi' | 'en'): Promise<Buffer> {
+  return mp3ToPcm(await googleTranslateMp3(text, lang));
+}
+
 // ── Prosody: sentence-wise synthesis with natural breaths ──────────────────
 
 export function splitSentences(script: string): string[] {
@@ -207,7 +233,11 @@ async function synthPcmSegmented(
     const seg = await engine(sentences[i], i);
     if (!seg || seg.length < 512) throw new Error(`segment ${i + 1} produced no audio`);
     parts.push(seg);
-    if (i < sentences.length - 1) parts.push(SILENCE_16K(130)); // a human breath
+    if (i < sentences.length - 1) {
+      // Natural breathing: slightly different pause before each next sentence
+      // (170–320 ms) — the "saas lene jesa" feel the owner asked for.
+      parts.push(SILENCE_16K(170 + ((i * 97) % 150)));
+    }
   }
   return Buffer.concat(parts);
 }
@@ -236,10 +266,10 @@ async function polishPcmToMp3(pcm: Buffer): Promise<Buffer> {
       '-f', 's16le', '-ar', '24000', '-ac', '1', '-i', inPcm,
       '-af',
       [
-        'highpass=f=75',                      // kill rumble
-        'bass=g=1.6:f=140:width_type=q',      // warmth
-        'treble=g=2.4:f=3200:width_type=q',   // presence / intelligibility
-        'acompressor=threshold=-19dB:ratio=3:attack=8:release=120:makeup=2.5',
+        'highpass=f=70',                      // kill rumble
+        'bass=g=1.9:f=120:width_type=q',      // warmth
+        'treble=g=1.1:f=3200:width_type=q',   // gentle presence (soft = human)
+        'acompressor=threshold=-18dB:ratio=2.5:attack=12:release=160:makeup=2',
         'adeclip',
         'aresample=44100',
         'loudnorm=I=-16:TP=-1.5:LRA=11',      // broadcast loudness
@@ -266,6 +296,26 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
   if (!text) throw new Error('empty voiceover script');
   shieldProcess();
   const causes: string[] = [];
+
+  // 0-GEMINI) When a free Gemini API key exists, Gemini TTS LEADS in every
+  //    language — its human tone (pauses, breaths, expression) is the quality
+  //    bar the owner named ("Gemini AI jesa… 99% human"). The style directive
+  //    below steers it to warm conversation. Free tier, key from
+  //    aistudio.google.com.
+  if (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY) {
+    if (!opts.only || opts.only === 'gemini') {
+      try {
+        const pcm = await withDeadline(
+          synthPcmSegmented(text, (seg, i) => geminiTtsPcm(seg)),
+          60000,
+          'gemini-tts',
+        );
+        return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'gemini-tts (human)', voice: VOICE_PACK.geminiVoice, causes };
+      } catch (err) {
+        causes.push(`gemini: ${(err as Error)?.message ?? err}`);
+      }
+    }
+  }
 
   // 0-HI) HINDI — real Hindi diction first. The local core phonemizes Hindi
   //    with English G2P ("British accent jesa" — owner), so Hindi text gets
@@ -294,8 +344,12 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
     }
     if (!opts.only || opts.only === 'google') {
       try {
-        const mp3 = await withDeadline(googleTranslateMp3(text, 'hi'), 30000, 'google-hindi');
-        return { audio: await polishMp3ToMp3(mp3), ext: 'mp3', engine: 'google-hindi (human)', voice: 'Google hi-IN', causes };
+        const pcm = await withDeadline(
+          synthPcmSegmented(text, (seg) => googleTranslatePcm(seg, 'hi')),
+          45000,
+          'google-hindi',
+        );
+        return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'google-hindi (human)', voice: 'Google hi-IN', causes };
       } catch (err) {
         causes.push(`google-hindi: ${(err as Error)?.message ?? err}`);
       }
@@ -336,7 +390,22 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
     }
   }
 
-  // 2) StreamElements Polly (Raveena, en-IN female) — plain HTTPS, the
+  // 2) Google Translate TTS (gTTS) — natural Google voices, keyless, with the
+  //    same breath-gap stitching + studio polish.
+  if (!opts.only || opts.only === 'google') {
+    try {
+      const pcm = await withDeadline(
+        synthPcmSegmented(text, (seg) => googleTranslatePcm(seg, 'en')),
+        45000,
+        'google-en',
+      );
+      return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'google-en (human)', voice: 'Google en', causes };
+    } catch (err) {
+      causes.push(`google-en: ${(err as Error)?.message ?? err}`);
+    }
+  }
+
+  // 3) StreamElements Polly (Raveena, en-IN female) — plain HTTPS, the
   //    dependable floor that works from every network. Real female speech
   //    (never a local synth), run through the same studio polish. Leads the
   //    keyless engines because Edge's WebSocket is unreliable from serverless.

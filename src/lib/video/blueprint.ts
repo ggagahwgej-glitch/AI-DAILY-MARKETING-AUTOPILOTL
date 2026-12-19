@@ -159,6 +159,7 @@ export function buildBlueprint(
   style: VideoSettings['style'],
   durationSec: number,
   brief?: CreativeBrief,
+  language: 'en' | 'hi' = 'en',
 ): VideoBlueprint {
   const plan = STYLE_PLANS[brief?.video.style ?? style];
   const scenes: VideoScene[] = [];
@@ -198,16 +199,34 @@ export function buildBlueprint(
   }
 
   const site = config.name || domainOf(config.url) || 'our website';
-  const voiceoverScript = [
-    `Looking for something worth your attention?`,
-    `This is ${product.name}.`,
-    product.highlights[0] ? product.highlights[0] : product.description?.slice(0, 110) ?? '',
-    product.price?.value ? `Listed at ${product.price.value}${product.price.currency ? ' ' + product.price.currency : ''}.` : '',
-    `Find it today on ${site}.`,
-    `Tap the link and make it yours.`,
-  ]
-    .filter(Boolean)
-    .join(' ');
+  const priceLine = product.price?.value
+    ? `${product.price.value}${product.price.currency ? ' ' + product.price.currency : ''}`
+    : '';
+  const highlight = product.highlights[0] ? product.highlights[0] : (product.description?.slice(0, 110) ?? '');
+  // Conversational script — real words a friend would use (owner: "tone,
+  // bolne ka tarika, words — sab improve"). Natural rhythm, warm, human.
+  const voiceoverScript =
+    language === 'hi'
+      ? [
+          'Sunie, ek minute — agar aap yeh dhoondh rahe the, toh sunte jaiye.',
+          `Yeh hai ${product.name}.`,
+          highlight,
+          priceLine ? `Aur haan, price hai sirf ${priceLine}.` : '',
+          `${site} pe abhi mil jayegi.`,
+          'Link wahi hai neeche — ek baar dekh lijiye, pasand aa jayegi.',
+        ]
+          .filter(Boolean)
+          .join(' ')
+      : [
+          'Hey, quick one — if you have been looking for this, listen in.',
+          `This is ${product.name}.`,
+          highlight,
+          priceLine ? `And the price? Just ${priceLine}.` : '',
+          `You will find it on ${site}.`,
+          'The link is right below — take a look, you will like it.',
+        ]
+          .filter(Boolean)
+          .join(' ');
 
   return {
     id: hashId(`${product.id}:${style}:${Date.now()}`),
