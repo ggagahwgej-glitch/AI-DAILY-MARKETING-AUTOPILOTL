@@ -30,7 +30,11 @@ async function generateVoiceover(recId: string, selectionDate: string, script: s
   await fs.writeFile(abs, out.audio);
   const relPath = path.join('audio', fileName);
   await persistDataFile(relPath); // blocking — durable before response
-  return { relPath, note: out.note, bytes: out.audio.length };
+  return {
+    relPath,
+    note: out.note + (out.causes?.length ? ` · fallbacks: ${out.causes.join(' | ')}` : ''),
+    bytes: out.audio.length,
+  };
 }
 
 export async function GET(req: Request) {

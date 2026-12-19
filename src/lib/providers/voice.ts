@@ -15,6 +15,8 @@ export interface VoiceOutput {
   contentType: string;
   ext: string;
   note: string;
+  /** Diagnostic: earlier engines that failed before the winner. */
+  causes?: string[];
 }
 
 export const VOICE_LANGUAGES: { id: VoiceSettings['language']; label: string; bcp47: string }[] = [
@@ -55,6 +57,7 @@ export const miaVoice: { info: ProviderInfo; run: (text: string, s: VoiceSetting
       contentType: 'audio/mpeg',
       ext: out.ext,
       note: `MIA — ${out.engine} · ${out.voice} (${langTag(settings.language)})`,
+      causes: out.causes,
     };
   },
 };

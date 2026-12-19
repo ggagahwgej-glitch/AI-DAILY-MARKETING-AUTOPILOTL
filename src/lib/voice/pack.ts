@@ -90,6 +90,8 @@ export interface VoicePackOutput {
   ext: 'mp3';
   engine: string;
   voice: string;
+  /** Diagnostic: earlier engines that failed before this one won. */
+  causes?: string[];
 }
 
 // ── Gemini TTS (optional upgrade — free tier) ───────────────────────────────
@@ -138,8 +140,8 @@ async function edgeTtsPcm(text: string, voice: string, rate = '+0%', outputForma
 
 // ── StreamElements Polly (keyless, plain HTTPS — the dependable floor) ─────
 
-async function streamelementsMp3(text: string): Promise<Buffer> {
-  const url = `https://api.streamelements.com/kappa/v2/speech?voice=${encodeURIComponent(VOICE_PACK.streamelementsVoice)}&text=${encodeURIComponent(text)}`;
+async function streamelementsMp3(text: string, voice = VOICE_PACK.streamelementsVoice): Promise<Buffer> {
+  const url = `https://api.streamelements.com/kappa/v2/speech?voice=${encodeURIComponent(voice)}&text=${encodeURIComponent(text)}`;
   const res = await fetch(url, { cache: 'no-store' });
   if (!res.ok) throw new Error(`StreamElements TTS ${res.status}`);
   const buf = Buffer.from(await res.arrayBuffer());
@@ -229,24 +231,42 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
   shieldProcess();
   const causes: string[] = [];
 
-  // 0-HI) HINDI — the real Hindi female neural voice (hi-IN-SwaraNeural) leads.
-  //    The local core phonemizes Hindi words with English G2P, which sounds
-  //    foreign ("British accent jesa") — so Hindi text gets a native Hindi
-  //    human voice first (owner feedback). Still MIA: same pack, female, human.
-  if (opts.language === 'hi' && (!opts.only || opts.only === 'edge')) {
-    try {
-      const rates = ['+2%', '+0%', '+1%', '+0%', '-1%'];
-      const pcm = await withDeadline(
-        synthPcmSegmented(text, (seg, i) => edgeTtsPcm(seg, 'hi-IN-SwaraNeural', rates[i % rates.length])),
-        40000,
-        'edge-hindi',
-      );
-      return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'edge-hindi (human neural)', voice: 'hi-IN-SwaraNeural' };
-    } catch (err) {
-      const msg = `edge-hindi: ${(err as Error)?.message ?? err}`;
-      if (opts.only === 'edge') throw new Error(msg);
-      causes.push(msg);
+  // 0-HI) HINDI — real Hindi diction first. The local core phonemizes Hindi
+  //    with English G2P ("British accent jesa" — owner), so Hindi text gets
+  //    native Hindi human voices first: hi-IN-SwaraNeural (Edge neural), then
+  //    Polly's Hindi females via StreamElements (plain HTTPS). The local core
+  //    stays as the LAST resort only. Still MIA: female, human, one pack.
+  if (opts.language === 'hi') {
+    const rates = ['+2%', '+0%', '+1%', '+0%', '-1%'];
+    if (!opts.only || opts.only === 'edge') {
+      try {
+        const pcm = await withDeadline(
+          synthPcmSegmented(text, (seg, i) => edgeTtsPcm(seg, 'hi-IN-SwaraNeural', rates[i % rates.length])),
+          40000,
+          'edge-hindi',
+        );
+        return {
+          audio: await polishPcmToMp3(pcm),
+          ext: 'mp3',
+          engine: 'edge-hindi (human neural)',
+          voice: 'hi-IN-SwaraNeural',
+          causes,
+        };
+      } catch (err) {
+        causes.push(`edge-hindi: ${(err as Error)?.message ?? err}`);
+      }
     }
+    if (!opts.only || opts.only === 'polly') {
+      for (const voice of ['Aditi', 'Kajal']) {
+        try {
+          const mp3 = await withDeadline(synthWhole(text, (script) => streamelementsMp3(script, voice)), 30000, `polly-hi ${voice}`);
+          return { audio: await polishMp3ToMp3(mp3), ext: 'mp3', engine: 'polly-hindi (human)', voice, causes };
+        } catch (err) {
+          causes.push(`polly-hi ${voice}: ${(err as Error)?.message ?? err}`);
+        }
+      }
+    }
+    // fall through — the chain below runs as the LAST resort (local core etc.)
   }
 
   // 0) MIA LOCAL CORE — our own in-app engine (Kokoro-82M + espeak + ONNX,
