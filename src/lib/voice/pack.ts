@@ -295,7 +295,7 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
     if (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY) {
       try {
         const pcm = await withDeadline(synthPcmSegmented(text, (seg) => geminiTtsPcm(seg)), 60000, 'gemini-tts');
-        return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'gemini-tts', voice: VOICE_PACK.geminiVoice };
+        return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'gemini-tts', voice: VOICE_PACK.geminiVoice, causes };
       } catch (err) {
         causes.push(`gemini: ${(err as Error)?.message ?? err}`);
       }
@@ -309,7 +309,7 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
   if (!opts.only || opts.only === 'polly') {
     try {
       const mp3 = await withDeadline(synthWhole(text, (script) => streamelementsMp3(script)), 30000, 'streamelements');
-      return { audio: await polishMp3ToMp3(mp3), ext: 'mp3', engine: 'streamelements-polly', voice: VOICE_PACK.streamelementsVoice };
+      return { audio: await polishMp3ToMp3(mp3), ext: 'mp3', engine: 'streamelements-polly', voice: VOICE_PACK.streamelementsVoice, causes };
     } catch (err) {
       const msg = `polly: ${(err as Error)?.message ?? err}`;
       if (opts.only === 'polly') throw new Error(msg);
@@ -330,7 +330,7 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
           40000,
           `edge-pcm ${voice}`,
         );
-        return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'edge-neural-pcm', voice };
+        return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'edge-neural-pcm', voice, causes };
       } catch (err) {
         lastErr = err as Error;
       }
@@ -340,7 +340,7 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
           25000,
           `edge-mp3 ${voice}`,
         );
-        return { audio: await polishMp3ToMp3(mp3), ext: 'mp3', engine: 'edge-neural-mp3', voice };
+        return { audio: await polishMp3ToMp3(mp3), ext: 'mp3', engine: 'edge-neural-mp3', voice, causes };
       } catch (err) {
         lastErr = err as Error;
       }
