@@ -44,9 +44,14 @@ async function chatText(system: string, user: string, timeoutMs: number): Promis
     (await resolveSecret('GEMINI_API_KEY')) ??
     (await resolveSecret('GOOGLE_API_KEY'));
   if (key) {
-    const models = [process.env.GEMINI_TEXT_MODEL, 'gemini-2.5-flash', 'gemini-2.0-flash'].filter(
-      (m): m is string => Boolean(m),
-    );
+    const models = [
+      process.env.GEMINI_TEXT_MODEL,
+      'gemini-3-flash',
+      'gemini-2.5-flash',
+      'gemini-2.5-flash-lite',
+      'gemini-2.0-flash',
+      'gemini-2.5-flash-preview-tts', // verified alive with the dashboard key (TTS variant speaks text too)
+    ].filter((m): m is string => Boolean(m));
     for (const model of models) {
       try {
         const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {

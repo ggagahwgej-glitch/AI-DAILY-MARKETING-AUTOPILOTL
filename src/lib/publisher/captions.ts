@@ -64,20 +64,34 @@ async function geminiOnce(system: string, user: string): Promise<string> {
     if (key) break;
   }
   if (!key) throw new Error('GEMINI_API_KEY not configured');
-  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${key}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents: [{ parts: [{ text: `${system}\n\n${user}` }] }],
-      generationConfig: { temperature: 0.85, responseMimeType: 'application/json' },
-    }),
-    signal: AbortSignal.timeout(30000),
-  });
-  if (!res.ok) throw new Error(`Gemini ${res.status}: ${(await res.text()).slice(0, 160)}`);
-  const data = (await res.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
-  const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!text) throw new Error('Gemini returned no text');
-  return text.trim();
+  // Model names drift over time — try current + recent names; the TTS variant
+  // (verified alive) also serves plain text.
+  const models = ['gemini-3-flash', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-2.5-flash-preview-tts'];
+  let lastErr = 'gemini: no model responded';
+  for (const model of models) {
+    try {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: `${system}\n\n${user}` }] }],
+          generationConfig: { temperature: 0.85, responseMimeType: 'application/json' },
+        }),
+        signal: AbortSignal.timeout(30000),
+      });
+      const data = (await res.json()) as {
+        candidates?: { content?: { parts?: { text?: string }[] } }[];
+        error?: { message?: string };
+      };
+      const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (text) return text.trim();
+      lastErr = data.error?.message ?? `Gemini ${res.status}: no text`;
+      if (!/not found|NOT_FOUND|404|deprecated/i.test(lastErr)) break;
+    } catch (err) {
+      lastErr = (err as Error)?.message ?? String(err);
+    }
+  }
+  throw new Error(lastErr);
 }
 
 function extractJson(text: string): { title?: string; intro?: string; tags?: string[] } | null {

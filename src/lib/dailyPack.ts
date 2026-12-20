@@ -242,8 +242,9 @@ async function hookForPack(
   products: Product[],
   siteName: string,
   date: string,
+  force = false,
 ): Promise<HookScript> {
-  if (pack?.hookScript?.full) return pack.hookScript as HookScript;
+  if (!force && pack?.hookScript?.full) return pack.hookScript as HookScript;
   const hook = await generateHookScript(products, siteName, { language: 'hi', durationSec: 30 });
   await persistPack((p) => {
     p.hookScript = hook;
@@ -258,8 +259,9 @@ async function planForPack(
   blueprint: VideoBlueprint,
   products: Product[],
   date: string,
+  force = false,
 ): Promise<EditPlan> {
-  if (pack?.editPlan?.scenes?.length) return pack.editPlan as EditPlan;
+  if (!force && pack?.editPlan?.scenes?.length) return pack.editPlan as EditPlan;
   const plan = await generateEditPlan(hook.full, blueprint.scenes, products);
   await persistPack((p) => {
     p.editPlan = plan;
@@ -455,7 +457,7 @@ async function generatePackInner(
     voiceRel = null;
     try {
       const blueprint0 = buildPackBlueprint(products, db0.website.name || 'our store');
-      const hook = await hookForPack(pack, products, db0.website.name || 'our store', date);
+      const hook = await hookForPack(pack, products, db0.website.name || 'our store', date, force);
       const vp = await synthesizeVoicePack(hook.full.slice(0, 900) || blueprint0.voiceoverScript, { language: hook.language });
       const audio = vp.audio;
       const fileName = `pack-${date}-voice.mp3`;
@@ -491,8 +493,8 @@ async function generatePackInner(
       const blueprint = buildPackBlueprint(products, db0.website.name || 'our store');
       // AI brains: the retention hook script (already persisted in step 3) and
       // the Edit Director plan — the engine executes the plan below.
-      const hook = await hookForPack(pack, products, db0.website.name || 'our store', date);
-      const plan = await planForPack(pack, hook, blueprint, products, date);
+      const hook = await hookForPack(pack, products, db0.website.name || 'our store', date, force);
+      const plan = await planForPack(pack, hook, blueprint, products, date, force);
       // Map every scene to its product's real image (title cards generate their
       // own artwork inside the assembler).
       const byId = new Map(products.map((p) => [p.id, p] as const));
