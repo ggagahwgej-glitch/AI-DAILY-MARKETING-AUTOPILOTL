@@ -50,17 +50,17 @@ export interface EditPlan {
 export const lastAiErrors: string[] = [];
 
 async function chatText(system: string, user: string, timeoutMs: number): Promise<string> {
-  const deadline = Date.now() + timeoutMs;
+  const deadline = Date.now() + Math.max(timeoutMs, 40000);
   lastAiErrors.length = 0;
   const key = (await resolveSecret('GEMINI_API_KEY')) ?? (await resolveSecret('GOOGLE_API_KEY'));
   if (key) {
     const models = [
+      'gemini-2.5-flash-preview-tts', // VERIFIED alive with this key — try FIRST
       process.env.GEMINI_TEXT_MODEL,
       'gemini-3-flash',
       'gemini-2.5-flash',
       'gemini-2.5-flash-lite',
       'gemini-2.0-flash',
-      'gemini-2.5-flash-preview-tts', // verified alive with the dashboard key (TTS variant speaks text too)
     ].filter((m): m is string => Boolean(m));
     for (const model of models) {
       try {
@@ -71,7 +71,7 @@ async function chatText(system: string, user: string, timeoutMs: number): Promis
             contents: [{ parts: [{ text: `${system}\n\n${user}` }] }],
             generationConfig: { temperature: 0.9, maxOutputTokens: 2048, responseModalities: ['TEXT'] },
           }),
-          signal: AbortSignal.timeout(Math.max(3000, deadline - Date.now())),
+          signal: AbortSignal.timeout(Math.min(15000, Math.max(3000, deadline - Date.now()))),
           cache: 'no-store',
         });
         const j = (await res.json()) as {
@@ -100,7 +100,7 @@ async function chatText(system: string, user: string, timeoutMs: number): Promis
           { role: 'user', content: user },
         ],
       }),
-      signal: AbortSignal.timeout(Math.max(3000, deadline - Date.now())),
+      signal: AbortSignal.timeout(Math.min(15000, Math.max(3000, deadline - Date.now()))),
       cache: 'no-store',
     });
     const j = (await res.json()) as { choices?: { message?: { content?: string } }[] };
