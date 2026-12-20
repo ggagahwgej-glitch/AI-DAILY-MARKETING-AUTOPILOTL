@@ -77,7 +77,7 @@ async function chatText(system: string, user: string, timeoutMs: number): Promis
         if (text.trim()) return text.trim();
         const msg = j.error?.message ?? `HTTP ${res.status} no text`;
         lastAiErrors.push(`${model}: ${msg.slice(0, 90)}`);
-        if (!/not found|NOT_FOUND|404|deprecated/i.test(msg)) break;
+        if (/API_KEY|PERMISSION_DENIED|quota|401|403/i.test(msg)) break; // only stop early on KEY errors
       } catch (err) {
         lastAiErrors.push(`${model}: ${((err as Error)?.message ?? String(err)).slice(0, 90)}`);
       }
