@@ -112,26 +112,39 @@ async function geminiKey(): Promise<string | null> {
 async function geminiTtsPcm(text: string): Promise<Buffer> {
   const key = await geminiKey();
   if (!key) throw new Error('no GEMINI_API_KEY');
-  const model = process.env.GEMINI_TTS_MODEL || 'gemini-2.5-flash-preview-tts';
-  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-    body: JSON.stringify({
-      contents: [{ parts: [{ text: HUMAN_STYLE + text }] }],
-      generationConfig: {
-        responseModalities: ['AUDIO'],
-        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE_PACK.geminiVoice } } },
-      },
-    }),
-    cache: 'no-store',
-  });
-  const j = (await res.json()) as {
-    candidates?: { content?: { parts?: { inlineData?: { data?: string; mimeType?: string } }[] } }[];
-    error?: { message?: string };
-  };
-  const part = j.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data);
-  if (!part?.inlineData?.data) throw new Error(j.error?.message ?? 'Gemini TTS returned no audio');
-  return Buffer.from(part.inlineData.data, 'base64'); // 24 kHz mono s16le PCM
+  // Model names drift — try the env override first, then current + recent
+  // Gemini TTS model names, moving on only when a name is rejected (404/400).
+  const models = [
+    process.env.GEMINI_TTS_MODEL,
+    'gemini-2.5-flash-preview-tts',
+    'gemini-2.5-flash-tts',
+    'gemini-3-flash-preview-tts',
+  ].filter((m): m is string => Boolean(m));
+  let lastErr = 'Gemini TTS returned no audio';
+  for (const model of models) {
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: HUMAN_STYLE + text }] }],
+        generationConfig: {
+          responseModalities: ['AUDIO'],
+          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE_PACK.geminiVoice } } },
+        },
+      }),
+      cache: 'no-store',
+    });
+    const j = (await res.json()) as {
+      candidates?: { content?: { parts?: { inlineData?: { data?: string; mimeType?: string } }[] } }[];
+      error?: { message?: string };
+    };
+    const part = j.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data);
+    if (part?.inlineData?.data) return Buffer.from(part.inlineData.data, 'base64'); // 24 kHz mono s16le PCM
+    lastErr = j.error?.message ?? `HTTP ${res.status}`;
+    // Only continue to the next model when the NAME is the problem.
+    if (!/not found|NOT_FOUND|unknown model|deprecated|404/i.test(lastErr)) break;
+  }
+  throw new Error(lastErr);
 }
 
 // ── Edge neural TTS (keyless) — female only, raw PCM for the polish chain ──
