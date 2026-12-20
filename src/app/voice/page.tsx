@@ -27,6 +27,12 @@ export default function VoicePage() {
   const [testAudio, setTestAudio] = useState<string | null>(null);
   const [testNote, setTestNote] = useState<string | null>(null);
 
+  // ── Gemini key — paste once, then this vault locks & hides ───────────────
+  const [gemKey, setGemKey] = useState<{ configured: boolean; masked: string | null } | null>(null);
+  const [keyInput, setKeyInput] = useState('');
+  const [keyBusy, setKeyBusy] = useState(false);
+  const [showKeyBox, setShowKeyBox] = useState(false);
+
   const runMiaTest = async () => {
     if (!testText.trim()) return;
     setTestBusy(true);
@@ -46,6 +52,42 @@ export default function VoicePage() {
     }
     setTestBusy(false);
   };
+
+  const loadGemKey = async () => {
+    try {
+      const res = await fetch('/api/providers', { cache: 'no-store' });
+      const data = (await res.json()) as {
+        providers?: { info: { id: string }; state: { keyConfigured?: boolean; keyMasked?: string | null } }[];
+      };
+      const g = data.providers?.find((p) => p.info.id === 'gemini-text');
+      if (g) setGemKey({ configured: Boolean(g.state.keyConfigured), masked: g.state.keyMasked ?? null });
+    } catch {
+      /* status chip stays hidden */
+    }
+  };
+
+  const saveGemKey = async () => {
+    if (!keyInput.trim()) return;
+    setKeyBusy(true);
+    try {
+      const res = (await api('/api/providers', 'POST', {
+        action: 'set-key',
+        providerId: 'gemini-text',
+        key: keyInput.trim(),
+      })) as { message?: string };
+      setToast(res.message ?? 'Key saved.');
+      setKeyInput('');
+      setShowKeyBox(false);
+      await loadGemKey();
+    } catch (e) {
+      setToast(String(e));
+    }
+    setKeyBusy(false);
+  };
+
+  useEffect(() => {
+    void loadGemKey();
+  }, []);
 
   useEffect(() => {
     if (state?.settings?.voice) {
@@ -89,6 +131,46 @@ export default function VoicePage() {
       </div>
 
       {toast && <div className="card border-accent/40 bg-accent/10 px-4 py-3 text-sm text-white">{toast}</div>}
+
+      {/* ── Gemini key — paste once, then the vault locks & hides ─────────── */}
+      <Card
+        title={gemKey?.configured ? '🔐 Gemini voice key — LOCKED' : '🔑 Gemini voice key paste karein'}
+        subtitle={
+          gemKey?.configured
+            ? 'Key safe aur hidden hai — sirv server use karta hai. Koi page, user ya hacker ise dekh nahi sakta.'
+            : 'Free key: aistudio.google.com → Get API key (AIza se shuru hoti hai). Paste karo — fir sab main sambhal lunga.'
+        }
+      >
+        {gemKey?.configured ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 font-mono text-xs text-emerald-300">
+              {gemKey.masked ?? '••••••••'}
+            </span>
+            <span className="text-sm text-gray-400">✅ Gemini voice active — yeh jagah lock kar di gayi hai.</span>
+            <button
+              className="rounded-lg border border-white/[0.12] px-3 py-1.5 text-xs text-gray-300 hover:bg-white/[0.06]"
+              onClick={() => setShowKeyBox((v) => !v)}
+            >
+              Replace key
+            </button>
+          </div>
+        ) : null}
+        {(!gemKey?.configured || showKeyBox) && (
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="password"
+              className="input w-64"
+              placeholder="AIza… — paste key here"
+              value={keyInput}
+              onChange={(e) => setKeyInput(e.target.value)}
+              autoComplete="off"
+            />
+            <button className="btn-primary" disabled={keyBusy || !keyInput.trim()} onClick={() => void saveGemKey()}>
+              {keyBusy ? <Spinner label="Saving…" /> : '🔐 Save & Lock'}
+            </button>
+          </div>
+        )}
+      </Card>
 
       {/* ── Try MIA right now — no product needed ──────────────────────────── */}
       <Card

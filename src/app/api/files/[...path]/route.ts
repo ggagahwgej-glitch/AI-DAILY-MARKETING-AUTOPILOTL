@@ -33,6 +33,25 @@ export async function GET(req: Request, ctx: { params: Promise<{ path: string[] 
   if (!abs.startsWith(path.resolve(DATA_DIR))) {
     return new Response('Forbidden', { status: 403 });
   }
+  // Sensitive-file guard — never serve secrets or app data, even if a file
+  // with that name exists on disk or in shared storage. Artifacts are media
+  // and text only; JSON/data/secret material must never leave the server.
+  const base = path.basename(rel).toLowerCase();
+  const fext = path.extname(rel).toLowerCase();
+  const forbidden =
+    base.startsWith('.') ||
+    base === 'secrets.json' ||
+    base === 'db.json' ||
+    base.includes('secret') ||
+    base.includes('credential') ||
+    base.includes('token') ||
+    base === '.env' ||
+    base.startsWith('.env') ||
+    fext === '.json' ||
+    fext === '.env';
+  if (forbidden) {
+    return new Response('Forbidden', { status: 403 });
+  }
   let stat;
   try {
     stat = await fsp.stat(abs);
