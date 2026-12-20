@@ -117,7 +117,7 @@ function facts(products: Product[]): string {
     .map((p, i) => {
       const bits = [`#${i + 1}: ${p.name}`];
       if (p.price?.value) bits.push(`price ${p.price.value}${p.price.currency ? ' ' + p.price.currency : ''}`);
-      if (p.rating?.value) bits.push(`★ ${p.rating.value}${p.rating.count ? ` (${p.rating.count} reviews)` : ''}`);
+      if (p.rating) bits.push(`★ ${p.rating}`);
       (p.highlights ?? []).slice(0, 2).forEach((h) => bits.push(`highlight: ${h}`));
       if (p.category) bits.push(`category: ${p.category}`);
       return bits.join(' | ');

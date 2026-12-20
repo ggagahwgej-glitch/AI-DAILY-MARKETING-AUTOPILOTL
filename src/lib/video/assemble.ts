@@ -634,15 +634,11 @@ export async function assembleVideo(
         motionClock += dur;
         const prev = specChain.length > 0 ? specChain[specChain.length - 1] : null;
         specChain.push(spec);
+        const tOv = opts.transitionOverrides?.[i] ?? null;
         await renderMotionClip({
           spec,
           prevSpec: i > 0 ? prev : null,
-          transitionIn:
-            i > 0
-              ? opts.transitionOverrides?.[i] === 'cut'
-                ? null
-                : (opts.transitionOverrides?.[i] ?? transitionFor(i))
-              : null,
+          transitionIn: i > 0 ? (tOv === 'cut' ? null : (tOv ?? transitionFor(i))) : null,
           outPath: sceneOut,
           ffmpeg,
           posterMode: isPoster && !isTitleCard,

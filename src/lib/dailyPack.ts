@@ -238,7 +238,7 @@ function packSfxTimeline(scenes: VideoScene[], endCardSec: number): Array<{ t: n
 // ── AI brains: Hook Script Writer + Edit Director (persisted per pack) ──────
 
 async function hookForPack(
-  pack: { hookScript?: DailyPack['hookScript'] } | null,
+  pack: { hookScript?: DailyPack['hookScript'] } | null | undefined,
   products: Product[],
   siteName: string,
   date: string,
@@ -253,7 +253,7 @@ async function hookForPack(
 }
 
 async function planForPack(
-  pack: { editPlan?: DailyPack['editPlan'] } | null,
+  pack: { editPlan?: DailyPack['editPlan'] } | null | undefined,
   hook: HookScript,
   blueprint: VideoBlueprint,
   products: Product[],
