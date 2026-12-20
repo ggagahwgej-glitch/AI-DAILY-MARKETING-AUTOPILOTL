@@ -33,6 +33,8 @@ import type {
 } from './types';
 import { scoreProduct } from './selection/agent';
 import { assembleVideo, cachedImagePath } from './video/assemble';
+import { generateHookScript, type HookScript } from './video/hookScript';
+import { generateEditPlan, mergeSfx, type EditPlan } from './video/editDirector';
 import { executeWithFallback } from './providers/manager';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -233,6 +235,39 @@ function packSfxTimeline(scenes: VideoScene[], endCardSec: number): Array<{ t: n
   return ev.filter((e) => e.t >= 0);
 }
 
+// ── AI brains: Hook Script Writer + Edit Director (persisted per pack) ──────
+
+async function hookForPack(
+  pack: { hookScript?: DailyPack['hookScript'] } | null,
+  products: Product[],
+  siteName: string,
+  date: string,
+): Promise<HookScript> {
+  if (pack?.hookScript?.full) return pack.hookScript as HookScript;
+  const hook = await generateHookScript(products, siteName, { language: 'hi', durationSec: 30 });
+  await persistPack((p) => {
+    p.hookScript = hook;
+  }, date);
+  await log('pack', `Hook Script AI (${hook.source}): ${hook.segments.length} curiosity beats — "poora video hook"`, 'success');
+  return hook;
+}
+
+async function planForPack(
+  pack: { editPlan?: DailyPack['editPlan'] } | null,
+  hook: HookScript,
+  blueprint: VideoBlueprint,
+  products: Product[],
+  date: string,
+): Promise<EditPlan> {
+  if (pack?.editPlan?.scenes?.length) return pack.editPlan as EditPlan;
+  const plan = await generateEditPlan(hook.full, blueprint.scenes, products);
+  await persistPack((p) => {
+    p.editPlan = plan;
+  }, date);
+  await log('pack', `Edit Director AI (${plan.source}): ${plan.scenes.length} scene directions + ${plan.sfx.length} SFX cues (no music — owner policy)`, 'success');
+  return plan;
+}
+
 // ── 4. Piece-wise// ── 4. Piece-wise pack generation (resumable, hard time budget) ─────────────
 //
 // Serverless functions die at the 300s wall — every network step is bounded
@@ -420,7 +455,8 @@ async function generatePackInner(
     voiceRel = null;
     try {
       const blueprint0 = buildPackBlueprint(products, db0.website.name || 'our store');
-      const vp = await synthesizeVoicePack(blueprint0.voiceoverScript);
+      const hook = await hookForPack(pack, products, db0.website.name || 'our store', date);
+      const vp = await synthesizeVoicePack(hook.full.slice(0, 900) || blueprint0.voiceoverScript, { language: hook.language });
       const audio = vp.audio;
       const fileName = `pack-${date}-voice.mp3`;
       await fs.mkdir(AUDIO_DIR, { recursive: true });
@@ -453,6 +489,10 @@ async function generatePackInner(
     }, date);
     try {
       const blueprint = buildPackBlueprint(products, db0.website.name || 'our store');
+      // AI brains: the retention hook script (already persisted in step 3) and
+      // the Edit Director plan — the engine executes the plan below.
+      const hook = await hookForPack(pack, products, db0.website.name || 'our store', date);
+      const plan = await planForPack(pack, hook, blueprint, products, date);
       // Map every scene to its product's real image (title cards generate their
       // own artwork inside the assembler).
       const byId = new Map(products.map((p) => [p.id, p] as const));
@@ -484,7 +524,7 @@ async function generatePackInner(
           try {
             const END_CARD_SEC = 3.22; // 2 beats + old 2.15s CTA hold — keep in sync with assemble's endDur
             const dur = blueprint.totalDurationSec + END_CARD_SEC + 0.6;
-            const sfx = packSfxTimeline(blueprint.scenes, END_CARD_SEC);
+            const sfx = mergeSfx(packSfxTimeline(blueprint.scenes, END_CARD_SEC), plan.sfx);
             const audioDir = path.join(process.cwd(), 'data', 'audio');
             await fs.mkdir(audioDir, { recursive: true });
             const bgm = await resolveBgm(date);
@@ -523,7 +563,8 @@ async function generatePackInner(
         try {
           const END_CARD_SEC = 3.22;
           const dur = blueprint.totalDurationSec + END_CARD_SEC + 0.6;
-          const sfx = packSfxTimeline(blueprint.scenes, END_CARD_SEC);
+          // Edit Director's SFX cues take precedence over the default timeline.
+          const sfx = mergeSfx(packSfxTimeline(blueprint.scenes, END_CARD_SEC), plan.sfx);
           const audioDir = path.join(process.cwd(), 'data', 'audio');
           await fs.mkdir(audioDir, { recursive: true });
           const wav = generateMusicWav({ durationSec: dur, bpm: 112, sfx, bed: false });
@@ -546,6 +587,12 @@ async function generatePackInner(
         await persistDataFile(musicRel);
       }
       const res = await assembleVideo(products[0], blueprint, db0.website, {
+        // Edit Director's per-scene transitions (whip/zoomPunch/slideUp/glitch/cut).
+        transitionOverrides: plan.scenes.map((s) =>
+          s.transition === 'whip' || s.transition === 'zoomPunch' || s.transition === 'slideUp' || s.transition === 'glitch' || s.transition === 'cut'
+            ? s.transition
+            : null,
+        ),
         outDir: `pack-${date}`,
         voiceoverRelPath: voiceRel,
         musicRelPath: musicRel,

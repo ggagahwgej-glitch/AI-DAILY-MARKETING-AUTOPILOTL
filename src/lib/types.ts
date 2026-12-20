@@ -504,6 +504,30 @@ export interface DailyPack {
   progress?: string | null;
   /** Liveness marker — a 'generating' pack with an old heartbeat is dead. */
   heartbeatAt?: string | null;
+  /** Hook Script Writer AI output — the full retention voiceover script. */
+  hookScript?: {
+    full: string;
+    segments: { t: string; line: string; beat: string; direction: string }[];
+    donts: string[];
+    language: 'en' | 'hi';
+    source: 'ai' | 'template';
+  } | null;
+  /** Edit Director AI output — per-scene edit plan the video engine executes. */
+  editPlan?: {
+    scenes: {
+      id: number;
+      transition: string;
+      motion: string;
+      textAnim: string;
+      sfx: { t: number; type: string }[];
+      voiceRate: number;
+      note: string;
+    }[];
+    sfx: { t: number; type: string }[];
+    soundDesign: { music: string; sfxLevel: string; ambience: string };
+    donts: string[];
+    source: 'ai' | 'template';
+  } | null;
 }
 
 /** A change the agentic Machiavelli monitor detected on the store feed. */

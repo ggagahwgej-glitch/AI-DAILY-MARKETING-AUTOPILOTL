@@ -67,7 +67,7 @@ export function runFfmpeg(args: string[], timeoutMs = 150000): Promise<{ code: n
 // (kinetic type, whip/zoomPunch/slideUp/glitch transitions, camera presets).
 // The legacy ffmpeg filter-chain path below stays as the graceful fallback.
 import { renderMotionClip, loadSceneImages } from './motion/engine';
-import { accentFor, transitionFor, TIMING, BEAT } from './motion/stylePack';
+import { accentFor, transitionFor, TIMING, BEAT, type TransitionKind } from './motion/stylePack';
 import { SEED_WEBSITE_URL } from '../seed';
 import type { MotionSceneSpec } from './motion/scenes';
 import { wrapWords } from './motion/draw';
@@ -497,6 +497,11 @@ interface AssembleOptions {
   sceneOverrides?: ({ imageAbsPath?: string | null; isPoster?: boolean } | null | undefined)[];
   /** Resolve a scene's productId to its product (multi-product packs). */
   resolveProduct?: (productId: string) => Product | undefined;
+  /**
+   * Edit Director AI — per-scene transition overrides ('cut' = hard cut /
+   * no transition). Falls back to the alternating vocabulary when null.
+   */
+  transitionOverrides?: (TransitionKind | 'cut' | null | undefined)[];
   /** Tiny BGM attribution line on the end card (replaces removed caption credits). */
   endCardCredit?: string | null;
   /** Called before each scene renders — lets the caller write progress + heartbeat. */
@@ -632,7 +637,12 @@ export async function assembleVideo(
         await renderMotionClip({
           spec,
           prevSpec: i > 0 ? prev : null,
-          transitionIn: i > 0 ? transitionFor(i) : null,
+          transitionIn:
+            i > 0
+              ? opts.transitionOverrides?.[i] === 'cut'
+                ? null
+                : (opts.transitionOverrides?.[i] ?? transitionFor(i))
+              : null,
           outPath: sceneOut,
           ffmpeg,
           posterMode: isPoster && !isTitleCard,

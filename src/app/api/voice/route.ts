@@ -99,7 +99,21 @@ export async function POST(req: Request) {
   const blueprint =
     db.blueprints[rec.id] ??
     buildBlueprint(product, db.website, db.settings.video.style, db.settings.video.durationSec, undefined, body.language === 'hi' ? 'hi' : 'en');
-  const script = body.text ?? blueprint.voiceoverScript;
+  let script = body.text ?? blueprint.voiceoverScript;
+  if (!body.text) {
+    // Hook Script Writer AI — the full retention script ("poora video hook").
+    // Falls back to the blueprint script when no AI engine is reachable.
+    try {
+      const { generateHookScript } = await import('@/lib/video/hookScript');
+      const hook = await generateHookScript([product], db.website.name || 'our store', {
+        language: body.language === 'hi' ? 'hi' : 'en',
+        durationSec: db.settings.video.durationSec ?? 30,
+      });
+      if (hook.full.trim()) script = hook.full.slice(0, 900);
+    } catch {
+      /* blueprint script stands */
+    }
+  }
 
   if (body.action === 'script') {
     return ok({ script, blueprint });
