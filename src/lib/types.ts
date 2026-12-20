@@ -511,6 +511,7 @@ export interface DailyPack {
     donts: string[];
     language: 'en' | 'hi';
     source: 'ai' | 'template';
+    aiNote?: string;
   } | null;
   /** Edit Director AI output — per-scene edit plan the video engine executes. */
   editPlan?: {
@@ -527,6 +528,7 @@ export interface DailyPack {
     soundDesign: { music: string; sfxLevel: string; ambience: string };
     donts: string[];
     source: 'ai' | 'template';
+    aiNote?: string;
   } | null;
 }
 

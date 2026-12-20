@@ -32,12 +32,17 @@ export interface HookScript {
   donts: string[];
   language: 'en' | 'hi';
   source: 'ai' | 'template';
+  /** Diagnostic: why the AI engines fell back (empty when source === 'ai'). */
+  aiNote?: string;
 }
 
 // ── AI text chain (bounded) ──────────────────────────────────────────────────
 
+export const lastAiErrors: string[] = [];
+
 async function chatText(system: string, user: string, timeoutMs: number): Promise<string> {
   const deadline = Date.now() + timeoutMs;
+  lastAiErrors.length = 0;
 
   // 1) Gemini — the dashboard Providers key (primary brain).
   const key =
@@ -59,7 +64,7 @@ async function chatText(system: string, user: string, timeoutMs: number): Promis
           headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
           body: JSON.stringify({
             contents: [{ parts: [{ text: `${system}\n\n${user}` }] }],
-            generationConfig: { temperature: 1.0, maxOutputTokens: 2048 },
+            generationConfig: { temperature: 1.0, maxOutputTokens: 2048, responseModalities: ['TEXT'] },
           }),
           signal: AbortSignal.timeout(Math.max(3000, deadline - Date.now())),
           cache: 'no-store',
@@ -70,9 +75,11 @@ async function chatText(system: string, user: string, timeoutMs: number): Promis
         };
         const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
         if (text.trim()) return text.trim();
-        if (j.error?.message && !/not found|NOT_FOUND|404/i.test(j.error.message)) break;
-      } catch {
-        /* next */
+        const msg = j.error?.message ?? `HTTP ${res.status} no text`;
+        lastAiErrors.push(`${model}: ${msg.slice(0, 90)}`);
+        if (!/not found|NOT_FOUND|404|deprecated/i.test(msg)) break;
+      } catch (err) {
+        lastAiErrors.push(`${model}: ${((err as Error)?.message ?? String(err)).slice(0, 90)}`);
       }
       if (Date.now() > deadline) break;
     }
@@ -96,10 +103,11 @@ async function chatText(system: string, user: string, timeoutMs: number): Promis
     const j = (await res.json()) as { choices?: { message?: { content?: string } }[] };
     const text = j.choices?.[0]?.message?.content ?? '';
     if (text.trim()) return text.trim();
-  } catch {
-    /* template fallback */
+    lastAiErrors.push('pollinations: no text');
+  } catch (err) {
+    lastAiErrors.push(`pollinations: ${((err as Error)?.message ?? String(err)).slice(0, 90)}`);
   }
-  throw new Error('no AI text engine reachable');
+  throw new Error(`no AI text engine reachable — ${lastAiErrors.join(' | ')}`);
 }
 
 function parseJSONBlock<T>(raw: string): T | null {
@@ -218,8 +226,9 @@ export async function generateHookScript(
         source: 'ai',
       };
     }
-  } catch {
-    /* template fallback */
+    lastAiErrors.push('ai reply had <3 segments');
+  } catch (err) {
+    lastAiErrors.push(`ai: ${((err as Error)?.message ?? String(err)).slice(0, 200)}`);
   }
-  return templateHookScript(products, siteName, language);
+  return { ...templateHookScript(products, siteName, language), aiNote: lastAiErrors.join(' | ') };
 }
