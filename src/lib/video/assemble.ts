@@ -584,7 +584,7 @@ export async function assembleVideo(
     // storage): a killed lambda resumes from finished scenes instead of
     // re-rendering everything — this is what keeps the 300s budget safe.
     const clipKey = hashId(
-      `motion-v3|${scene.textOverlay ?? ''}|${(scene as { highlightText?: string }).highlightText ?? ''}|${(scene as { priceText?: string }).priceText ?? ''}|${dur}|${isTitleCard}|${path.basename(imgPath ?? 'none')}|${imgPath !== null && i % 5 === 3}`,
+      `kbv1|${scene.textOverlay ?? ''}|${(scene as { highlightText?: string }).highlightText ?? ''}|${(scene as { priceText?: string }).priceText ?? ''}|${dur}|${isTitleCard}|${path.basename(imgPath ?? 'none')}|${imgPath !== null && i % 5 === 3}`,
     ).slice(0, 10);
     const clipRel = `videos/${opts.outDir}/sc_${String(i).padStart(2, '0')}_${clipKey}.mp4`;
     const sceneOut = path.join(VIDEO_DIR, ...clipRel.split('/'));
@@ -602,7 +602,12 @@ export async function assembleVideo(
     }
 
     // ── PRO MOTION ENGINE: full motion-design frames (canvas → rawvideo) ──
-    if (process.env.MOTION_ENGINE !== '0' && Date.now() - passStart < 60_000) {
+    // OPT-IN (Task-30 reliability): the canvas→rawvideo engine can outlive its
+    // own timeout as an orphaned ffmpeg child and starve the rest of the pass,
+    // freezing renders at one scene forever. The default is the fast, smooth
+    // Ken Burns path (eased pans/zooms + overlays + SFX). Set MOTION_ENGINE=1
+    // to try the heavy engine for the first minute of a pass.
+    if (process.env.MOTION_ENGINE === '1' && Date.now() - passStart < 60_000) {
       try {
         const scenePid = (scene as { productId?: string }).productId;
         const sceneProduct = scenePid ? opts.resolveProduct?.(scenePid) : undefined;
