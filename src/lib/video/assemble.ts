@@ -3,7 +3,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import { createCanvas, loadImage, GlobalFonts } from '@napi-rs/canvas';
 import type { Product, VideoBlueprint, WebsiteConfig } from '../types';
-import { VIDEO_DIR, CACHE_DIR, hashId, fileExists, readDataFile, persistDataFile } from '../store';
+import { VIDEO_DIR, DATA_DIR, CACHE_DIR, hashId, fileExists, readDataFile, persistDataFile } from '../store';
 import { domainOf } from '../scanner/fetcher';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -841,8 +841,13 @@ export async function assembleVideo(
   logLines.push(`concatenated ${sceneFiles.length} clips`);
 
   // ── Audio mix + optional burned subtitles ──────────────────────────────────
-  const voiceAbs = opts.voiceoverRelPath ? path.join(VIDEO_DIR, opts.voiceoverRelPath) : null;
-  const musicAbs = opts.musicRelPath ? path.join(process.cwd(), 'data', opts.musicRelPath) : null;
+  // Audio inputs resolve against the DATA ROOT (not VIDEO_DIR): the voice
+  // lives at data/audio/... while videos render from data/videos/... — joining
+  // VIDEO_DIR + 'audio/...' looked in data/videos/audio/... and silently found
+  // nothing (the video shipped with a digital-silence track; mixCheck -91dB).
+  const resolveDataPath = (rel: string) => (path.isAbsolute(rel) ? rel : path.join(DATA_DIR, rel));
+  const voiceAbs = opts.voiceoverRelPath ? resolveDataPath(opts.voiceoverRelPath) : null;
+  const musicAbs = opts.musicRelPath ? resolveDataPath(opts.musicRelPath) : null;
   const hasVoice = voiceAbs ? await fileExists(voiceAbs) : false;
   const hasMusic = musicAbs ? await fileExists(musicAbs) : false;
 
@@ -866,7 +871,7 @@ export async function assembleVideo(
     filters.push(`[vo][mud]amix=inputs=2:duration=first:dropout_transition=3[aout]`);
     mixParts.push('[aout]');
   } else if (hasVoice) {
-    filters.push(`[${1}:a]aresample=44100,apad,adelay=200|200[aout]`);
+    filters.push(`[${1}:a]aresample=44100,volume=1.7,apad,adelay=200|200[aout]`);
     mixParts.push('[aout]');
   } else if (hasMusic) {
     filters.push(`[${1}:a]aresample=44100,volume=0.30,afade=t=out:st=${fadeStart.toFixed(2)}:d=0.3[aout]`);
