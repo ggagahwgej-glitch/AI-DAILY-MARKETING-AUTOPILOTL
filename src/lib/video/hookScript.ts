@@ -41,7 +41,7 @@ export interface HookScript {
 export const lastAiErrors: string[] = [];
 
 async function chatText(system: string, user: string, timeoutMs: number): Promise<string> {
-  const deadline = Date.now() + Math.max(timeoutMs, 40000);
+  const deadline = Date.now() + Math.max(timeoutMs, 48000);
   lastAiErrors.length = 0;
 
   // 1) Gemini — the dashboard Providers key (primary brain).
@@ -67,7 +67,7 @@ async function chatText(system: string, user: string, timeoutMs: number): Promis
             contents: [{ parts: [{ text: `${system}\n\n${user}` }] }],
             generationConfig: { temperature: 1.0, maxOutputTokens: 8192 },
           }),
-          signal: AbortSignal.timeout(Math.min(15000, Math.max(3000, deadline - Date.now()))),
+          signal: AbortSignal.timeout(Math.min(28000, Math.max(3000, deadline - Date.now()))),
           cache: 'no-store',
         });
         const j = (await res.json()) as {
@@ -98,7 +98,7 @@ async function chatText(system: string, user: string, timeoutMs: number): Promis
           { role: 'user', content: user },
         ],
       }),
-      signal: AbortSignal.timeout(Math.min(15000, Math.max(3000, deadline - Date.now()))),
+      signal: AbortSignal.timeout(Math.min(28000, Math.max(3000, deadline - Date.now()))),
       cache: 'no-store',
     });
     const j = (await res.json()) as { choices?: { message?: { content?: string } }[] };
