@@ -56,6 +56,8 @@ async function chatText(system: string, user: string, timeoutMs: number): Promis
       'gemini-2.5-flash',
       'gemini-2.0-flash',
       'gemini-2.5-flash-preview-tts', // LAST: shares the TTS voice quota bucket
+      'gemini-flash-latest',
+      'gemini-lite-latest',
     ].filter((m): m is string => Boolean(m));
     for (const model of models) {
       try {
@@ -64,7 +66,7 @@ async function chatText(system: string, user: string, timeoutMs: number): Promis
           headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
           body: JSON.stringify({
             contents: [{ parts: [{ text: `${system}\n\n${user}` }] }],
-            generationConfig: { temperature: 1.0, maxOutputTokens: 2048, responseModalities: ['TEXT'] },
+            generationConfig: { temperature: 1.0, maxOutputTokens: 2048 },
           }),
           signal: AbortSignal.timeout(Math.min(15000, Math.max(3000, deadline - Date.now()))),
           cache: 'no-store',
@@ -76,10 +78,10 @@ async function chatText(system: string, user: string, timeoutMs: number): Promis
         const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
         if (text.trim()) return text.trim();
         const msg = j.error?.message ?? `HTTP ${res.status} no text`;
-        lastAiErrors.push(`${model}: ${msg.slice(0, 90)}`);
+        lastAiErrors.push(`${model}: ${msg.slice(0, 240)}`);
         if (/API_KEY_INVALID|PERMISSION_DENIED/i.test(msg)) break; // only stop on real key errors; quota errors continue (separate buckets)
       } catch (err) {
-        lastAiErrors.push(`${model}: ${((err as Error)?.message ?? String(err)).slice(0, 90)}`);
+        lastAiErrors.push(`${model}: ${((err as Error)?.message ?? String(err)).slice(0, 240)}`);
       }
       if (Date.now() > deadline) break;
     }
@@ -105,7 +107,7 @@ async function chatText(system: string, user: string, timeoutMs: number): Promis
     if (text.trim()) return text.trim();
     lastAiErrors.push('pollinations: no text');
   } catch (err) {
-    lastAiErrors.push(`pollinations: ${((err as Error)?.message ?? String(err)).slice(0, 90)}`);
+    lastAiErrors.push(`pollinations: ${((err as Error)?.message ?? String(err)).slice(0, 240)}`);
   }
   throw new Error(`no AI text engine reachable — ${lastAiErrors.join(' | ')}`);
 }

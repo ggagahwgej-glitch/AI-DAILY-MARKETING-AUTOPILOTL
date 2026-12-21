@@ -66,7 +66,7 @@ async function geminiOnce(system: string, user: string): Promise<string> {
   if (!key) throw new Error('GEMINI_API_KEY not configured');
   // Model names drift over time — try current + recent names; the TTS variant
   // (verified alive) also serves plain text.
-  const models = ['gemini-2.5-flash-lite', 'gemini-3-flash', 'gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.5-flash-preview-tts'];
+  const models = ['gemini-2.5-flash-lite', 'gemini-3-flash', 'gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.5-flash-preview-tts', 'gemini-flash-latest', 'gemini-lite-latest'];
   let lastErr = 'gemini: no model responded';
   for (const model of models) {
     try {
