@@ -50,12 +50,12 @@ async function chatText(system: string, user: string, timeoutMs: number): Promis
     (await resolveSecret('GOOGLE_API_KEY'));
   if (key) {
     const models = [
-      'gemini-2.5-flash-preview-tts', // VERIFIED alive with this key — try FIRST
       process.env.GEMINI_TEXT_MODEL,
+      'gemini-2.5-flash-lite',
       'gemini-3-flash',
       'gemini-2.5-flash',
-      'gemini-2.5-flash-lite',
       'gemini-2.0-flash',
+      'gemini-2.5-flash-preview-tts', // LAST: shares the TTS voice quota bucket
     ].filter((m): m is string => Boolean(m));
     for (const model of models) {
       try {
@@ -77,7 +77,7 @@ async function chatText(system: string, user: string, timeoutMs: number): Promis
         if (text.trim()) return text.trim();
         const msg = j.error?.message ?? `HTTP ${res.status} no text`;
         lastAiErrors.push(`${model}: ${msg.slice(0, 90)}`);
-        if (/API_KEY|PERMISSION_DENIED|quota|401|403/i.test(msg)) break; // only stop early on KEY errors
+        if (/API_KEY_INVALID|PERMISSION_DENIED/i.test(msg)) break; // only stop on real key errors; quota errors continue (separate buckets)
       } catch (err) {
         lastAiErrors.push(`${model}: ${((err as Error)?.message ?? String(err)).slice(0, 90)}`);
       }

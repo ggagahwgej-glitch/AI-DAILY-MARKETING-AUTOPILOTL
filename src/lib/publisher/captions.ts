@@ -66,7 +66,7 @@ async function geminiOnce(system: string, user: string): Promise<string> {
   if (!key) throw new Error('GEMINI_API_KEY not configured');
   // Model names drift over time — try current + recent names; the TTS variant
   // (verified alive) also serves plain text.
-  const models = ['gemini-2.5-flash-preview-tts', 'gemini-3-flash', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
+  const models = ['gemini-2.5-flash-lite', 'gemini-3-flash', 'gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.5-flash-preview-tts'];
   let lastErr = 'gemini: no model responded';
   for (const model of models) {
     try {
@@ -86,7 +86,7 @@ async function geminiOnce(system: string, user: string): Promise<string> {
       const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
       if (text) return text.trim();
       lastErr = data.error?.message ?? `Gemini ${res.status}: no text`;
-      if (!/not found|NOT_FOUND|404|deprecated/i.test(lastErr)) break;
+      if (/API_KEY_INVALID|PERMISSION_DENIED/i.test(lastErr)) break; // only stop on real key errors; dead/quota models continue
     } catch (err) {
       lastErr = (err as Error)?.message ?? String(err);
     }
