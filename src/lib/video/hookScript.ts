@@ -65,7 +65,7 @@ async function chatText(system: string, user: string, timeoutMs: number): Promis
           headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
           body: JSON.stringify({
             contents: [{ parts: [{ text: `${system}\n\n${user}` }] }],
-            generationConfig: { temperature: 1.0, maxOutputTokens: 2048 },
+            generationConfig: { temperature: 1.0, maxOutputTokens: 8192 },
           }),
           signal: AbortSignal.timeout(Math.min(15000, Math.max(3000, deadline - Date.now()))),
           cache: 'no-store',
