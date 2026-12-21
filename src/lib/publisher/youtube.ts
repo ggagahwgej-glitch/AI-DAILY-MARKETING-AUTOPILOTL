@@ -391,3 +391,49 @@ export async function withdrawPublished(): Promise<{ deleted: string[]; failed: 
     message: `${deleted.length} video(s) deleted; ${failed.length} need manual removal (YouTube Studio → Content)`,
   };
 }
+
+/**
+ * Targeted delete: remove EXACTLY the given video ids (owner-approved cleanup
+ * of the two old Task-19 uploads). Uses the connected channel's token; videos
+ * the API refuses are reported back for manual removal in YouTube Studio.
+ */
+export async function deleteYoutubeVideos(
+  ids: string[],
+): Promise<{ deleted: string[]; failed: { id: string; error: string }[]; message: string }> {
+  const db = await readDB();
+  const deleted: string[] = [];
+  const failed: { id: string; error: string }[] = [];
+  const account = (db.youtubeAccounts ?? [])[0];
+  if (!account) return { deleted, failed, message: 'no connected YouTube account with a token' };
+
+  for (const id of ids) {
+    try {
+      const token = await accessTokenFor(account);
+      if (!token) throw new Error('token refresh failed');
+      const res = await fetch(`${API}/videos?id=${encodeURIComponent(id)}&access_token=${encodeURIComponent(token)}`, {
+        method: 'DELETE',
+        cache: 'no-store',
+      });
+      if (res.status === 204 || res.ok) {
+        deleted.push(id);
+      } else {
+        const j = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
+        failed.push({ id, error: j.error?.message ?? `delete failed (${res.status})` });
+      }
+    } catch (err) {
+      failed.push({ id, error: (err as Error).message });
+    }
+    await updateDB((d) => {
+      const rec = (d.youtubeLog ?? []).find((r) => r.videoId === id && r.status === 'ok');
+      if (rec && deleted.includes(id)) rec.status = 'withdrawn';
+      return undefined;
+    });
+  }
+
+  await log('publish', `YouTube targeted delete: ${deleted.join(', ') || 'none'}${failed.length ? ` · failed: ${failed.map((f) => f.id).join(', ')}` : ''}`, failed.length ? 'warn' : 'success').catch(() => undefined);
+  return {
+    deleted,
+    failed,
+    message: `${deleted.length}/${ids.length} video(s) deleted${failed.length ? `; ${failed.length} need manual removal (YouTube Studio → Content)` : ''}`,
+  };
+}

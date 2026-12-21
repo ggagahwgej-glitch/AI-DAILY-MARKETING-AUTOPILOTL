@@ -8,6 +8,7 @@ import {
   disconnectYtChannel,
   publishDailyPackToYoutube,
   withdrawPublished,
+  deleteYoutubeVideos,
 } from '@/lib/publisher/youtube';
 import { readDB } from '@/lib/store';
 
@@ -33,6 +34,16 @@ export async function GET(req: NextRequest) {
     if (new URL(req.url).searchParams.get('withdraw') === '1') {
       const w = await withdrawPublished();
       return ok({ ...w, settings: { enabled: false } });
+    }
+
+    // ?deleteIds=id1,id2 — owner-approved targeted removal of specific videos
+    // (Task-19 cleanup). Deletes NOTHING else.
+    const delIds = new URL(req.url).searchParams.get('deleteIds');
+    if (delIds) {
+      const ids = delIds.split(',').map((x) => x.trim()).filter(Boolean).slice(0, 10);
+      if (!ids.length) return fail('deleteIds is empty');
+      const w = await deleteYoutubeVideos(ids);
+      return ok(w);
     }
 
     // ?preview=1 — the caption that WOULD be published (catchy AI copy), for
