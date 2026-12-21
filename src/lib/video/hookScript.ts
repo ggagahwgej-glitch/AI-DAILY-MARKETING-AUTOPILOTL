@@ -51,13 +51,12 @@ async function chatText(system: string, user: string, timeoutMs: number): Promis
   if (key) {
     const models = [
       process.env.GEMINI_TEXT_MODEL,
-      'gemini-2.5-flash-lite',
-      'gemini-3-flash',
-      'gemini-2.5-flash',
-      'gemini-2.0-flash',
-      'gemini-2.5-flash-preview-tts', // LAST: shares the TTS voice quota bucket
-      'gemini-flash-latest',
-      'gemini-lite-latest',
+      'gemini-flash-latest', // Dec-2026 current alias (verified in models.list)
+      'gemini-flash-lite-latest',
+      'gemini-3.8-flash',
+      'gemini-3.5-flash',
+      'gemini-3.1-flash-lite',
+      'gemini-pro-latest',
     ].filter((m): m is string => Boolean(m));
     for (const model of models) {
       try {
