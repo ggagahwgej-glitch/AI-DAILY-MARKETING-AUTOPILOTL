@@ -403,7 +403,29 @@ async function generatePackInner(
   // run regenerates content only, never reshuffles the selection. EXCEPTION:
   // a brand-new store product left out of today's selection unlocks an
   // immediate re-pick so the store's new arrival reaches the audience at once.
-  if (pack && pack.productIds.length > 0 && missingFresh.length === 0) {
+  // Task-30 "Har baar alag": the same-day lock holds ONLY for a CLEAN
+  // selection (5 unique brands, none already made before today). A dirty
+  // legacy lock — like today's 2×EarthCraft + 2×MuscleBlaze — re-picks with
+  // strict never-served rotation.
+  const everUsed = new Set<string>();
+  for (const h of db0.promotions) if (h.status !== 'rejected') everUsed.add(h.productId);
+  for (const pk of db0.packs) for (const it of pk.items ?? []) everUsed.add(it.productId);
+  const brandKeyOf = (p: Product): string =>
+    (p.brand ?? p.name.split(/\s+/)[0] ?? 'other').toString().toLowerCase().trim();
+  const lockedProducts = (pack?.productIds ?? [])
+    .map((id) => db0.products.find((p) => p.id === id))
+    .filter((p): p is Product => Boolean(p));
+  const priorUsed = new Set<string>();
+  for (const h of db0.promotions)
+    if (h.status !== 'rejected' && h.selectionDate < date) priorUsed.add(h.productId);
+  for (const pk of db0.packs)
+    if (pk.date !== date) for (const it of pk.items ?? []) priorUsed.add(it.productId);
+  const lockClean =
+    (pack?.productIds ?? []).length === PACK_SIZE &&
+    new Set(lockedProducts.map(brandKeyOf)).size === PACK_SIZE &&
+    !(pack?.productIds ?? []).some((id) => priorUsed.has(id));
+
+  if (pack && pack.productIds.length > 0 && missingFresh.length === 0 && lockClean) {
     products = pack.productIds
       .map((id) => db0.products.find((p) => p.id === id))
       .filter((p): p is Product => Boolean(p));
@@ -416,7 +438,10 @@ async function generatePackInner(
       }, date);
       await log('pack', `NEW product(s) on the store (${missingFresh.length}) — re-picking today's selection so they ship now.`, 'success');
     }
-    products = pickFiveProducts(db0, date, freshIds);
+    if (pack && pack.productIds.length > 0 && !lockClean) {
+      await log('pack', `Dirty selection lock (${(pack.productIds ?? []).join(', ').slice(0, 60)}…) — re-picking with strict never-served rotation.`, 'success');
+    }
+    products = pickFiveProducts(db0, date, everUsed);
     if (products.length === 0) {
       await persistPack((p) => {
         p.status = 'failed';
