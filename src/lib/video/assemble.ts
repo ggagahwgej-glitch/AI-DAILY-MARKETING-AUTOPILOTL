@@ -561,6 +561,13 @@ export async function assembleVideo(
   const sceneFiles: string[] = [];
   const specChain: MotionSceneSpec[] = [];
   let motionClock = 0;
+  // PASS BUDGET (Task-30 stall fix): a lambda pass has ~300s total. The motion
+  // engine can eat 150-200s on ONE scene — that killed every pass before its
+  // scene checkpoint landed, stalling the same scene forever. Strategy: run
+  // the heavy engine only in the FIRST minute of a pass (at most one engine
+  // scene), everything after falls to the fast Ken Burns path, and every
+  // scene render is hard-capped at 110s. Each pass now lands 2-4 checkpoints.
+  const passStart = Date.now();
   for (let i = 0; i < blueprint.scenes.length; i++) {
     const scene = blueprint.scenes[i];
     // Exact beat-synced length (scene durations are whole beats of the music).
@@ -595,7 +602,7 @@ export async function assembleVideo(
     }
 
     // ── PRO MOTION ENGINE: full motion-design frames (canvas → rawvideo) ──
-    if (process.env.MOTION_ENGINE !== '0') {
+    if (process.env.MOTION_ENGINE !== '0' && Date.now() - passStart < 60_000) {
       try {
         const scenePid = (scene as { productId?: string }).productId;
         const sceneProduct = scenePid ? opts.resolveProduct?.(scenePid) : undefined;
@@ -621,7 +628,7 @@ export async function assembleVideo(
           heroImg && !(isPoster && !isTitleCard)
             ? await Promise.race([
                 extractCutout(heroImg, path.join(process.cwd(), 'data', 'cutouts')),
-                new Promise<null>((res) => setTimeout(() => res(null), 45000)), // never stall a scene on cutout
+                new Promise<null>((res) => setTimeout(() => res(null), 25000)), // never stall a scene on cutout
               ])
             : null;
         const spec: MotionSceneSpec = {
@@ -656,7 +663,7 @@ export async function assembleVideo(
             posterMode: isPoster && !isTitleCard,
           }),
           new Promise<never>((_res, rej) =>
-            setTimeout(() => rej(new Error(`motion render exceeded 200s budget (scene ${i + 1})`)), 200000),
+            setTimeout(() => rej(new Error(`motion render exceeded 110s budget (scene ${i + 1})`)), 110000),
           ),
         ]);
         sceneFiles.push(sceneOut);

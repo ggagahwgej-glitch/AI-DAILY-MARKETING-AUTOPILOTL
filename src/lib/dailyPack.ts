@@ -88,8 +88,9 @@ function pickFiveProducts(db: Database, date: string, usedIds: Set<string> = new
     );
   const queue = [...freshQueue, ...recycleQueue];
 
+  const nameWord = (p: Product): string => (p.name.split(/\s+/)[0] ?? 'other').toString().toLowerCase().trim();
   const brandOf = (p: Product): string =>
-    (p.brand ?? p.name.split(/\s+/)[0] ?? 'other').toString().toLowerCase().trim();
+    (p.brand ?? nameWord(p) ?? 'other').toString().toLowerCase().trim();
   const picks: Product[] = [];
   const brands = new Set<string>();
   const cats = new Set<string>();
@@ -99,11 +100,15 @@ function pickFiveProducts(db: Database, date: string, usedIds: Set<string> = new
       if (picks.length >= PACK_SIZE) break;
       if (picks.some((x) => x.id === p.id)) continue;
       const b = brandOf(p);
-      if (brands.has(b)) continue;
+      const w = nameWord(p);
+      // "alag-alag brand": both the brand field AND the name's first word must
+      // be unseen ("AGEasy Relief" vs "AGEasy" = the same brand).
+      if (brands.has(b) || brands.has(w)) continue;
       const c = p.category ?? 'Other';
       if (!relaxCat && cats.has(c)) continue;
       picks.push(p);
       brands.add(b);
+      brands.add(w);
       cats.add(c);
     }
   }
@@ -420,9 +425,16 @@ async function generatePackInner(
     if (h.status !== 'rejected' && h.selectionDate < date) priorUsed.add(h.productId);
   for (const pk of db0.packs)
     if (pk.date !== date) for (const it of pk.items ?? []) priorUsed.add(it.productId);
+  // "alag-alag brand" test = same double-key rule as the picker (brand field
+  // OR name-first-word) — "AGEasy Relief" + "AGEasy One Touch" is NOT clean.
+  const keyHits = new Map<string, number>();
+  for (const p of lockedProducts) {
+    const keys = new Set([brandKeyOf(p), p.name.split(/\s+/)[0]!.toLowerCase().trim()]);
+    for (const k of keys) keyHits.set(k, (keyHits.get(k) ?? 0) + 1);
+  }
   const lockClean =
     (pack?.productIds ?? []).length === PACK_SIZE &&
-    new Set(lockedProducts.map(brandKeyOf)).size === PACK_SIZE &&
+    [...keyHits.values()].every((n) => n <= 1) &&
     !(pack?.productIds ?? []).some((id) => priorUsed.has(id));
 
   if (pack && pack.productIds.length > 0 && missingFresh.length === 0 && lockClean) {
