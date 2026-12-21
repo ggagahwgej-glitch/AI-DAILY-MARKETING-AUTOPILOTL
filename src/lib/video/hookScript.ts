@@ -124,6 +124,8 @@ function parseJSONBlock<T>(raw: string): T | null {
   }
 }
 
+import { segmentTimeline, type ScriptLine } from './scriptSync';
+
 // ── Real product facts only (Task-11: never invent) ─────────────────────────
 
 function facts(products: Product[]): string {
@@ -141,13 +143,13 @@ function facts(products: Product[]): string {
 
 // ── The retention prompt (the owner's brief, engineered) ────────────────────
 
-const SYSTEM = `You are India's #1 short-form video SCRIPTWRITER for 30-second YouTube Shorts (9:16). Your obsession: RETENTION.
+const SYSTEM = `You are India's #1 short-form video SCRIPTWRITER for 58-second YouTube Shorts (9:16). Your obsession: RETENTION. The voice speaks at a NATURAL, clear human pace — never write more than ~165 words total (the speech must FIT comfortably; a rushed voice that blurs words is a FAILURE).
 
 THE HOOK NEVER STOPS:
-- A NEW curiosity kick lands EVERY ~2 SECONDS — a question, a tease, a pattern-interrupt, a mini-cliffhanger, a "wait for it".
+- A NEW curiosity kick lands every 2.5-3.5 seconds (16-20 segments over 58s) — a question, a tease, a pattern-interrupt, a mini-cliffhanger, a "wait for it".
 - NOT just the first 5 seconds. THE WHOLE VIDEO IS ONE CONTINUOUS HOOK CHAIN. No filler. No dead air. No "so guys, in this video" intros. Every single line must make the viewer NEED the next second.
-- Lines are SHORT and SPOKEN (4-9 words). ~70-80 words total for 30 seconds.
-- Structure: 0-2s stop-the-scroll hook → open loops that stack → each product = name tease + ONE real detail + micro-cliffhanger to the next → final 3s = payoff + CTA.
+- Lines are SPOKEN and clear (6-12 words each). ~150-165 words total for 58 seconds — natural breathing pace, NO cramming.
+- Structure: 0-3s stop-the-scroll hook → open loops that stack → each product = name tease + ONE real detail + micro-cliffhanger to the next → final 5s = payoff + CTA.
 - Give each line a delivery note (tone: urgent / whispered / excited / friendly / punchy) and a beat tag.
 - Include a "donts" list: what the voiceover must NEVER say.
 
@@ -155,9 +157,11 @@ LANGUAGE: natural conversational HINGLISH (Hindi + English mix in Latin letters 
 FACT RULE: use ONLY the real product facts provided. NEVER invent numbers, discounts, warranty, health claims, or ratings.
 
 Output STRICT JSON only, no prose:
-{"segments":[{"t":"0-2","line":"...","beat":"hook|loop|tease|proof|escalate|cta","direction":"..."}],"donts":["..."]}`;
+{"segments":[{"t":"0-3","line":"...","beat":"hook|loop|tease|proof|escalate|cta","direction":"..."}],"donts":["..."]} — t windows ~3-4s each covering 0-58s.`;
 
 function templateHookScript(products: Product[], siteName: string, language: 'en' | 'hi'): HookScript {
+  // NOTE: template line timing is recomputed on the 58s weighted grid below
+  // (see segmentTimeline) — the fixed 2s labels from the 30s era are gone.
   const p1 = products[0];
   const last = products[products.length - 1] ?? p1;
   const priceOf = (p?: Product) => (p?.price?.value ? `${p.price.value}` : '');
@@ -187,9 +191,15 @@ function templateHookScript(products: Product[], siteName: string, language: 'en
           { t: '24-27', line: `Now, the one you have been waiting for…`, beat: 'escalate', direction: 'build-up' },
           { t: '27-30', line: `${siteName} — link below. SHOP NOW!`, beat: 'cta', direction: 'punchy payoff' },
         ];
+  // Retime every line onto the 58s weighted grid (chars/rate — see scriptSync).
+  const grid = segmentTimeline(segments as unknown as ScriptLine[], 58);
+  const timed = segments.map((seg, i) => ({
+    ...seg,
+    t: `${Math.round(grid[i]?.start ?? 0)}-${Math.round(grid[i]?.end ?? 0)}`,
+  }));
   return {
-    full: segments.map((s) => s.line).join(' '),
-    segments,
+    full: timed.map((s) => s.line).join(' '),
+    segments: timed,
     donts: ['no fake discounts or warranties', 'no medical claims', 'no filler intros'],
     language,
     source: 'template',
@@ -204,7 +214,7 @@ export async function generateHookScript(
   opts: { language?: 'en' | 'hi'; durationSec?: number } = {},
 ): Promise<HookScript> {
   const language = opts.language === 'en' ? 'en' : 'hi';
-  const dur = opts.durationSec ?? 30;
+  const dur = opts.durationSec ?? 58;
   if (!products.length) return templateHookScript([], siteName, language);
   try {
     const user = [

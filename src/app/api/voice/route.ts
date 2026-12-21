@@ -109,7 +109,7 @@ export async function POST(req: Request) {
         language: body.language === 'hi' ? 'hi' : 'en',
         durationSec: db.settings.video.durationSec ?? 30,
       });
-      if (hook.full.trim()) script = hook.full.slice(0, 900);
+      if (hook.full.trim()) script = hook.full.slice(0, 1500);
     } catch {
       /* blueprint script stands */
     }

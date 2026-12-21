@@ -150,13 +150,12 @@ function buildPackBlueprint(products: Product[], siteName: string): VideoBluepri
     highlightText: extra?.highlightText,
   });
 
-  // ── Beat-synced shorts pacing (112 BPM → 1 beat = 0.536s) ──────────────────
-  // Every scene is a whole number of beats so cuts land ON the beat with the
-  // generated track. Rhythm per the retention playbook: a fast opening (hook
-  // 3 beats + first product hit quick), then readable holds where details live
-  // (name+price 3 beats, highlight 4 beats), CTA payoff, and a loop-bridge
-  // reprise of the hook card that renders AFTER the end card (auto-replays
-  // flow seamlessly back into the opening).
+  // ── Beat-synced shorts pacing (112 BPM → 1 beat = 0.536s) — 58s grid ──────
+  // Task-29: the owner replaced the 30s rule with 58s so the voice speaks at a
+  // NATURAL pace (30s cramming made it unintelligible). Locked 58.0s shape:
+  // hook 7 beats + 5×(name 9 + detail 10) = 102 beats (54.6s) + the 3.22s CTA
+  // end card (6 beats) ≈ 58.0s. Every scene is a whole number of beats so cuts
+  // land ON the beat.
   const B = 60 / 112;
   const beat = (n: number) => Math.round(B * n * 100) / 100;
   // Exact price + exact star rating come from the Machiavelli store data
@@ -165,7 +164,7 @@ function buildPackBlueprint(products: Product[], siteName: string): VideoBluepri
   const hookSub = `${products.length} live picks · curated from verified 4★+ reviews`;
 
   scenes.push(
-    mk(beat(5), `Today's 5 Finds`, `Hook title card — bold type on gradient`, {
+    mk(beat(7), `Today's 5 Finds`, `Hook title card — bold type on gradient`, {
       titleCard: true,
       highlightText: hookSub,
       transition: 'fade',
@@ -173,15 +172,15 @@ function buildPackBlueprint(products: Product[], siteName: string): VideoBluepri
   );
   products.forEach((p) => {
     const highlight = (p.highlights?.[0] ?? p.description ?? '').replace(/\s+/g, ' ').trim();
-    // Locked 30.0s shape: 5 + 5×(4+5) + 2 beats = 52 beats (27.86s) + the
-    // 2.15s CTA end card = 30.0s exactly. Name+price 4 beats, benefit 5.
+    // 58.0s shape: name+price 9 beats, detail 10 beats (readable holds at
+    // natural speech pace).
     scenes.push(
-      mk(beat(4), shortName(p.name, 42), `Real product photo showcase: ${p.name}`, {
+      mk(beat(9), shortName(p.name, 42), `Real product photo showcase: ${p.name}`, {
         productId: p.id,
         priceText: ratingPriceBadge(p) || '4★+ curated', // exact "★ 4.8 • ₹999" from the store source
         transition: 'fade',
       }),
-      mk(beat(5), shortName(p.name, 42), `Real product photo detail: ${p.name}`, {
+      mk(beat(10), shortName(p.name, 42), `Real product photo detail: ${p.name}`, {
         productId: p.id,
         priceText: ratingPriceBadge(p) || '4★+ curated', // badge on EVERY slide (task 11 #2)
         highlightText: shortName(highlight, 64) || undefined,
@@ -206,7 +205,7 @@ function buildPackBlueprint(products: Product[], siteName: string): VideoBluepri
     totalDurationSec: scenes.reduce((a, s) => a + s.durationSec, 0),
     aspect: '9:16',
     resolution: '1080x1920',
-    voiceoverScript: voiceoverScript.slice(0, 900),
+    voiceoverScript: voiceoverScript.slice(0, 1500),
     scenes,
     createdAt: new Date().toISOString(),
   };
@@ -459,7 +458,7 @@ async function generatePackInner(
     try {
       const blueprint0 = buildPackBlueprint(products, db0.website.name || 'our store');
       const hook = await hookForPack(pack, products, db0.website.name || 'our store', date, force);
-      const vp = await synthesizeVoicePack(hook.full.slice(0, 900) || blueprint0.voiceoverScript, { language: hook.language });
+      const vp = await synthesizeVoicePack(hook.full.slice(0, 1500) || blueprint0.voiceoverScript, { language: hook.language });
       // SCRIPT-DRIVEN VOICE: every line of the hook script lands in its own
       // window with its own pace (fast on punchy lines, slow on whispers).
       let audio = vp.audio;
@@ -745,7 +744,7 @@ export async function getDailyPack(date = todayStr()): Promise<DailyPack | null>
  * carries an older signature is stale and rebuilds automatically (same
  * product selection) on the next trigger.
  */
-export const AUDIO_SIG = 'mia-local+sfx-scriptsync-v4';
+export const AUDIO_SIG = 'mia-local+sfx-scriptsync-v5-58s';
 
 export async function ensureDailyPack(opts: { force?: boolean; date?: string } = {}): Promise<DailyPack> {
   const date = opts.date ?? todayStr();

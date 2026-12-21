@@ -39,7 +39,7 @@ export interface BeatEdit {
 }
 
 /** Locked shorts length (Task-13: ONLY 30.0s). */
-export const SCRIPT_TOTAL_SEC = 30.0;
+export const SCRIPT_TOTAL_SEC = 58.0; // Task-29: owner replaced the 30s rule — voice must speak naturally
 
 /**
  * Speaking rate from the delivery direction + beat. The voice speeds up on
@@ -48,13 +48,13 @@ export const SCRIPT_TOTAL_SEC = 30.0;
  */
 export function rateForLine(direction: string, beat: string): number {
   const d = `${direction ?? ''} ${beat ?? ''}`.toLowerCase();
-  if (/\b(fast|quick|rapid)\b/.test(d)) return 1.26;
-  if (/\bpunchy\b/.test(d)) return 1.2;
-  if (/\burgent\b/.test(d)) return 1.14;
-  if (/\bexcited|pumped|big energy\b/.test(d)) return 1.1;
-  if (/\bwhisper|mysteri|dramatic|slow\b/.test(d)) return 0.88;
+  if (/\b(fast|quick|rapid)\b/.test(d)) return 1.12;
+  if (/\bpunchy\b/.test(d)) return 1.08;
+  if (/\burgent\b/.test(d)) return 1.06;
+  if (/\bexcited|pumped|big energy\b/.test(d)) return 1.04;
+  if (/\bwhisper|mysteri|dramatic|slow\b/.test(d)) return 0.92;
   if (/\bbuild-?up|escalate\b/.test(d)) return 0.96;
-  return 1.04;
+  return 1.0;
 }
 
 /**
@@ -138,17 +138,20 @@ export function sceneScriptEdits(
 
 /**
  * Shape ONE synthesized voice track so each script LINE lands in its own
- * window at its own pace: split at the natural pauses nearest the window
- * boundaries, atempo-fit every piece (fast lines compress, whispered lines
- * stretch), pad/trim to the exact window, concat on the 30.0s grid.
- * Returns the original audio untouched if shaping can't be done cleanly.
+ * window — at a NATURAL human pace (Task-29: the 30s cramming made the voice
+ * unintelligible; the owner moved the video to 58s so the speech can breathe).
+ *
+ * Method: split at the natural pauses nearest the line boundaries → measure
+ * each line's real duration → windows ∝ (duration / expressive-rate) over the
+ * 58s grid → the absolute tempo for every line = its rate × a single global
+ * scale, so fast/whispered lines keep their character and NOTHING is ever
+ * rushed past human plausibility. Pieces are padded, never word-cut.
  */
 export async function shapeVoiceToScript(
   mp3: Buffer,
   segments: ScriptLine[],
 ): Promise<{ audio: Buffer; timing: LineTiming[]; shaped: boolean; note: string }> {
-  const timing = segmentTimeline(segments);
-  if (segments.length < 4) return { audio: mp3, timing, shaped: false, note: 'too few lines' };
+  if (segments.length < 4) return { audio: mp3, timing: segmentTimeline(segments), shaped: false, note: 'too few lines' };
 
   const work = await fs.mkdtemp(path.join(os.tmpdir(), 'vshape-'));
   try {
@@ -159,9 +162,9 @@ export async function shapeVoiceToScript(
     const probe = await runFfmpeg(['-i', src, '-f', 'null', '-']);
     const dm = /Duration: (\d+):(\d+):(\d+\.\d+)/.exec(probe.stderr ?? '');
     const D = dm ? +dm[1] * 3600 + +dm[2] * 60 + +dm[3] : 0;
-    if (!D || D < 4) return { audio: mp3, timing, shaped: false, note: `no duration (${D})` };
+    if (!D || D < 4) return { audio: mp3, timing: segmentTimeline(segments), shaped: false, note: `no duration (${D})` };
 
-    // Natural pauses = the synth's breaths between lines (polish adds them).
+    // Natural pauses = the synth's breaths between lines.
     const sd = await runFfmpeg(['-i', src, '-af', 'silencedetect=noise=-34dB:d=0.09', '-f', 'null', '-']);
     const starts: number[] = [];
     const ends: number[] = [];
@@ -174,40 +177,69 @@ export async function shapeVoiceToScript(
       if (mid > 0.12 && mid < D - 0.12) gaps.push(mid);
     }
 
-    // Split points: the pause nearest each window boundary (monotonic, ±0.6s).
-    const scale = D / SCRIPT_TOTAL_SEC;
+    // Pass 1 — split at the pauses nearest CHAR-PROPORTIONAL positions
+    // (rough line boundaries; used only to MEASURE each line's natural length).
+    const totalChars = segments.reduce((a, s) => a + Math.max(8, (s.line ?? '').trim().length), 0) || 1;
     const splits: number[] = [];
     let cursor = 0;
-    for (let b = 0; b < timing.length - 1; b++) {
-      const target = timing[b].end * scale;
+    let acc = 0;
+    for (let b = 0; b < segments.length - 1; b++) {
+      acc += Math.max(8, (segments[b].line ?? '').trim().length);
+      const target = (acc / totalChars) * D;
       let best = -1;
-      let bestDist = 0.6;
+      let bestDist = 0.75;
       for (let g = cursor; g < gaps.length; g++) {
         const dist = Math.abs(gaps[g] - target);
         if (dist < bestDist) {
           best = g;
           bestDist = dist;
         }
-        if (gaps[g] > target + 0.6) break;
+        if (gaps[g] > target + 0.75) break;
       }
       if (best >= 0) {
         splits.push(gaps[best]);
         cursor = best + 1;
       } else {
-        splits.push(target); // proportional fallback — still monotonic
+        splits.push(target);
       }
     }
 
-    // Per-piece: atempo-fit into the exact window, then concat.
+    // Natural duration of every line.
+    const natural: number[] = [];
+    for (let i = 0; i < segments.length; i++) {
+      const s = i === 0 ? 0 : splits[i - 1];
+      const e = i === segments.length - 1 ? D : splits[i];
+      natural.push(Math.max(0.3, e - s));
+    }
+
+    // Pass 2 — windows ∝ (natural / expressive-rate) over the exact grid;
+    // absolute tempo = expressive rate × one global scale (natural-feeling).
+    const weights = natural.map((n, i) => n / rateForLine(segments[i].direction ?? '', segments[i].beat ?? ''));
+    const wsum = weights.reduce((a, b) => a + b, 0) || 1;
+    const timing: LineTiming[] = [];
+    let t = 0;
+    for (let i = 0; i < segments.length; i++) {
+      const start = t;
+      t += (weights[i] / wsum) * SCRIPT_TOTAL_SEC;
+      timing.push({
+        start: Math.round(start * 1000) / 1000,
+        end: Math.round(t * 1000) / 1000,
+        rate: rateForLine(segments[i].direction ?? '', segments[i].beat ?? ''),
+      });
+    }
+    timing[timing.length - 1].end = SCRIPT_TOTAL_SEC;
+
+    const globalScale = wsum / SCRIPT_TOTAL_SEC; // 1.0 = speech fits perfectly
+    let worst = 0;
+
+    // Per-piece: atempo to the exact window (pad when shorter — NEVER cut words).
     const pieces: string[] = [];
     for (let i = 0; i < segments.length; i++) {
       const s = i === 0 ? 0 : splits[i - 1];
       const e = i === segments.length - 1 ? D : splits[i];
       const w = Math.max(0.35, timing[i].end - timing[i].start);
-      const natural = Math.max(0.2, e - s);
-      // expressive rate first (how the line is spoken), then window-fit;
-      // combined tempo clamped to human-plausible range.
-      const tempo = Math.min(1.65, Math.max(0.7, (natural / w)));
+      const tempo = Math.min(1.3, Math.max(0.75, natural[i] / w));
+      worst = Math.max(worst, tempo);
       const out = path.join(work, `p${String(i).padStart(2, '0')}.wav`);
       const r = await runFfmpeg([
         '-y', '-ss', s.toFixed(3), '-to', e.toFixed(3), '-i', src,
@@ -227,7 +259,7 @@ export async function shapeVoiceToScript(
       audio: await fs.readFile(outMp3),
       timing,
       shaped: true,
-      note: `${segments.length} lines on-grid (fast/slow per direction)`,
+      note: `${segments.length} lines natural pace on the ${SCRIPT_TOTAL_SEC}s grid (worst tempo ${worst.toFixed(2)}x${globalScale > 1.12 ? ` · script long, scaled ${globalScale.toFixed(2)}x` : ''})`,
     };
   } finally {
     await fs.rm(work, { recursive: true, force: true }).catch(() => undefined);
