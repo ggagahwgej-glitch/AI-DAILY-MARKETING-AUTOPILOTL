@@ -64,38 +64,36 @@ function absOf(rel: string): string {
 
 // ── 1. Selection: 5 products, scored + category-diverse, no repeats ──────────
 
-function pickFiveProducts(db: Database, date: string, freshIds: Set<string> = new Set()): Product[] {
+function pickFiveProducts(db: Database, date: string, usedIds: Set<string> = new Set()): Product[] {
   // OWNER RULE (Task-30): "jo products ki video ban chuki hai unhi ko kyun
-  // cunta hai? Har baar alag" — STRICT rotation: products whose video already
-  // shipped wait at the BACK of the line (least-recently-promoted FIRST, never
-  // promoted first of all), one product per BRAND per pack, and categories
-  // spread wide. The old scorer kept re-serving the same favourites.
-  const lastPromo = (productId: string): string => {
-    const last = db.promotions
-      .filter((pr) => pr.productId === productId && pr.status !== 'rejected')
-      .sort((a, b) => b.selectionDate.localeCompare(a.selectionDate))[0];
-    return last?.selectionDate ?? '';
-  };
+  // cunta hai? Har baar alag" — NEVER re-serve a product whose video is
+  // already made. Queue 1 = never-served products; queue 2 = least-recently
+  // promoted (only if the catalog is exhausted). One product per BRAND always,
+  // one per CATEGORY first.
   const promoCount = (productId: string): number =>
     db.promotions.filter((pr) => pr.productId === productId && pr.status !== 'rejected').length;
+  const lastPromo = (productId: string): string =>
+    db.promotions
+      .filter((pr) => pr.productId === productId && pr.status !== 'rejected')
+      .sort((a, b) => b.selectionDate.localeCompare(a.selectionDate))[0]?.selectionDate ?? '';
 
-  // Least-recently-promoted first; brand-new store arrivals jump the queue.
-  const queue = [...db.products].sort((a, b) => {
-    const fa = freshIds.has(a.id) ? 0 : 1;
-    const fb = freshIds.has(b.id) ? 0 : 1;
-    if (fa !== fb) return fa - fb;
-    const ca = promoCount(a.id);
-    const cb = promoCount(b.id);
-    if (ca !== cb) return ca - cb; // never-promoted ships first
-    return lastPromo(a.id).localeCompare(lastPromo(b.id)) || a.id.localeCompare(b.id); // longest-waiting first
-  });
+  const freshQueue = db.products.filter((x) => !usedIds.has(x.id));
+  const recycleQueue = db.products
+    .filter((x) => usedIds.has(x.id))
+    .sort(
+      (a, b) =>
+        promoCount(a.id) - promoCount(b.id) ||
+        lastPromo(a.id).localeCompare(lastPromo(b.id)) ||
+        a.id.localeCompare(b.id),
+    );
+  const queue = [...freshQueue, ...recycleQueue];
 
   const brandOf = (p: Product): string =>
     (p.brand ?? p.name.split(/\s+/)[0] ?? 'other').toString().toLowerCase().trim();
   const picks: Product[] = [];
   const brands = new Set<string>();
   const cats = new Set<string>();
-  // Pass 1: one per brand AND one per category. Pass 2: relax category.
+  // Pass 1: one per brand AND one per category. Pass 2: relax category only.
   for (const relaxCat of [false, true]) {
     for (const p of queue) {
       if (picks.length >= PACK_SIZE) break;
