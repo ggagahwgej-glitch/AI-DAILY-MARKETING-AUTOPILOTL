@@ -498,6 +498,18 @@ async function generatePackInner(
   // carry it) and the UI's client-side preview covers review.
   let voiceRel: string | null = pack?.voiceoverRelPath ?? null;
   let shapedVoiceDur = pack?.voiceDurSec ?? 0; // survives to step 4 (video follows the voice)
+  // COLD-LAMBDA RESTORE (Task-30 stall fix): the shaped voice lives in
+  // Supabase — pull it instead of re-synthesizing on every resume pass. A
+  // fresh TTS + shaping ate the WHOLE 300s pass budget each time, so the
+  // render never advanced past scene 2.
+  if (voiceRel && !force && !rePicked && !(await fileExists(absOf(voiceRel)))) {
+    try {
+      await readDataFile(voiceRel);
+      await log('pack', 'Voiceover restored from Supabase (resume pass — no re-synthesis).', 'success');
+    } catch {
+      /* not in storage — regenerate below */
+    }
+  }
   if (force || rePicked || !voiceRel || !(await fileExists(absOf(voiceRel)))) {
     voiceRel = null;
     try {
