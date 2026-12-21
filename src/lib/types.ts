@@ -496,6 +496,10 @@ export interface DailyPack {
   audioSig?: string;
   /** Task-28: how the voiceover was shaped to the script (line-by-line pacing). */
   voiceShape?: string;
+  /** Task-30: real voice length (video follows it — complete voice rule). */
+  voiceDurSec?: number;
+  /** Task-30: the shaped per-line voice grid (all AI artifacts in Supabase). */
+  scriptTimeline?: { start: number; end: number }[];
   /** Task-28: measured audio levels of the FINAL video ("video me awaz"). */
   mixCheck?: { meanDb: string; maxDb: string; ok: boolean };
   voiceoverRelPath: string | null;

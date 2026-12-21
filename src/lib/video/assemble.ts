@@ -618,7 +618,12 @@ export async function assembleVideo(
           : imgPath;
         // Photoroom-style cutout (cached, never fails hard — null = card mode).
         const cutoutPath =
-          heroImg && !(isPoster && !isTitleCard) ? await extractCutout(heroImg, path.join(process.cwd(), 'data', 'cutouts')) : null;
+          heroImg && !(isPoster && !isTitleCard)
+            ? await Promise.race([
+                extractCutout(heroImg, path.join(process.cwd(), 'data', 'cutouts')),
+                new Promise<null>((res) => setTimeout(() => res(null), 45000)), // never stall a scene on cutout
+              ])
+            : null;
         const spec: MotionSceneSpec = {
           kind,
           durationSec: dur,
@@ -637,14 +642,23 @@ export async function assembleVideo(
         const prev = specChain.length > 0 ? specChain[specChain.length - 1] : null;
         specChain.push(spec);
         const tOv = opts.transitionOverrides?.[i] ?? null;
-        await renderMotionClip({
-          spec,
-          prevSpec: i > 0 ? prev : null,
-          transitionIn: i > 0 ? (tOv === 'cut' ? null : (tOv ?? transitionFor(i))) : null,
-          outPath: sceneOut,
-          ffmpeg,
-          posterMode: isPoster && !isTitleCard,
-        });
+        // HARD time bound (Task-30 bugfix): a scene render that outlives the
+        // lambda pass used to die mid-scene and re-die on every resume — stuck
+        // at "scene 9/13" forever. On timeout we throw into the fast Ken Burns
+        // fallback below so the pipeline ALWAYS moves forward.
+        await Promise.race([
+          renderMotionClip({
+            spec,
+            prevSpec: i > 0 ? prev : null,
+            transitionIn: i > 0 ? (tOv === 'cut' ? null : (tOv ?? transitionFor(i))) : null,
+            outPath: sceneOut,
+            ffmpeg,
+            posterMode: isPoster && !isTitleCard,
+          }),
+          new Promise<never>((_res, rej) =>
+            setTimeout(() => rej(new Error(`motion render exceeded 200s budget (scene ${i + 1})`)), 200000),
+          ),
+        ]);
         sceneFiles.push(sceneOut);
         await persistDataFile(clipRel); // checkpoint: survives lambda kills + instance switches
         logLines.push(`scene ${i + 1}/${blueprint.scenes.length} motion-rendered (${dur}s)`);

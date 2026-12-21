@@ -16,6 +16,7 @@
 
 import type { Product } from '../types';
 import { resolveSecret } from '../store';
+import { editForBeat, videoSeed } from './scriptSync';
 
 export interface SfxCue {
   /** Seconds from video start (absolute on the 30s timeline). */
@@ -129,7 +130,7 @@ function parseJSONBlock<T>(raw: string): T | null {
 
 // ── The editor prompt ────────────────────────────────────────────────────────
 
-const SYSTEM = `You are a world-class short-form VIDEO EDITOR (retention-editing expert, MrBeast-level pacing). The hook script is the MASTER TIMELINE — every cut serves what the voice says at that moment (tagada, punchy, high-energy editing; zero dead air). You output the EDIT PLAN for a 58-second 9:16 YouTube Short built from real product photos (Ken Burns motion engine, kinetic text, transition vocabulary).
+const SYSTEM = `You are a world-class short-form VIDEO EDITOR (retention-editing expert, MrBeast-level pacing). The hook script is the MASTER TIMELINE — every cut serves what the voice says at that moment (tagada, punchy, high-energy editing; zero dead air). You output the EDIT PLAN for a 90-second 9:16 YouTube Short built from real product photos (Ken Burns motion engine, kinetic text, transition vocabulary).
 
 YOUR JOB — keep the viewer's eyes glued EVERY second:
 - A visual event EVERY ~2 SECONDS: a cut, whip, zoom punch, text slam, or SFX hit. Never a static hold without a reason.
@@ -156,17 +157,24 @@ Output STRICT JSON only:
 
 function templateEditPlan(
   scenes: { id: number; durationSec: number }[],
+  seed = 0,
 ): EditPlan {
-  const vocab: SceneDirection['transition'][] = ['zoomPunch', 'whip', 'slideUp', 'glitch', 'whip', 'zoomPunch'];
-  const out: SceneDirection[] = scenes.map((sc, i) => ({
-    id: sc.id,
-    transition: i === 0 ? 'cut' : vocab[i % vocab.length],
-    motion: i % 3 === 0 ? 'punch' : i % 3 === 1 ? 'pushIn' : 'slideL',
-    textAnim: i % 2 === 0 ? 'slam' : 'pop',
-    sfx: i === 0 ? [{ t: 0, type: 'impact' as const }] : [{ t: 0, type: 'whoosh' as const }],
-    voiceRate: 1.0 + ((i % 3) - 1) * 0.03,
-    note: 'template rhythm',
-  }));
+  // Variety by default (owner: "edit hamesha same tarah se hota hai") — the
+  // same seeded beat table the engine uses, so the template cut rotates too.
+  const beats = ['hook', 'tease', 'proof', 'loop', 'escalate', 'tease', 'proof', 'loop'];
+  const out: SceneDirection[] = scenes.map((sc, i) => {
+    const beat = i === 0 ? 'hook' : i === scenes.length - 1 ? 'cta' : beats[i % beats.length];
+    const e = editForBeat(beat, i, seed);
+    return {
+      id: sc.id,
+      transition: e.transition,
+      motion: e.camera === 'crashZoom' || e.camera === 'fpvFly' ? 'punch' : e.camera === 'whipSettle' ? 'slideL' : e.camera === 'dollZoom' || e.camera === 'orbit' ? 'pushIn' : 'slideR',
+      textAnim: e.textAnim,
+      sfx: [{ t: 0, type: e.sfx }],
+      voiceRate: 0.94 + ((i * 7 + seed) % 12) * 0.012, // 0.94–1.08 seeded
+      note: `beat: ${beat}`,
+    };
+  });
   const sfx: SfxCue[] = [];
   let t = 0;
   for (const sc of scenes) {
@@ -190,6 +198,7 @@ export async function generateEditPlan(
   script: string,
   scenes: { id: number; durationSec: number; textOverlay?: string | null }[],
   products: Product[],
+  seed = 0,
 ): Promise<EditPlan> {
   const starts: number[] = [];
   let acc = 0;
@@ -236,7 +245,7 @@ export async function generateEditPlan(
   } catch (err) {
     lastAiErrors.push(`ai: ${((err as Error)?.message ?? String(err)).slice(0, 200)}`);
   }
-  return { ...templateEditPlan(scenes), aiNote: lastAiErrors.join(' | ') };
+  return { ...templateEditPlan(scenes, seed), aiNote: lastAiErrors.join(' | ') };
 }
 
 /** Merge the director's SFX over the engine's default timeline (plan wins). */

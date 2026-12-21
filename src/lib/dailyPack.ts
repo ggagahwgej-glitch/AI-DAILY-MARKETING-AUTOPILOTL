@@ -31,11 +31,10 @@ import type {
   VideoScene,
   WebsiteConfig,
 } from './types';
-import { scoreProduct } from './selection/agent';
 import { assembleVideo, cachedImagePath } from './video/assemble';
 import { generateHookScript, type HookScript } from './video/hookScript';
 import { generateEditPlan, mergeSfx, type EditPlan } from './video/editDirector';
-import { segmentTimeline, sceneScriptEdits, scriptCues, shapeVoiceToScript, mixCheck, type ScriptLine } from './video/scriptSync';
+import { segmentTimeline, sceneScriptEdits, scriptCues, shapeVoiceToScript, mixCheck, videoSeed, type ScriptLine } from './video/scriptSync';
 import { executeWithFallback } from './providers/manager';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -66,48 +65,51 @@ function absOf(rel: string): string {
 // ── 1. Selection: 5 products, scored + category-diverse, no repeats ──────────
 
 function pickFiveProducts(db: Database, date: string, freshIds: Set<string> = new Set()): Product[] {
-  const seed = parseInt(hashId(`pack:${date}`).slice(0, 8), 16) % 100000;
-  const all = db.products.map((p) => ({ p, s: scoreProduct(p, db.products, db.promotions, db.website, db.settings.noRepeatDays, seed) }));
-  const eligible = all.filter((x) => Boolean(x.s.eligible)).sort((a, b) => b.s.total - a.s.total);
-
-  // Fallback tier — the no-repeat window is a freshness PREFERENCE, never a
-  // hard failure: when every product sits inside the window, the
-  // longest-waiting products fill the pack instead of the day going empty.
-  // (Owner: "Jo problem aye unka solution nikalo" — a blank day is not an
-  // option.) Fallback entries sort strictly by days since last promotion, so
-  // the fairest rotation wins; real eligible products always rank above them.
-  const daysSincePromo = (productId: string): number => {
+  // OWNER RULE (Task-30): "jo products ki video ban chuki hai unhi ko kyun
+  // cunta hai? Har baar alag" — STRICT rotation: products whose video already
+  // shipped wait at the BACK of the line (least-recently-promoted FIRST, never
+  // promoted first of all), one product per BRAND per pack, and categories
+  // spread wide. The old scorer kept re-serving the same favourites.
+  const lastPromo = (productId: string): string => {
     const last = db.promotions
       .filter((pr) => pr.productId === productId && pr.status !== 'rejected')
       .sort((a, b) => b.selectionDate.localeCompare(a.selectionDate))[0];
-    return last ? Math.max(0, (Date.parse(date) - Date.parse(last.selectionDate)) / 86400000) : 9999;
+    return last?.selectionDate ?? '';
   };
-  const fallback = all
-    .filter((x) => !x.s.eligible)
-    .map((x) => ({ p: x.p, s: { ...x.s, total: -10000 + Math.min(9000, daysSincePromo(x.p.id) * 100) } }))
-    .sort((a, b) => b.s.total - a.s.total);
+  const promoCount = (productId: string): number =>
+    db.promotions.filter((pr) => pr.productId === productId && pr.status !== 'rejected').length;
 
-  const scored = [...eligible, ...fallback];
-  const picks: { p: Product; s: unknown }[] = [];
-  const catCount = new Map<string, number>();
-  while (picks.length < PACK_SIZE && picks.length < scored.length) {
-    let bestIdx = -1;
-    let bestAdj = -Infinity;
-    for (let i = 0; i < scored.length; i++) {
-      if (picks.some((x) => x.p.id === scored[i].p.id)) continue;
-      const cat = scored[i].p.category ?? 'Other';
-      const adj = scored[i].s.total + (freshIds.has(scored[i].p.id) ? 300 : 0) - (catCount.get(cat) ?? 0) * 25; // spread categories
-      if (adj > bestAdj) {
-        bestAdj = adj;
-        bestIdx = i;
-      }
+  // Least-recently-promoted first; brand-new store arrivals jump the queue.
+  const queue = [...db.products].sort((a, b) => {
+    const fa = freshIds.has(a.id) ? 0 : 1;
+    const fb = freshIds.has(b.id) ? 0 : 1;
+    if (fa !== fb) return fa - fb;
+    const ca = promoCount(a.id);
+    const cb = promoCount(b.id);
+    if (ca !== cb) return ca - cb; // never-promoted ships first
+    return lastPromo(a.id).localeCompare(lastPromo(b.id)) || a.id.localeCompare(b.id); // longest-waiting first
+  });
+
+  const brandOf = (p: Product): string =>
+    (p.brand ?? p.name.split(/\s+/)[0] ?? 'other').toString().toLowerCase().trim();
+  const picks: Product[] = [];
+  const brands = new Set<string>();
+  const cats = new Set<string>();
+  // Pass 1: one per brand AND one per category. Pass 2: relax category.
+  for (const relaxCat of [false, true]) {
+    for (const p of queue) {
+      if (picks.length >= PACK_SIZE) break;
+      if (picks.some((x) => x.id === p.id)) continue;
+      const b = brandOf(p);
+      if (brands.has(b)) continue;
+      const c = p.category ?? 'Other';
+      if (!relaxCat && cats.has(c)) continue;
+      picks.push(p);
+      brands.add(b);
+      cats.add(c);
     }
-    if (bestIdx < 0) break;
-    picks.push(scored[bestIdx]);
-    const cat = scored[bestIdx].p.category ?? 'Other';
-    catCount.set(cat, (catCount.get(cat) ?? 0) + 1);
   }
-  return picks.map((x) => x.p);
+  return picks;
 }
 
 // ── 2. Combined video blueprint: intro + 5 product scenes + CTA outro ────────
@@ -124,7 +126,7 @@ function priceText(p: Product): string {
   return p.price ? `${p.price.value}${p.price.currency ? ` ${p.price.currency}` : ''}` : '';
 }
 
-function buildPackBlueprint(products: Product[], siteName: string): VideoBlueprint {
+function buildPackBlueprint(products: Product[], siteName: string, totalSec = 90): VideoBlueprint {
   const scenes: VideoScene[] = [];
   let id = 0;
   const mk = (
@@ -150,21 +152,23 @@ function buildPackBlueprint(products: Product[], siteName: string): VideoBluepri
     highlightText: extra?.highlightText,
   });
 
-  // ── Beat-synced shorts pacing (112 BPM → 1 beat = 0.536s) — 58s grid ──────
-  // Task-29: the owner replaced the 30s rule with 58s so the voice speaks at a
-  // NATURAL pace (30s cramming made it unintelligible). Locked 58.0s shape:
-  // hook 7 beats + 5×(name 9 + detail 10) = 102 beats (54.6s) + the 3.22s CTA
-  // end card (6 beats) ≈ 58.0s. Every scene is a whole number of beats so cuts
-  // land ON the beat.
+  // ── Beat-synced shorts pacing (112 BPM → 1 beat = 0.536s) ──────────────────
+  // Task-30: owner — ">1 min, < 2 min, the COMPLETE voice must fit". Target
+  // 90s (the caller may pass the real voice length + end card instead). Beat
+  // budget adapts to `totalSec`; the CTA end card holds 6 beats (3.22s).
   const B = 60 / 112;
   const beat = (n: number) => Math.round(B * n * 100) / 100;
+  const totalBeats = Math.round(totalSec / B);
+  const hookB = 10;
+  const nameB = 15;
+  const detailB = Math.max(8, Math.round((totalBeats - 6 - hookB - 5 * nameB) / 5));
   // Exact price + exact star rating come from the Machiavelli store data
   // source (storeSync) and show together on every slide ("★ 4.8 • ₹999").
   // The curation claim is the trust line — verified real buyer reviews (4★+).
   const hookSub = `${products.length} live picks · curated from verified 4★+ reviews`;
 
   scenes.push(
-    mk(beat(7), `Today's 5 Finds`, `Hook title card — bold type on gradient`, {
+    mk(beat(hookB), `Today's 5 Finds`, `Hook title card — bold type on gradient`, {
       titleCard: true,
       highlightText: hookSub,
       transition: 'fade',
@@ -172,15 +176,13 @@ function buildPackBlueprint(products: Product[], siteName: string): VideoBluepri
   );
   products.forEach((p) => {
     const highlight = (p.highlights?.[0] ?? p.description ?? '').replace(/\s+/g, ' ').trim();
-    // 58.0s shape: name+price 9 beats, detail 10 beats (readable holds at
-    // natural speech pace).
     scenes.push(
-      mk(beat(9), shortName(p.name, 42), `Real product photo showcase: ${p.name}`, {
+      mk(beat(nameB), shortName(p.name, 42), `Real product photo showcase: ${p.name}`, {
         productId: p.id,
         priceText: ratingPriceBadge(p) || '4★+ curated', // exact "★ 4.8 • ₹999" from the store source
         transition: 'fade',
       }),
-      mk(beat(10), shortName(p.name, 42), `Real product photo detail: ${p.name}`, {
+      mk(beat(detailB), shortName(p.name, 42), `Real product photo detail: ${p.name}`, {
         productId: p.id,
         priceText: ratingPriceBadge(p) || '4★+ curated', // badge on EVERY slide (task 11 #2)
         highlightText: shortName(highlight, 64) || undefined,
@@ -260,9 +262,10 @@ async function planForPack(
   products: Product[],
   date: string,
   force = false,
+  seed = 0,
 ): Promise<EditPlan> {
   if (!force && pack?.editPlan?.scenes?.length) return pack.editPlan as EditPlan;
-  const plan = await generateEditPlan(hook.full, blueprint.scenes, products);
+  const plan = await generateEditPlan(hook.full, blueprint.scenes, products, seed);
   await persistPack((p) => {
     p.editPlan = plan;
   }, date);
@@ -453,6 +456,7 @@ async function generatePackInner(
   // no human engine is reachable the video ships voiceless (captions + SFX
   // carry it) and the UI's client-side preview covers review.
   let voiceRel: string | null = pack?.voiceoverRelPath ?? null;
+  let shapedVoiceDur = pack?.voiceDurSec ?? 0; // survives to step 4 (video follows the voice)
   if (force || rePicked || !voiceRel || !(await fileExists(absOf(voiceRel)))) {
     voiceRel = null;
     try {
@@ -463,6 +467,8 @@ async function generatePackInner(
       // window with its own pace (fast on punchy lines, slow on whispers).
       let audio = vp.audio;
       let shapeNote = 'unshaped';
+      let voiceDur = 0;
+      let timeline: { start: number; end: number }[] = [];
       const segs = (hook.segments ?? []) as ScriptLine[];
       if (segs.length >= 4) {
         try {
@@ -470,6 +476,9 @@ async function generatePackInner(
           if (shaped.shaped) {
             audio = shaped.audio;
             shapeNote = shaped.note;
+            voiceDur = shaped.durationSec;
+            shapedVoiceDur = voiceDur;
+            timeline = shaped.timing.map((t) => ({ start: t.start, end: t.end }));
           } else {
             shapeNote = `fallback: ${shaped.note}`;
           }
@@ -477,13 +486,20 @@ async function generatePackInner(
           shapeNote = `fallback: ${((err as Error).message ?? '').slice(0, 80)}`;
         }
       }
-      const fileName = `pack-${date}-voice.mp3`;
+      // UNIQUE filename per generation (fixed names served stale audio across
+      // rebuilds — one of the silent-video root causes).
+      const fileName = `pack-${date}-${Date.now().toString(36)}-voice.mp3`;
       await fs.mkdir(AUDIO_DIR, { recursive: true });
       await fs.writeFile(path.join(AUDIO_DIR, fileName), audio);
       voiceRel = path.join('audio', fileName);
       await log('pack', `Voiceover generated via MIA voice pack (${vp.engine} · ${vp.voice}) — script-sync: ${shapeNote}`, 'success');
+      // EVERYTHING the AIs produce is persisted to OUR Supabase (owner rule:
+      // "sabhi AI ko supabase me rakhna, warna gum ho jaega"): the shaped
+      // timeline + notes live on the pack record, the audio in storage.
       await persistPack((p) => {
         p.voiceShape = shapeNote;
+        p.voiceDurSec = voiceDur || undefined;
+        p.scriptTimeline = timeline.length ? timeline : undefined;
       }, date);
     } catch (err) {
       const msg = `Voiceover unavailable (${(err as Error).message}) — voiceless video (SFX + captions carry it); NEVER a robot voice`;
@@ -510,15 +526,19 @@ async function generatePackInner(
       p.progress = 'Combined video bana rahe hain (5 products, 9:16 short)…';
     }, date);
     try {
-      const blueprint = buildPackBlueprint(products, db0.website.name || 'our store');
-      // AI brains: the retention hook script (already persisted in step 3) and
-      // the Edit Director plan — the engine executes the plan below.
+      // The video FOLLOWS the complete voice (owner: "pura voice aa jae") —
+      // target 90s, extended up to 118s if the voice needs the room, never
+      // under 88s ("1 minute se jada, 2 minute se kam").
       const hook = await hookForPack(pack, products, db0.website.name || 'our store', date, force);
-      const plan = await planForPack(pack, hook, blueprint, products, date, force);
+      const voiceDurStep4 = shapedVoiceDur || pack?.voiceDurSec || 0;
+      const totalSec = Math.min(118, Math.max(88, voiceDurStep4 > 1 ? voiceDurStep4 + 3.22 : 90));
+      const blueprint = buildPackBlueprint(products, db0.website.name || 'our store', totalSec);
+      const seed = videoSeed(date, ...products.map((x) => x.id));
+      const plan = await planForPack(pack, hook, blueprint, products, date, force, seed);
       // SCRIPT-DRIVEN EDIT: the hook script's beats are the master edit map —
       // per-scene cut + camera move + text anim follow what the voice is saying.
       const segs4 = (hook.segments ?? []) as ScriptLine[];
-      const sTiming = segmentTimeline(segs4);
+      const sTiming = segs4.length >= 4 ? segmentTimeline(segs4, voiceDurStep4 > 1 ? voiceDurStep4 : totalSec - 3.22) : [];
       const sEdits = segs4.length >= 4 ? sceneScriptEdits(blueprint.scenes, segs4, sTiming) : [];
       const sCues = segs4.length >= 4 ? scriptCues(sTiming, segs4) : [];
       // Map every scene to its product's real image (title cards generate their
@@ -596,8 +616,9 @@ async function generatePackInner(
           const audioDir = path.join(process.cwd(), 'data', 'audio');
           await fs.mkdir(audioDir, { recursive: true });
           const wav = generateMusicWav({ durationSec: dur, bpm: 112, sfx, bed: false });
-          await fs.writeFile(path.join(audioDir, 'pack-sfx.wav'), wav);
-          musicRel = path.join('audio', 'pack-sfx.wav');
+          const sfxName = `pack-sfx-${Date.now().toString(36)}.wav`;
+          await fs.writeFile(path.join(audioDir, sfxName), wav);
+          musicRel = path.join('audio', sfxName);
           await log('pack', 'Audio: AI voiceover + copyright-free SFX only (no music — owner policy)', 'success');
         } catch {
           musicRel = null;
@@ -744,7 +765,7 @@ export async function getDailyPack(date = todayStr()): Promise<DailyPack | null>
  * carries an older signature is stale and rebuilds automatically (same
  * product selection) on the next trigger.
  */
-export const AUDIO_SIG = 'mia-local+sfx-scriptsync-v5-58s';
+export const AUDIO_SIG = 'mia-local+sfx-scriptsync-v6-90s';
 
 export async function ensureDailyPack(opts: { force?: boolean; date?: string } = {}): Promise<DailyPack> {
   const date = opts.date ?? todayStr();
