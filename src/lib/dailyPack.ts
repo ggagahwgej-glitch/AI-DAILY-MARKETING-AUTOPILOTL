@@ -64,6 +64,12 @@ function absOf(rel: string): string {
 
 // ── 1. Selection: 5 products, scored + category-diverse, no repeats ──────────
 
+const WEAK_WORDS = new Set(['the', 'a', 'an', 'my', 'our', 'new', 'big', 'best', 'top', 'super', 'mega']);
+function nameBrandWord(name: string): string {
+  const w = (name.split(/\s+/)[0] ?? 'other').toString().toLowerCase().trim();
+  return WEAK_WORDS.has(w) || w.length < 3 ? '' : w;
+}
+
 function pickFiveProducts(db: Database, date: string, usedIds: Set<string> = new Set()): Product[] {
   // OWNER RULE (Task-30): "jo products ki video ban chuki hai unhi ko kyun
   // cunta hai? Har baar alag" — NEVER re-serve a product whose video is
@@ -88,9 +94,9 @@ function pickFiveProducts(db: Database, date: string, usedIds: Set<string> = new
     );
   const queue = [...freshQueue, ...recycleQueue];
 
-  const nameWord = (p: Product): string => (p.name.split(/\s+/)[0] ?? 'other').toString().toLowerCase().trim();
+  const nameWord = (p: Product): string => nameBrandWord(p.name);
   const brandOf = (p: Product): string =>
-    (p.brand ?? nameWord(p) ?? 'other').toString().toLowerCase().trim();
+    (p.brand ?? (nameWord(p) || 'other')).toString().toLowerCase().trim();
   const picks: Product[] = [];
   const brands = new Set<string>();
   const cats = new Set<string>();
@@ -103,12 +109,12 @@ function pickFiveProducts(db: Database, date: string, usedIds: Set<string> = new
       const w = nameWord(p);
       // "alag-alag brand": both the brand field AND the name's first word must
       // be unseen ("AGEasy Relief" vs "AGEasy" = the same brand).
-      if (brands.has(b) || brands.has(w)) continue;
+      if (brands.has(b) || (w && brands.has(w))) continue;
       const c = p.category ?? 'Other';
       if (!relaxCat && cats.has(c)) continue;
       picks.push(p);
       brands.add(b);
-      brands.add(w);
+      if (w) brands.add(w);
       cats.add(c);
     }
   }
@@ -429,7 +435,7 @@ async function generatePackInner(
   // OR name-first-word) — "AGEasy Relief" + "AGEasy One Touch" is NOT clean.
   const keyHits = new Map<string, number>();
   for (const p of lockedProducts) {
-    const keys = new Set([brandKeyOf(p), p.name.split(/\s+/)[0]!.toLowerCase().trim()]);
+    const keys = new Set([brandKeyOf(p), nameBrandWord(p.name)].filter(Boolean));
     for (const k of keys) keyHits.set(k, (keyHits.get(k) ?? 0) + 1);
   }
   const lockClean =
