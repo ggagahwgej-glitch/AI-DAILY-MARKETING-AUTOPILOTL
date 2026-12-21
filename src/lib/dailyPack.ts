@@ -35,6 +35,7 @@ import { scoreProduct } from './selection/agent';
 import { assembleVideo, cachedImagePath } from './video/assemble';
 import { generateHookScript, type HookScript } from './video/hookScript';
 import { generateEditPlan, mergeSfx, type EditPlan } from './video/editDirector';
+import { segmentTimeline, sceneScriptEdits, scriptCues, shapeVoiceToScript, mixCheck, type ScriptLine } from './video/scriptSync';
 import { executeWithFallback } from './providers/manager';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -459,12 +460,32 @@ async function generatePackInner(
       const blueprint0 = buildPackBlueprint(products, db0.website.name || 'our store');
       const hook = await hookForPack(pack, products, db0.website.name || 'our store', date, force);
       const vp = await synthesizeVoicePack(hook.full.slice(0, 900) || blueprint0.voiceoverScript, { language: hook.language });
-      const audio = vp.audio;
+      // SCRIPT-DRIVEN VOICE: every line of the hook script lands in its own
+      // window with its own pace (fast on punchy lines, slow on whispers).
+      let audio = vp.audio;
+      let shapeNote = 'unshaped';
+      const segs = (hook.segments ?? []) as ScriptLine[];
+      if (segs.length >= 4) {
+        try {
+          const shaped = await shapeVoiceToScript(vp.audio, segs);
+          if (shaped.shaped) {
+            audio = shaped.audio;
+            shapeNote = shaped.note;
+          } else {
+            shapeNote = `fallback: ${shaped.note}`;
+          }
+        } catch (err) {
+          shapeNote = `fallback: ${((err as Error).message ?? '').slice(0, 80)}`;
+        }
+      }
       const fileName = `pack-${date}-voice.mp3`;
       await fs.mkdir(AUDIO_DIR, { recursive: true });
       await fs.writeFile(path.join(AUDIO_DIR, fileName), audio);
       voiceRel = path.join('audio', fileName);
-      await log('pack', `Voiceover generated via MIA voice pack (${vp.engine} · ${vp.voice})`, 'success');
+      await log('pack', `Voiceover generated via MIA voice pack (${vp.engine} · ${vp.voice}) — script-sync: ${shapeNote}`, 'success');
+      await persistPack((p) => {
+        p.voiceShape = shapeNote;
+      }, date);
     } catch (err) {
       const msg = `Voiceover unavailable (${(err as Error).message}) — voiceless video (SFX + captions carry it); NEVER a robot voice`;
       await log('pack', msg, 'warn');
@@ -495,6 +516,12 @@ async function generatePackInner(
       // the Edit Director plan — the engine executes the plan below.
       const hook = await hookForPack(pack, products, db0.website.name || 'our store', date, force);
       const plan = await planForPack(pack, hook, blueprint, products, date, force);
+      // SCRIPT-DRIVEN EDIT: the hook script's beats are the master edit map —
+      // per-scene cut + camera move + text anim follow what the voice is saying.
+      const segs4 = (hook.segments ?? []) as ScriptLine[];
+      const sTiming = segmentTimeline(segs4);
+      const sEdits = segs4.length >= 4 ? sceneScriptEdits(blueprint.scenes, segs4, sTiming) : [];
+      const sCues = segs4.length >= 4 ? scriptCues(sTiming, segs4) : [];
       // Map every scene to its product's real image (title cards generate their
       // own artwork inside the assembler).
       const byId = new Map(products.map((p) => [p.id, p] as const));
@@ -526,7 +553,7 @@ async function generatePackInner(
           try {
             const END_CARD_SEC = 3.22; // 2 beats + old 2.15s CTA hold — keep in sync with assemble's endDur
             const dur = blueprint.totalDurationSec + END_CARD_SEC + 0.6;
-            const sfx = mergeSfx(packSfxTimeline(blueprint.scenes, END_CARD_SEC), plan.sfx);
+            const sfx = mergeSfx(mergeSfx(packSfxTimeline(blueprint.scenes, END_CARD_SEC), plan.sfx), sCues as { t: number; type: 'impact' | 'whoosh' | 'pop' | 'riser' }[]);
             const audioDir = path.join(process.cwd(), 'data', 'audio');
             await fs.mkdir(audioDir, { recursive: true });
             const bgm = await resolveBgm(date);
@@ -565,8 +592,8 @@ async function generatePackInner(
         try {
           const END_CARD_SEC = 3.22;
           const dur = blueprint.totalDurationSec + END_CARD_SEC + 0.6;
-          // Edit Director's SFX cues take precedence over the default timeline.
-          const sfx = mergeSfx(packSfxTimeline(blueprint.scenes, END_CARD_SEC), plan.sfx);
+          // Script line-starts win over the director plan over the default timeline.
+          const sfx = mergeSfx(mergeSfx(packSfxTimeline(blueprint.scenes, END_CARD_SEC), plan.sfx), sCues as { t: number; type: 'impact' | 'whoosh' | 'pop' | 'riser' }[]);
           const audioDir = path.join(process.cwd(), 'data', 'audio');
           await fs.mkdir(audioDir, { recursive: true });
           const wav = generateMusicWav({ durationSec: dur, bpm: 112, sfx, bed: false });
@@ -589,12 +616,17 @@ async function generatePackInner(
         await persistDataFile(musicRel);
       }
       const res = await assembleVideo(products[0], blueprint, db0.website, {
-        // Edit Director's per-scene transitions (whip/zoomPunch/slideUp/glitch/cut).
-        transitionOverrides: plan.scenes.map((s) =>
-          s.transition === 'whip' || s.transition === 'zoomPunch' || s.transition === 'slideUp' || s.transition === 'glitch' || s.transition === 'cut'
-            ? s.transition
-            : null,
-        ),
+        // SCRIPT-DRIVEN cuts: the beat of the line being spoken at each scene
+        // picks the transition + camera move ("tagada" edit). The director's
+        // per-scene plan fills any scene the script can't map.
+        transitionOverrides: sEdits.length
+          ? sEdits.map((e) => e.transition)
+          : plan.scenes.map((s) =>
+              s.transition === 'whip' || s.transition === 'zoomPunch' || s.transition === 'slideUp' || s.transition === 'glitch' || s.transition === 'cut'
+                ? s.transition
+                : null,
+            ),
+        cameraOverrides: sEdits.length ? sEdits.map((e) => e.camera) : null,
         outDir: `pack-${date}`,
         voiceoverRelPath: voiceRel,
         musicRelPath: musicRel,
@@ -610,7 +642,15 @@ async function generatePackInner(
       });
       videoRel = res.relPath;
       videoDur = res.durationSec;
+      // "Video me awaz aani chahiye" — verify the FINAL mp4 really carries
+      // sound (voice + SFX) and record the measured dB on the pack.
+      let mix: { meanDb: string; maxDb: string; ok: boolean } | null = null;
+      try {
+        mix = await mixCheck(absOf(res.relPath));
+        await log('pack', `Audio check: mean ${mix.meanDb}dB · max ${mix.maxDb}dB (${mix.ok ? 'voice + SFX audible ✓' : 'LOW — check levels'})`, mix.ok ? 'success' : 'warn');
+      } catch { /* non-fatal */ }
       await persistPack((p) => {
+        p.mixCheck = mix ?? undefined;
         p.videoRelPath = videoRel;
         p.videoDurationSec = videoDur;
         p.audioSig = AUDIO_SIG;
@@ -705,7 +745,7 @@ export async function getDailyPack(date = todayStr()): Promise<DailyPack | null>
  * carries an older signature is stale and rebuilds automatically (same
  * product selection) on the next trigger.
  */
-export const AUDIO_SIG = 'mia-local+sfx-nomusic-v3';
+export const AUDIO_SIG = 'mia-local+sfx-scriptsync-v4';
 
 export async function ensureDailyPack(opts: { force?: boolean; date?: string } = {}): Promise<DailyPack> {
   const date = opts.date ?? todayStr();

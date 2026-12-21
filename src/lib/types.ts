@@ -494,6 +494,10 @@ export interface DailyPack {
   videoRelPath: string | null;
   /** Audio-content signature — a pack whose video predates an audio policy change (e.g. "no music") is stale and rebuilds automatically. */
   audioSig?: string;
+  /** Task-28: how the voiceover was shaped to the script (line-by-line pacing). */
+  voiceShape?: string;
+  /** Task-28: measured audio levels of the FINAL video ("video me awaz"). */
+  mixCheck?: { meanDb: string; maxDb: string; ok: boolean };
   voiceoverRelPath: string | null;
   pdfRelPath: string | null;
   videoDurationSec: number | null;

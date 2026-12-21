@@ -72,7 +72,7 @@ import { SEED_WEBSITE_URL } from '../seed';
 import type { MotionSceneSpec } from './motion/scenes';
 import { wrapWords } from './motion/draw';
 import { extractCutout } from './motion/cutout';
-import { camFor } from './motion/camera';
+import { camFor, type CameraPreset } from './motion/camera';
 
 function escDrawText(text: string): string {
   return text
@@ -502,6 +502,8 @@ interface AssembleOptions {
    * no transition). Falls back to the alternating vocabulary when null.
    */
   transitionOverrides?: (TransitionKind | 'cut' | null | undefined)[];
+  /** Task-28: per-scene camera move driven by the script's beat (tagada edit). */
+  cameraOverrides?: (CameraPreset | null)[] | null;
   /** Tiny BGM attribution line on the end card (replaces removed caption credits). */
   endCardCredit?: string | null;
   /** Called before each scene renders — lets the caller write progress + heartbeat. */
@@ -626,7 +628,7 @@ export async function assembleVideo(
           callouts: kind === 'productB' && hl ? wrapWords(hl, 26).slice(0, 3) : undefined,
           images: await loadSceneImages([heroImg, isPoster ? null : extraImg]),
           cutout: cutoutPath ? (await loadSceneImages([cutoutPath]))[0] : null,
-          camera: camFor(productIdx, kind === 'productB'),
+          camera: opts.cameraOverrides?.[i] ?? camFor(productIdx, kind === 'productB'),
           accent: accentFor(kind === 'hook' || kind === 'loop' ? 0 : productIdx),
           brand: config.name || 'Machiavelli',
           clock: motionClock,
