@@ -39,7 +39,7 @@ export interface BeatEdit {
 }
 
 /** Locked shorts length (Task-13: ONLY 30.0s). */
-export const SCRIPT_TOTAL_SEC = 53.0; // fit target — measured synth runs ~8-10% longer → real ≈ 57-60s, video ≈ 58-62s // Task-31: owner reversed Task-30 — 'Video 59 second me hi sahi tha. 1 min galat tha'. Target ~58s; voice is FAST and complete; video follows the voice (band 52-65s).
+export const SCRIPT_TOTAL_SEC = 59.0; // Task-32 fit: video lands ≈ 57-62s around the owner's 59s target (voice + 3.22s end card)
 
 /**
  * Speaking rate from the delivery direction + beat. The voice speeds up on
@@ -243,7 +243,7 @@ export async function shapeVoiceToScript(
     // NEVER slowed below 1.2. Lines pack tightly (tiny breath gaps) — dead air
     // was half of why the old voice dragged. The video follows the voice.
     const naturalTotal = natural.reduce((a, b) => a + b, 0) || 1;
-    const targetSpeech = Math.min(52, Math.max(38, SCRIPT_TOTAL_SEC - 5.2)); // ~52s speech on the 58s grid
+    const targetSpeech = Math.min(55, Math.max(42, SCRIPT_TOTAL_SEC - 5.2)); // ~54s speech on the 59s grid
     const globalTempo = Math.min(1.9, Math.max(1.2, naturalTotal / targetSpeech)); // over-long scripts speed up further to hold the 58s grid
     const pieces: string[] = [];
     const effWindows: number[] = [];
