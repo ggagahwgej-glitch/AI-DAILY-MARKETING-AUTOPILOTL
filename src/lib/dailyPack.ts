@@ -98,15 +98,40 @@ function pickFiveProducts(db: Database, date: string, usedIds: Set<string> = new
   const q1 = db.products.filter(
     (x) => !usedIds.has(x.id) && brandKeysOf(x).every((k) => !servedBrands.has(k)),
   );
-  const q2 = db.products.filter((x) => !usedIds.has(x.id) && !q1.includes(x));
+  // Brand last-seen dates (packs carry the real history; promotions only the
+  // published few). Q2 = never-served SKUs of the LEAST-RECENTLY-SEEN brands
+  // first — "kitana AGEasy ka products dekhiyega" means when fresh brands run
+  // out we rotate the OLDEST brands back in, never yesterday's.
+  const brandLast = new Map<string, string>();
+  const keysOfId = new Map<string, string[]>();
+  for (const prod of db.products) keysOfId.set(prod.id, brandKeysOf(prod));
+  for (const pk of [...db.packs].sort((a, b) => a.date.localeCompare(b.date))) {
+    for (const it of pk.items ?? []) {
+      for (const k of keysOfId.get(it.productId) ?? []) {
+        if ((brandLast.get(k) ?? '') < pk.date) brandLast.set(k, pk.date);
+      }
+    }
+  }
+  for (const pr of db.promotions) {
+    for (const k of keysOfId.get(pr.productId) ?? []) {
+      if ((brandLast.get(k) ?? '') < pr.selectionDate) brandLast.set(k, pr.selectionDate);
+    }
+  }
+  const brandAge = (p: Product): string =>
+    brandKeysOf(p).reduce((acc, k) => (acc < (brandLast.get(k) ?? '') ? brandLast.get(k) ?? '' : acc), 'zzzz');
+  const q2 = db.products
+    .filter((x) => !usedIds.has(x.id) && !q1.includes(x))
+    .sort((a, b) => brandAge(a).localeCompare(brandAge(b)) || a.id.localeCompare(b.id));
+  const selfAge = (p: Product): string => {
+    let last = '';
+    for (const pk of db.packs) {
+      if ((pk.items ?? []).some((it) => it.productId === p.id) && last < pk.date) last = pk.date;
+    }
+    return last || lastPromo(p.id);
+  };
   const q3 = db.products
     .filter((x) => usedIds.has(x.id))
-    .sort(
-      (a, b) =>
-        promoCount(a.id) - promoCount(b.id) ||
-        lastPromo(a.id).localeCompare(lastPromo(b.id)) ||
-        a.id.localeCompare(b.id),
-    );
+    .sort((a, b) => selfAge(a).localeCompare(selfAge(b)) || a.id.localeCompare(b.id));
 
   const picks: Product[] = [];
   const brands = new Set<string>();
@@ -479,7 +504,8 @@ async function generatePackInner(
   // selection (5 unique brands, none already made before today). A dirty
   // legacy lock — like today's 2×EarthCraft + 2×MuscleBlaze — re-picks with
   // strict never-served rotation.
-  const everUsed = new Set<string>();
+  const everUsed = new Set<string>(pack?.productIds ?? []); // today's lock is also served
+  for (const id of db0.servedProductIds ?? []) everUsed.add(id); // APPEND-ONLY truth
   for (const h of db0.promotions) if (h.status !== 'rejected') everUsed.add(h.productId);
   for (const pk of db0.packs) for (const it of pk.items ?? []) everUsed.add(it.productId);
   const brandKeyOf = (p: Product): string =>
