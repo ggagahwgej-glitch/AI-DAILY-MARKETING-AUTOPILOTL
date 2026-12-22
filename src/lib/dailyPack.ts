@@ -83,10 +83,16 @@ function pickFiveProducts(db: Database, date: string, usedIds: Set<string> = new
       .filter((pr) => pr.productId === productId && pr.status !== 'rejected')
       .sort((a, b) => b.selectionDate.localeCompare(a.selectionDate))[0]?.selectionDate ?? '';
 
+  const MARKETPLACES = new Set(['myntra', 'amazon', 'flipkart', 'ajio', 'nykaa', 'tatacliq', 'meesho', 'snapdeal']);
   const brandKeysOf = (p: Product): string[] => {
-    const b = (p.brand ?? '').toString().toLowerCase().trim();
+    let b = (p.brand ?? '').toString().toLowerCase().trim()
+      .replace(/\s+(official|store|india|online|care)$/, ''); // "AGEasy Official" → "ageasy"
     const w = nameBrandWord(p.name);
-    return [b, w].filter(Boolean);
+    // brand "Myntra" = the MARKETPLACE, not the brand (Fossil/JAHIDA/KALAMIR
+    // all carry it) — trust the name word instead, or one "brand" eats the
+    // whole fresh queue.
+    if (!b || MARKETPLACES.has(b)) b = w;
+    return [...new Set([b, w].filter(Boolean))];
   };
   // Served brands = every brand behind an already-made video (AGEasy x4 = ban).
   const servedBrands = new Set<string>();
@@ -117,8 +123,14 @@ function pickFiveProducts(db: Database, date: string, usedIds: Set<string> = new
       if ((brandLast.get(k) ?? '') < pr.selectionDate) brandLast.set(k, pr.selectionDate);
     }
   }
-  const brandAge = (p: Product): string =>
-    brandKeysOf(p).reduce((acc, k) => (acc < (brandLast.get(k) ?? '') ? brandLast.get(k) ?? '' : acc), 'zzzz');
+  const brandAge = (p: Product): string => {
+    let best = 'zzzz';
+    for (const k of brandKeysOf(p)) {
+      const v = brandLast.get(k);
+      if (v && v < best) best = v;
+    }
+    return best;
+  };
   const q2 = db.products
     .filter((x) => !usedIds.has(x.id) && !q1.includes(x))
     .sort((a, b) => brandAge(a).localeCompare(brandAge(b)) || a.id.localeCompare(b.id));
@@ -241,7 +253,7 @@ function buildPackBlueprint(
           highlightText: shortName(g.lines[1] ?? `${products.length} live picks · curated from verified 4★+ reviews`, 64),
           transition: 'fade',
         }));
-      } else if (g.prod > 0) {
+      } else if (g.prod > 0 && g.prod <= products.length) {
         const p = products[g.prod - 1];
         if (!p) return;
         const sub = dur > 5.5 ? 2 : 1; // long windows get 2 cuts (tagada pacing)
@@ -257,12 +269,17 @@ function buildPackBlueprint(
           }));
         }
       } else {
-        // trailing loop/escalate line — quick payoff card before the CTA.
-        scenes.push(mk(dur, shortName(g.lines[0] ?? 'Level up.', 46), 'Payoff card — bold type', {
-          titleCard: true,
-          highlightText: shortName(g.lines[g.lines.length - 1] ?? '', 64) || undefined,
-          transition: 'cut',
-        }));
+        // trailing loop/escalate/CTA lines — quick payoff cards before the end
+        // card, chunked so a long close never becomes one static 20s slide.
+        const chunks = Math.min(3, Math.max(1, Math.round(dur / 4.5)));
+        for (let k = 0; k < chunks; k++) {
+          const line = g.lines[Math.min(k, g.lines.length - 1)] ?? '';
+          scenes.push(mk(dur / chunks, shortName(line || 'Level up.', 46), 'Payoff card — bold type', {
+            titleCard: true,
+            highlightText: k === chunks - 1 ? shortName(g.lines[g.lines.length - 1] ?? '', 64) || undefined : undefined,
+            transition: 'cut',
+          }));
+        }
       }
     });
   } else {
