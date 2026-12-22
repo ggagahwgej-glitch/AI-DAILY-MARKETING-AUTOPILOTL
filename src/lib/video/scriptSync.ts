@@ -39,7 +39,7 @@ export interface BeatEdit {
 }
 
 /** Locked shorts length (Task-13: ONLY 30.0s). */
-export const SCRIPT_TOTAL_SEC = 58.0; // Task-31: owner reversed Task-30 — 'Video 59 second me hi sahi tha. 1 min galat tha'. Target ~58s; voice is FAST and complete; video follows the voice (band 52-65s).
+export const SCRIPT_TOTAL_SEC = 53.0; // fit target — measured synth runs ~8-10% longer → real ≈ 57-60s, video ≈ 58-62s // Task-31: owner reversed Task-30 — 'Video 59 second me hi sahi tha. 1 min galat tha'. Target ~58s; voice is FAST and complete; video follows the voice (band 52-65s).
 
 /**
  * Speaking rate from the delivery direction + beat. The voice speeds up on

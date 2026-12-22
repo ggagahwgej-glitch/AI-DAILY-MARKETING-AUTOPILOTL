@@ -124,12 +124,12 @@ function pickFiveProducts(db: Database, date: string, usedIds: Set<string> = new
     }
   }
   const brandAge = (p: Product): string => {
-    let best = 'zzzz';
+    let best = '9999';
     for (const k of brandKeysOf(p)) {
       const v = brandLast.get(k);
       if (v && v < best) best = v;
     }
-    return best;
+    return best === '9999' ? '0000' : best; // never-seen brand = oldest
   };
   const q2 = db.products
     .filter((x) => !usedIds.has(x.id) && !q1.includes(x))
