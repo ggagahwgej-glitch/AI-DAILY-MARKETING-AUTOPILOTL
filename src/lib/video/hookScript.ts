@@ -154,7 +154,7 @@ STRUCTURE (fast cuts, no dead air):
 - 0-4s: stop-the-scroll hook about STATUS/transformation ("gym me entry maarni hai", "glow game", "level up"), never about the products' features.
 - Then exactly 5 products, EACH with EXACTLY 2 lines (EQUAL time for all — never 3 lines for one and 1 for another): (1) the DREAM line = what it does for their image/life/confidence; (2) the PROOF line = price + rating + at most ONE spec, spoken as the excuse to buy.
 - Close = payoff + CTA: the dream is one click away.
-- A curiosity kick every 2-3 seconds. Lines are short and SPOKEN (6-12 words). ~150-170 words TOTAL (fast speech fills 58 seconds).
+- A curiosity kick every 2-3 seconds. Lines are short and SPOKEN (6-12 words). TOTAL 170-190 words — COUNT THEM; under 150 or over 200 gets rejected.
 
 LANGUAGE: natural conversational HINGLISH (Hindi + English in Latin letters — how Indian creators talk), unless told English.
 FACT RULE: use ONLY the real product facts provided (price/rating/highlights). NEVER invent numbers, discounts, warranty, or health claims.

@@ -239,7 +239,7 @@ export async function shapeVoiceToScript(
 
     // ── Task-31 FAST pacing ────────────────────────────────────────────────
     // The owner rejected slow speech ("speed bohot slow hai. 1.5 bhi slow
-    // hai"): every line is sped UP to a brisk punchy tempo (clamp 1.2–1.6),
+    // hai"): every line is sped UP to a brisk punchy tempo (clamp 1.35–1.7),
     // NEVER slowed below 1.2. Lines pack tightly (tiny breath gaps) — dead air
     // was half of why the old voice dragged. The video follows the voice.
     const naturalTotal = natural.reduce((a, b) => a + b, 0) || 1;
@@ -255,7 +255,7 @@ export async function shapeVoiceToScript(
       const sT = i === 0 ? 0 : splits[i - 1];
       const eT = i === segments.length - 1 ? D : splits[i];
       const rate = rateForLine(segments[i].direction ?? '', segments[i].beat ?? '');
-      const tempo = Math.min(1.6, Math.max(1.2, (globalTempo * rate) / 1.12));
+      const tempo = Math.min(1.7, Math.max(1.35, (globalTempo * rate) / 1.12)); // FAST floor — owner: "1.5 bhi slow hai"
       worst = Math.min(worst, tempo);
       best = Math.max(best, tempo);
       const speech = natural[i] / tempo;
