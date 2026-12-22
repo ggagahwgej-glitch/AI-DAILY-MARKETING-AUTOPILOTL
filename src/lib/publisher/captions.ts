@@ -122,13 +122,13 @@ function categoryWords(pack: DailyPack): string[] {
 }
 
 const TITLE_TEMPLATES = [
-  (c: string[]) => `TODAY'S 5 FINDS 🔥 ${c.join(', ')} & More — Wait For #5! #Shorts`,
-  (c: string[]) => `TODAY'S 5 FINDS 🛍️ ${c[0]} Se ${c[1] ?? 'More'} Tak — Aaj Ke Best Picks #Shorts`,
-  (c: string[]) => `TODAY'S 5 FINDS ✨ ${c.join(' · ')} — Ye Wali Miss Mat Karna #Shorts`,
-  (c: string[]) => `TODAY'S 5 FINDS 🚀 ${c[0]}, ${c[1] ?? 'Deals'} + 3 More Fire Finds #Shorts`,
+  (c: string[]) => `TODAY'S 3 FINDS 🔥 ${c.join(', ')} & More — Wait For #3! #Shorts`,
+  (c: string[]) => `TODAY'S 3 FINDS 🛍️ ${c[0]} Se ${c[c.length-1] ?? 'More'} Tak — Aaj Ke Best Picks #Shorts`,
+  (c: string[]) => `TODAY'S 3 FINDS ✨ ${c.join(' · ')} — Ye Wali Miss Mat Karna #Shorts`,
+  (c: string[]) => `TODAY'S 3 FINDS 🚀 ${c[0]}, ${c.join(' + ')} — Full Flex 🔥 #Shorts`,
 ];
 const INTRO_TEMPLATES = [
-  (n: number) => `Aaj ke ${n} picks ready hain — har ek real buyer reviews se curated 🛍️\nScroll mat kijiye, #5 sabse damdaar hai 👀`,
+  (n: number) => `Aaj ke ${n} picks ready hain — har ek real buyer reviews se curated 🛍️\nScroll mat kijiye, #3 sabse damdaar hai 👀`,
   (n: number) => `Fresh drop alert 🚨 Aaj ke ${n} finds — style, tech aur daily essentials, sab ek jagah.\nPoora dekhiye, phir boliye kaisa laga!`,
   (n: number) => `Roz ke ${n} best finds, aapke liye 🫶 Inme se kaunsa aapka next buy hai? Comment me bataiye!`,
 ];
@@ -178,7 +178,7 @@ export async function generatePackMeta(pack: DailyPack, prices: Map<string, stri
   const ns = names(pack);
   const system = `${GUARDRAILS}\n\nYou write YouTube Shorts metadata for a daily shopping-finds channel. Voice: young, energetic Hinglish (Hindi in English letters) + English mix, emojis welcome, zero cringe corporate language. You ONLY receive product names${prices.size ? ' and real listed prices' : ''} — work only with those.`;
   const user = `PRODUCTS (in order):\n${facts(pack, prices)}\n\nTASK: Return STRICT JSON only: {"title": string, "intro": string, "tags": string[]}
-- "title": catchy YouTube Shorts title, MAX 95 characters, MUST start with "TODAY'S 5 FINDS" and end with "#Shorts". Make it curiosity-driven (e.g. a hook like "wait for #5" or a benefit), NOT just a list of names. Vary your phrasing — never sound like a template.
+- "title": catchy YouTube Shorts title, MAX 95 characters, MUST start with "TODAY'S 3 FINDS" and end with "#Shorts". Make it curiosity-driven (e.g. a hook like "wait for #3" or a benefit), NOT just a list of names. Vary your phrasing — never sound like a template.
 - "intro": 2 short punchy lines for the description opening (Hinglish ok, 1-2 emojis), ending with a soft CTA to shop. Do NOT list product names here (the list is added separately).
 - "tags": 8-12 short tags (lowercase, no #).`;
 

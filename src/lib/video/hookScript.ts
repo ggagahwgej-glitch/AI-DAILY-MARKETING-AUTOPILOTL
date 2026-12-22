@@ -181,7 +181,7 @@ THE GOLDEN RULE — SELL THE DREAM, NOT THE PRODUCT:
 
 STRUCTURE (fast cuts, no dead air):
 - 0-4s: stop-the-scroll hook about STATUS/transformation ("gym me entry maarni hai", "glow game", "level up"), never about the products' features.
-- Then exactly 5 products, EACH with EXACTLY 2 lines (EQUAL time for all — never 3 lines for one and 1 for another): (1) the DREAM line = what it does for their image/life/confidence; (2) the PROOF line = price + rating + at most ONE spec, spoken as the excuse to buy.
+- Then EVERY listed product in the EXACT order given (product 1 first!), EACH with EXACTLY 3 lines (EQUAL time for all — never more for one and fewer for another): (1) the DREAM line = what it does for their image/life/status; (2) the LIFESTYLE line = where/how it upgrades their day; (3) the PROOF line = price + rating + at most ONE spec, the excuse to buy. Tag every segment with its product number (1..N).
 - Close = payoff + CTA: the dream is one click away.
 - A curiosity kick every 2-3 seconds. Lines are short and SPOKEN (6-12 words). TOTAL 170-190 words — COUNT THEM; under 150 or over 200 gets rejected.
 
@@ -189,11 +189,11 @@ LANGUAGE: natural conversational HINGLISH (Hindi + English in Latin letters — 
 FACT RULE: use ONLY the real product facts provided (price/rating/highlights). NEVER invent numbers, discounts, warranty, or health claims.
 
 Output STRICT JSON only, no prose:
-{"segments":[{"t":"0-3","line":"...","beat":"hook|loop|tease|proof|escalate|cta","direction":"...","product":0}],"donts":["..."]} — "product" = 0 for hook/loop lines, 1..5 for that product's lines, 6 for the CTA. t windows ~2-4s each covering 0-58s.`;
+{"segments":[{"t":"0-3","line":"...","beat":"hook|loop|tease|proof|escalate|cta","direction":"...","product":0}],"donts":["..."]} — "product" = 0 for hook/loop lines, 1..N for that product's lines, 6 for the CTA. t windows ~2-4s each covering 0-58s. NEVER say "link in description", "link neeche", "bio me" or any link talk (the video uploads to YouTube as-is) — CTA is "Machiavelli se grab karo / order karo" style. Mention products STRICTLY in the order given (product 1 first).`;
 
 function templateHookScript(products: Product[], siteName: string, language: 'en' | 'hi'): HookScript {
-  // Task-31: SELL THE DREAM (style/status/profit), EQUAL 2 lines per product
-  // (dream + proof), fast spoken pace. Timing is recomputed on the 58s grid.
+  // Task-31/32: SELL THE DREAM (style/status/profit), EQUAL lines per product,
+  // fast spoken pace. Timing is recomputed on the 58s grid. No link-CTA talk.
   const priceOf = (p?: Product) => (p?.price?.value ? `${p.price.value}` : '');
   const proofOf = (p: Product) => {
     const bits: string[] = [];
@@ -201,7 +201,7 @@ function templateHookScript(products: Product[], siteName: string, language: 'en
     if (p.rating) bits.push(`${p.rating} star rating`);
     const hl = (p.highlights ?? [])[0];
     if (hl) bits.push(hl.toLowerCase());
-    return bits.length ? `${bits.join(', ')} — proof khud dekh lo.` : 'detail link me hai — proof khud dekh lo.';
+    return bits.length ? `${bits.join(', ')} — proof khud dekh lo.` : 'quality khud bol degi — proof khud dekh lo.';
   };
   const dreamOf = (p: Product, i: number): string => {
     const cat = (p.category ?? '').toLowerCase();
@@ -218,24 +218,24 @@ function templateHookScript(products: Product[], siteName: string, language: 'en
   const segments: HookSegment[] =
     language === 'hi'
       ? [
-          { t: '0-3', line: 'Ruko! Ye 5 cheezein aapki vibe badal dengi.', beat: 'hook', direction: 'urgent, confident' },
+          { t: '0-3', line: `Ruko! Ye ${Math.min(3, products.length)} cheezein aapki vibe badal dengi.`, beat: 'hook', direction: 'urgent, confident' },
           { t: '3-5', line: 'Status wali feeling — budget me. Dekhte jao.', beat: 'loop', direction: 'punchy' },
           ...products.slice(0, 5).flatMap((p, i) => [
             { t: '', line: dreamOf(p, i), beat: 'tease', direction: 'punchy, aspirational' },
             { t: '', line: proofOf(p), beat: 'proof', direction: 'fast, confident' },
           ]),
           { t: '', line: 'Bas ek click door hai ye feeling…', beat: 'escalate', direction: 'build-up' },
-          { t: '', line: `${siteName} pe abhi checkout karo — link neeche!`, beat: 'cta', direction: 'punchy payoff' },
+          { t: '', line: `${siteName} pe jao aur abhi grab karo!`, beat: 'cta', direction: 'punchy payoff' },
         ]
       : [
-          { t: '0-3', line: 'Stop! These 5 picks will change your vibe.', beat: 'hook', direction: 'urgent, confident' },
+          { t: '0-3', line: `Stop! These ${Math.min(3, products.length)} picks will change your vibe.`, beat: 'hook', direction: 'urgent, confident' },
           { t: '3-5', line: 'Status-level feeling, budget price. Watch this.', beat: 'loop', direction: 'punchy' },
           ...products.slice(0, 5).flatMap((p, i) => [
             { t: '', line: `#${i + 1}: ${p.name.split(/\s+/).slice(0, 3).join(' ')} — this is the upgrade your look deserves.`, beat: 'tease', direction: 'punchy, aspirational' },
             { t: '', line: proofOf(p), beat: 'proof', direction: 'fast, confident' },
           ]),
           { t: '', line: 'One click away from this feeling…', beat: 'escalate', direction: 'build-up' },
-          { t: '', line: `${siteName} — checkout now, link below!`, beat: 'cta', direction: 'punchy payoff' },
+          { t: '', line: `${siteName} — grab yours now!`, beat: 'cta', direction: 'punchy payoff' },
         ];
   const grid = segmentTimeline(segments as unknown as ScriptLine[]);
   const timed = segments.map((seg, i) => ({

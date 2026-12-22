@@ -48,7 +48,7 @@ import { executeWithFallback } from './providers/manager';
 // VIDEO, kept light.)
 // ─────────────────────────────────────────────────────────────────────────────
 
-export const PACK_SIZE = 5;
+export const PACK_SIZE = 3; // Task-32: owner — "Bas 3 products hi roj select kea jaega video me"
 async function fileExists(p: string): Promise<boolean> {
   try {
     await fs.access(p);
@@ -214,11 +214,17 @@ function buildPackBlueprint(
   });
 
   const hasTimeline = Boolean(segments?.length && timing?.length === segments?.length);
-  const productOf = (i: number): number => {
+  // Task-32 sync rule (owner): "Jab voice me 1st product bolega toh first hi
+  // dekhate rehna hai. Jab tak 2nd wala na bole." The DISPLAY follows the
+  // VOICE: (1) if the spoken line names a product, that product IS the scene
+  // (ground truth — beats any index tag); (2) a nameless line (price/rating
+  // continuation) HOLDS the current product — the screen never jumps to the
+  // next product before the voice names it; (3) the AI's numeric tag only
+  // opens a NEW block when the line is a nameless lead-in.
+  const nameMatchOf = (i: number): number => {
     const seg = segments?.[i];
-    if (seg && typeof seg.product === 'number') return seg.product;
-    // deterministic fallback: match the line's text to the product
     const line = (seg?.line ?? '').toLowerCase();
+    if (!line) return -1;
     let best = -1;
     let hits = 0;
     products.forEach((p, idx) => {
@@ -227,6 +233,21 @@ function buildPackBlueprint(
       if (h > hits) { hits = h; best = idx; }
     });
     return hits > 0 ? best + 1 : -1;
+  };
+  const productOf = (i: number): number => {
+    const seg = segments?.[i];
+    const named = nameMatchOf(i);
+    if (named > 0) return named; // voice named it → show it
+    const prev = i > 0 ? productOf(i - 1) : -1;
+    const tag = seg && typeof seg.product === 'number' ? seg.product : -1;
+    if (prev > 0 && tag > 0 && tag !== prev) {
+      // nameless line that claims a DIFFERENT product: only switch when the
+      // NEXT line names that product (true block opener), else HOLD.
+      const nextNamed = i + 1 < (segments?.length ?? 0) ? nameMatchOf(i + 1) : -1;
+      if (nextNamed === tag) return tag;
+      return prev; // hold — "jab tak 2nd wala na bole"
+    }
+    return tag > 0 ? tag : prev;
   };
 
   if (hasTimeline && segments && timing) {
@@ -248,7 +269,7 @@ function buildPackBlueprint(
       const priceBadge = (pi: number) => ratingPriceBadge(products[pi - 1]) || '4★+ curated';
       if (g.prod <= 0 && g.start < 0.5) {
         // HOOK — title card with the actual spoken hook line.
-        scenes.push(mk(dur, shortName(g.lines[0] ?? "Today's 5 Finds", 46), `Hook title card — bold type on gradient`, {
+        scenes.push(mk(dur, shortName(g.lines[0] ?? `Today's ${products.length} Finds`, 46), `Hook title card — bold type on gradient`, {
           titleCard: true,
           highlightText: shortName(g.lines[1] ?? `${products.length} live picks · curated from verified 4★+ reviews`, 64),
           transition: 'fade',
@@ -285,7 +306,7 @@ function buildPackBlueprint(
   } else {
     // Fallback: equal division, still 2 cuts per product.
     const hookS = 3.6;
-    scenes.push(mk(hookS, "Today's 5 Finds", 'Hook title card — bold type on gradient', {
+    scenes.push(mk(hookS, `Today's ${products.length} Finds`, 'Hook title card — bold type on gradient', {
       titleCard: true,
       highlightText: `${products.length} live picks · curated from verified 4★+ reviews`,
       transition: 'fade',
@@ -685,7 +706,7 @@ async function generatePackInner(
     if (voiceRel) await persistDataFile(voiceRel);
   }
 
-  // Step 4 — ONE combined video (all 5 products)
+  // Step 4 — ONE combined video (all 3 products)
   let videoRel: string | null = pack?.videoRelPath ?? null;
   let videoDur: number | null = pack?.videoDurationSec ?? null;
   // A video that predates the current audio policy (e.g. the old music-era
@@ -693,7 +714,7 @@ async function generatePackInner(
   const staleAudio = (pack?.audioSig ?? '') !== AUDIO_SIG;
   if (force || rePicked || staleAudio || !videoRel || !(await fileExists(absOf(videoRel)))) {
     await persistPack((p) => {
-      p.progress = 'Combined video bana rahe hain (5 products, 9:16 short)…';
+      p.progress = `Combined video bana rahe hain (${products.length} products, 9:16 short)…`;
     }, date);
     try {
       // Task-31: "Video 59 second me hi sahi tha" — target ~58s total. The

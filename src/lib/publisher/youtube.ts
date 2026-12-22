@@ -197,8 +197,8 @@ export async function disconnectYtChannel(id: string): Promise<void> {
 export function ytTitle(pack: DailyPack): string {
   // Fallback template — the AI copywriter (generatePackMeta) is the primary.
   const names = pack.items.slice(0, 5).map((i) => i.productName.split(',')[0]);
-  let title = `TODAY'S 5 FINDS 🔥 ${names[0]} · ${names[1]} & More — Wait For #5! #Shorts`;
-  if (title.length > 100) title = `TODAY'S 5 FINDS 🔥 ${names[0]} + ${names[1]} Steals You Need Today #Shorts`.slice(0, 100);
+  let title = `TODAY'S 3 FINDS 🔥 ${names[0]} · ${names[1]}  — Wait For #3! #Shorts`;
+  if (title.length > 100) title = `TODAY'S 3 FINDS 🔥 ${names[0]} + ${names[1]} Steals You Need Today #Shorts`.slice(0, 100);
   return title;
 }
 
