@@ -28,6 +28,35 @@ export interface HookSegment {
   product?: number;
 }
 
+
+// Word budget is a HARD contract (owner: "59 second me hi sahi tha") — when the
+// AI overshoots, drop the least-essential beats (loop > tease > late escalate)
+// until the script fits. Product proof lines and the CTA are NEVER dropped, so
+// every product keeps its coverage and the voice stays "complete" (it reads
+// whatever final script remains, in full).
+function enforceWordBudget(segments: HookSegment[], maxWords = 195): HookSegment[] {
+  const words = (segs: HookSegment[]) =>
+    segs.reduce((n, x) => n + x.line.trim().split(/\s+/).filter(Boolean).length, 0);
+  if (words(segments) <= maxWords) return segments;
+  const dropPriority: Array<HookSegment['beat']> = ['loop', 'tease', 'escalate'];
+  const out = [...segments];
+  for (const beat of dropPriority) {
+    for (let i = out.length - 1; i >= 0 && words(out) > maxWords; i--) {
+      const seg = out[i];
+      if (seg.beat !== beat) continue;
+      if (beat === 'escalate') {
+        // keep at least one escalate per product block for momentum
+        const product = seg.product ?? 0;
+        if (out.filter((x) => x.beat === 'escalate' && (x.product ?? 0) === product).length <= 1) continue;
+      }
+      if (out.length <= 8) break;
+      out.splice(i, 1);
+    }
+    if (words(out) <= maxWords) break;
+  }
+  return out;
+}
+
 export interface HookScript {
   full: string;
   segments: HookSegment[];
@@ -245,9 +274,10 @@ export async function generateHookScript(
     const parsed = parseJSONBlock<{ segments?: HookSegment[]; donts?: string[] }>(raw);
     const segments = (parsed?.segments ?? []).filter((s) => s && typeof s.line === 'string' && s.line.trim());
     if (segments.length >= 3) {
+      const trimmed = enforceWordBudget(segments);
       return {
-        full: segments.map((s) => s.line.trim()).join(' '),
-        segments,
+        full: trimmed.map((s) => s.line.trim()).join(' '),
+        segments: trimmed,
         donts: parsed?.donts ?? [],
         language,
         source: 'ai',
@@ -257,5 +287,8 @@ export async function generateHookScript(
   } catch (err) {
     lastAiErrors.push(`ai: ${((err as Error)?.message ?? String(err)).slice(0, 200)}`);
   }
-  return { ...templateHookScript(products, siteName, language), aiNote: lastAiErrors.join(' | ') };
+  {
+      const t = templateHookScript(products, siteName, language);
+      return { ...t, segments: enforceWordBudget(t.segments), aiNote: lastAiErrors.join(' | ') };
+    }
 }
