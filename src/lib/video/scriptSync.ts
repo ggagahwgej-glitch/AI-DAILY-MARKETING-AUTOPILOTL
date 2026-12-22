@@ -244,7 +244,7 @@ export async function shapeVoiceToScript(
     // was half of why the old voice dragged. The video follows the voice.
     const naturalTotal = natural.reduce((a, b) => a + b, 0) || 1;
     const targetSpeech = Math.min(52, Math.max(38, SCRIPT_TOTAL_SEC - 5.2)); // ~52s speech on the 58s grid
-    const globalTempo = Math.min(1.6, Math.max(1.2, naturalTotal / targetSpeech));
+    const globalTempo = Math.min(1.9, Math.max(1.2, naturalTotal / targetSpeech)); // over-long scripts speed up further to hold the 58s grid
     const pieces: string[] = [];
     const effWindows: number[] = [];
     const timing: LineTiming[] = [];
@@ -255,7 +255,7 @@ export async function shapeVoiceToScript(
       const sT = i === 0 ? 0 : splits[i - 1];
       const eT = i === segments.length - 1 ? D : splits[i];
       const rate = rateForLine(segments[i].direction ?? '', segments[i].beat ?? '');
-      const tempo = Math.min(1.7, Math.max(1.35, (globalTempo * rate) / 1.12)); // FAST floor — owner: "1.5 bhi slow hai"
+      const tempo = Math.min(1.9, Math.max(1.35, (globalTempo * rate) / 1.12)); // FAST floor 1.35 — ceiling rises only when the script overruns the 58s grid
       worst = Math.min(worst, tempo);
       best = Math.max(best, tempo);
       const speech = natural[i] / tempo;
