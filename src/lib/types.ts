@@ -578,6 +578,10 @@ export interface Database {
   products: Product[];
   promotions: PromotionRecord[];
   packs: DailyPack[]; // newest first — one auto-generated pack per day
+  /** Task-31: APPEND-ONLY list of every product whose video was ever made
+   *  (packs[].items gets overwritten on re-picks — this list never forgets,
+   *  so "jo bana tha wo kabhi nahi aayega" is guaranteed). */
+  servedProductIds?: string[];
   providers: Record<string, ProviderRuntimeState>;
   settings: AppSettings;
   checklist: ChecklistState;

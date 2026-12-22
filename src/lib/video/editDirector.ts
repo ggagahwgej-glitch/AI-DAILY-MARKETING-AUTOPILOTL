@@ -130,7 +130,7 @@ function parseJSONBlock<T>(raw: string): T | null {
 
 // ── The editor prompt ────────────────────────────────────────────────────────
 
-const SYSTEM = `You are a world-class short-form VIDEO EDITOR (retention-editing expert, MrBeast-level pacing). The hook script is the MASTER TIMELINE — every cut serves what the voice says at that moment (tagada, punchy, high-energy editing; zero dead air). You output the EDIT PLAN for a 90-second 9:16 YouTube Short built from real product photos (Ken Burns motion engine, kinetic text, transition vocabulary).
+const SYSTEM = `You are a world-class short-form VIDEO EDITOR (retention-editing expert, MrBeast-level pacing). The hook script is the MASTER TIMELINE — every cut serves what the voice says at that moment (tagada, punchy, high-energy editing; zero dead air). You output the EDIT PLAN for a FAST 58-second 9:16 YouTube Short built from real product photos (Ken Burns motion engine, kinetic text, transition vocabulary). Cuts are TIGHT (2-4s), the energy never drops, and every product gets EQUAL screen time. The vibe is lifestyle/status — premium brand ad energy, never a catalog: bold type, dynamic motion, confident swagger.
 
 YOUR JOB — keep the viewer's eyes glued EVERY second:
 - A visual event EVERY ~2 SECONDS: a cut, whip, zoom punch, text slam, or SFX hit. Never a static hold without a reason.
@@ -153,7 +153,7 @@ Output STRICT JSON only:
  "soundDesign":{"music":"none","sfxLevel":"-18dB under voice","ambience":"soft air bed -28dB"},
  "donts":["no music", "no sfx over voice", "no static hold > 2.5s"]}
 - "sfx" per scene uses t = seconds FROM THAT SCENE'S START; the top-level "sfx" array repeats the key cues as ABSOLUTE seconds from video start for the mix.
-- voiceRate: 0.95-1.12 (delivery speed of the voiceover on that scene).`;
+- voiceRate: 1.05-1.25 (the voice is FAST and punchy on every scene).`;
 
 function templateEditPlan(
   scenes: { id: number; durationSec: number }[],
@@ -171,7 +171,7 @@ function templateEditPlan(
       motion: e.camera === 'crashZoom' || e.camera === 'fpvFly' ? 'punch' : e.camera === 'whipSettle' ? 'slideL' : e.camera === 'dollZoom' || e.camera === 'orbit' ? 'pushIn' : 'slideR',
       textAnim: e.textAnim,
       sfx: [{ t: 0, type: e.sfx }],
-      voiceRate: 0.94 + ((i * 7 + seed) % 12) * 0.012, // 0.94–1.08 seeded
+      voiceRate: 1.08 + ((i * 7 + seed) % 12) * 0.012, // 1.08–1.22 seeded (fast, Task-31)
       note: `beat: ${beat}`,
     };
   });

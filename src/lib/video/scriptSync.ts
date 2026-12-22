@@ -26,7 +26,7 @@ export interface LineTiming {
   start: number;
   end: number;
   /** Expressive speaking rate for this line (fast/slow per the delivery note). */
-  rate: number;
+  rate?: number;
 }
 
 export type SfxType = 'impact' | 'whoosh' | 'pop' | 'riser';
@@ -39,22 +39,21 @@ export interface BeatEdit {
 }
 
 /** Locked shorts length (Task-13: ONLY 30.0s). */
-export const SCRIPT_TOTAL_SEC = 90.0; // Task-30: owner — '>1 min, <2 min, COMPLETE voice must fit'. Target 90s; video follows the voice if longer (cap 118s).
+export const SCRIPT_TOTAL_SEC = 58.0; // Task-31: owner reversed Task-30 — 'Video 59 second me hi sahi tha. 1 min galat tha'. Target ~58s; voice is FAST and complete; video follows the voice (band 52-65s).
 
 /**
  * Speaking rate from the delivery direction + beat. The voice speeds up on
  * punchy/urgent lines, slows down on whispered/mysterious ones — the "fast
  * slow" pacing the owner asked for, per LINE not per video.
  */
-export function rateForLine(direction: string, beat: string): number {
-  const d = `${direction ?? ''} ${beat ?? ''}`.toLowerCase();
-  if (/\b(fast|quick|rapid)\b/.test(d)) return 1.12;
-  if (/\bpunchy\b/.test(d)) return 1.08;
-  if (/\burgent\b/.test(d)) return 1.06;
-  if (/\bexcited|pumped|big energy\b/.test(d)) return 1.04;
-  if (/\bwhisper|mysteri|dramatic|slow\b/.test(d)) return 0.92;
-  if (/\bbuild-?up|escalate\b/.test(d)) return 0.96;
-  return 1.0;
+export function rateForLine(direction = '', beat = ''): number {
+  // Task-31: the owner wants FAST speech ("1.5 bhi slow hai"). These are
+  // RELATIVE weights around a fast global tempo — never a slow baseline.
+  const d = `${direction} ${beat}`.toLowerCase();
+  if (/whisper|soft|smooth|calm|confidential/.test(d)) return 1.05;
+  if (/urgent|punchy|fast|hyped|excited|slam/.test(d)) return 1.22;
+  if (/build|escalat|energetic/.test(d)) return 1.16;
+  return 1.12;
 }
 
 /**
@@ -238,59 +237,46 @@ export async function shapeVoiceToScript(
       natural.push(Math.max(0.3, e - s));
     }
 
-    // Pass 2 — windows ∝ (natural / expressive-rate) over the exact grid;
-    // absolute tempo = expressive rate × one global scale (natural-feeling).
-    const weights = natural.map((n, i) => n / rateForLine(segments[i].direction ?? '', segments[i].beat ?? ''));
-    const wsum = weights.reduce((a, b) => a + b, 0) || 1;
-    const timing: LineTiming[] = [];
-    let t = 0;
-    for (let i = 0; i < segments.length; i++) {
-      const start = t;
-      t += (weights[i] / wsum) * SCRIPT_TOTAL_SEC;
-      timing.push({
-        start: Math.round(start * 1000) / 1000,
-        end: Math.round(t * 1000) / 1000,
-        rate: rateForLine(segments[i].direction ?? '', segments[i].beat ?? ''),
-      });
-    }
-    timing[timing.length - 1].end = SCRIPT_TOTAL_SEC;
-
-    const globalScale = wsum / SCRIPT_TOTAL_SEC; // 1.0 = speech fits perfectly
-    let worst = 0;
-
-    // Per-piece: atempo toward the window, PAD-ONLY — the owner's rule is the
-    // COMPLETE voice ("pura voice aa jae"): a piece that can't fit even at the
-    // 1.25x human cap KEEPS its full length and the video follows the audio.
+    // ── Task-31 FAST pacing ────────────────────────────────────────────────
+    // The owner rejected slow speech ("speed bohot slow hai. 1.5 bhi slow
+    // hai"): every line is sped UP to a brisk punchy tempo (clamp 1.2–1.6),
+    // NEVER slowed below 1.2. Lines pack tightly (tiny breath gaps) — dead air
+    // was half of why the old voice dragged. The video follows the voice.
+    const naturalTotal = natural.reduce((a, b) => a + b, 0) || 1;
+    const targetSpeech = Math.min(52, Math.max(38, SCRIPT_TOTAL_SEC - 5.2)); // ~52s speech on the 58s grid
+    const globalTempo = Math.min(1.6, Math.max(1.2, naturalTotal / targetSpeech));
     const pieces: string[] = [];
     const effWindows: number[] = [];
+    const timing: LineTiming[] = [];
+    let worst = 99;
+    let best = 0;
+    let t2 = 0;
     for (let i = 0; i < segments.length; i++) {
-      const s = i === 0 ? 0 : splits[i - 1];
-      const e = i === segments.length - 1 ? D : splits[i];
-      const w = Math.max(0.35, timing[i].end - timing[i].start);
-      const minDur = natural[i] / 1.25; // fastest human-plausible length
-      const eff = Math.max(w, minDur);
+      const sT = i === 0 ? 0 : splits[i - 1];
+      const eT = i === segments.length - 1 ? D : splits[i];
+      const rate = rateForLine(segments[i].direction ?? '', segments[i].beat ?? '');
+      const tempo = Math.min(1.6, Math.max(1.2, (globalTempo * rate) / 1.12));
+      worst = Math.min(worst, tempo);
+      best = Math.max(best, tempo);
+      const speech = natural[i] / tempo;
+      const eff = speech + 0.07; // tight breath between lines
       effWindows.push(eff);
-      const tempo = Math.min(1.25, Math.max(0.78, natural[i] / eff));
-      worst = Math.max(worst, tempo);
+      timing.push({
+        start: Math.round(t2 * 1000) / 1000,
+        end: Math.round((t2 + eff) * 1000) / 1000,
+        rate,
+      });
+      t2 += eff;
       const out = path.join(work, `p${String(i).padStart(2, '0')}.wav`);
       const r = await runFfmpeg([
-        '-y', '-ss', s.toFixed(3), '-to', e.toFixed(3), '-i', src,
+        '-y', '-ss', sT.toFixed(3), '-to', eT.toFixed(3), '-i', src,
         '-af', `atempo=${tempo.toFixed(4)},apad`,
         '-t', eff.toFixed(3), '-ar', '44100', '-ac', '2', out,
       ]);
       if (r.code !== 0) return { audio: mp3, timing: segmentTimeline(segments), shaped: false, note: `piece ${i} failed`, durationSec: 0 };
       pieces.push(out);
     }
-    // Re-time the grid to the REAL piece lengths (the video follows the voice).
-    {
-      const totalEff = effWindows.reduce((a, b) => a + b, 0) || 1;
-      let t2 = 0;
-      for (let i = 0; i < timing.length; i++) {
-        timing[i].start = Math.round(t2 * 1000) / 1000;
-        t2 += (effWindows[i] / totalEff) * totalEff;
-        timing[i].end = Math.round(t2 * 1000) / 1000;
-      }
-    }
+    // (timing above already carries the REAL shaped piece boundaries.)
 
     const list = path.join(work, 'list.txt');
     await fs.writeFile(list, pieces.map((p) => `file '${p}'`).join('\n'));
@@ -305,7 +291,7 @@ export async function shapeVoiceToScript(
       timing,
       shaped: true,
       durationSec: Math.round(finalDur * 10) / 10,
-      note: `${segments.length} lines natural pace · complete voice ${finalDur.toFixed(1)}s (worst tempo ${worst.toFixed(2)}x)`,
+      note: `${segments.length} lines FAST punchy pace · complete voice ${finalDur.toFixed(1)}s (tempo ${worst.toFixed(2)}–${best.toFixed(2)}x)`,
     };
   } finally {
     await fs.rm(work, { recursive: true, force: true }).catch(() => undefined);
@@ -322,4 +308,38 @@ export async function mixCheck(videoAbs: string): Promise<{ meanDb: string; maxD
   const max = /max_volume: ([-\d.]+) dB/.exec(r.stderr ?? '')?.[1] ?? 'n/a';
   const ok = mean !== 'n/a' && +mean > -35 && +max > -3;
   return { meanDb: mean, maxDb: max, ok };
+}
+
+
+/**
+ * Task-31 sync: map every script segment to the product index it talks about
+ * (-1 = hook/loop/CTA). Deterministic text matching — the video must SHOW
+ * exactly what the voice SAYS at that moment ("voice me 3 bola, video me 2 aur"
+ * can never happen again).
+ */
+export function segmentsProductMap(
+  segments: Array<{ line?: string }>,
+  products: Array<{ name: string; brand?: string }>,
+): number[] {
+  const keys = products.map((p) => {
+    const words = [p.name, p.brand ?? '']
+      .join(' ')
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 4 && !['with', 'from', 'this', 'that', 'your', 'ka', 'ke', 'ki', 'mein', 'hai'].includes(w));
+    return words;
+  });
+  return segments.map((seg) => {
+    const line = (seg.line ?? '').toLowerCase();
+    let bestIdx = -1;
+    let bestHits = 0;
+    keys.forEach((words, idx) => {
+      const hits = words.filter((w) => line.includes(w)).length;
+      if (hits > bestHits) {
+        bestHits = hits;
+        bestIdx = idx;
+      }
+    });
+    return bestHits > 0 ? bestIdx : -1;
+  });
 }

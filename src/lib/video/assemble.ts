@@ -125,10 +125,74 @@ async function resolveFont(): Promise<string> {
  * drawtext on the slim build, so text travels as pixels and is composited with
  * the always-available `overlay` filter at 0:0.
  */
+
+// ── Task-31 VIBE STYLES: every video gets its own visual family, every scene
+// its own layout. "Hamesha same edit" dies here — same photos, wildly
+// different films. The owner sells style/status/profit, so the LOOK must feel
+// like a lifestyle brand, not a catalog.
+type Vibe = {
+  name: string;
+  a1: string; // accent top
+  a2: string; // accent bottom
+  cardBg: string;
+  pill: string;
+  grade: string; // ffmpeg color grade family
+  tGrad: [string, string, string]; // title-card gradient stops
+  tAccent: string;
+};
+
+const VIBES: Vibe[] = [
+  {
+    name: 'hype',
+    a1: '#8b6cff',
+    a2: '#22d3ee',
+    cardBg: 'rgba(10, 13, 22, 0.88)',
+    pill: '#8b6cff',
+    grade: 'eq=saturation=1.35:contrast=1.14:brightness=0.012,vignette=PI/5.2,noise=alls=6',
+    tGrad: ['#120b2e', '#241458', '#0b0e17'],
+    tAccent: 'rgba(139, 108, 255, 0.35)',
+  },
+  {
+    name: 'lux',
+    a1: '#d4af37',
+    a2: '#f7e7b0',
+    cardBg: 'rgba(12, 14, 28, 0.92)',
+    pill: '#c9a227',
+    grade: 'eq=saturation=1.18:contrast=1.18:brightness=-0.006,colorbalance=rm=0.05:bm=-0.03,vignette=PI/4.6,noise=alls=4',
+    tGrad: ['#0d1026', '#1c2148', '#090a16'],
+    tAccent: 'rgba(212, 175, 55, 0.4)',
+  },
+  {
+    name: 'fresh',
+    a1: '#14b8a6',
+    a2: '#5eead4',
+    cardBg: 'rgba(8, 22, 24, 0.87)',
+    pill: '#0d9488',
+    grade: 'eq=saturation=1.22:contrast=1.06:brightness=0.03,vignette=PI/6,noise=alls=4',
+    tGrad: ['#06262a', '#0d4a4c', '#041618'],
+    tAccent: 'rgba(20, 184, 166, 0.4)',
+  },
+  {
+    name: 'street',
+    a1: '#f97316',
+    a2: '#ef4444',
+    cardBg: 'rgba(18, 10, 8, 0.9)',
+    pill: '#ea580c',
+    grade: 'eq=saturation=1.42:contrast=1.2:brightness=0.006,vignette=PI/5,noise=alls=7',
+    tGrad: ['#2a0e07', '#7c2212', '#160704'],
+    tAccent: 'rgba(249, 115, 22, 0.42)',
+  },
+];
+
+function vibeFor(...parts: (string | number)[]): Vibe {
+  const h = hashId(parts.join('|'));
+  return VIBES[parseInt(h.slice(0, 4), 16) % VIBES.length];
+}
+
 async function makeTextOverlayPng(
   text: string,
   outPath: string,
-  extra?: { price?: string; highlight?: string; brand?: string },
+  extra?: { price?: string; highlight?: string; brand?: string; vibe?: Vibe; layout?: number },
 ): Promise<void> {
   // Register display fonts — Poppins/Inter from @expo-google-fonts (traced into
   // the lambda via next.config outputFileTracingIncludes) with the bundled
@@ -177,7 +241,7 @@ async function makeTextOverlayPng(
     ctx.fillStyle = 'rgba(10, 13, 22, 0.55)';
     roundRect(bx, by, bw, bh, bh / 2);
     ctx.fill();
-    ctx.fillStyle = '#8b6cff';
+    ctx.fillStyle = (extra?.vibe ?? VIBES[0]).a1;
     ctx.beginPath();
     ctx.arc(bx + 44, by + bh / 2, 12, 0, Math.PI * 2);
     ctx.fill();
@@ -187,11 +251,13 @@ async function makeTextOverlayPng(
     ctx.textBaseline = 'alphabetic';
   }
 
-  // ── Caption card (bottom) ──
-  const marginX = 64;
+  // ── Caption card — LAYOUT ROTATION (Task-31: never the same frame twice) ──
+  const vibe = extra?.vibe ?? VIBES[0];
+  const layout = ((extra?.layout ?? 0) % 4 + 4) % 4;
+  const marginX = layout === 3 ? 0 : 64;
   const cardW = W - marginX * 2;
-  const innerX = marginX + 52;
-  const innerMaxW = cardW - 104;
+  const innerX = marginX + (layout === 2 ? 72 : 52);
+  const innerMaxW = cardW - (layout === 2 ? 144 : 104);
   // Width-based wrap + auto-shrink: character counts lie across fonts.
   const rawLines = wrapOverlay(text, 30).split('\n').slice(0, 3);
   let fontSize = 58;
@@ -205,17 +271,40 @@ async function makeTextOverlayPng(
   const hasHighlight = !!extra?.highlight;
   const priceRowH = extra?.price ? 104 : 0;
   const cardH = 44 + priceRowH + rawLines.length * lineH + (hasHighlight ? 58 : 0) + 30;
-  const cardY = H - 400 - cardH; // safe zone — clear of the bottom UI strip
+  // L0 bottom card · L1 top card · L2 center slab · L3 edge-to-edge lower ribbon
+  const cardY =
+    layout === 1 ? 330 // top (below the Shorts UI strip)
+    : layout === 2 ? Math.round(H * 0.36) // center slab
+    : H - 400 - cardH; // bottom (classic)
 
-  ctx.fillStyle = 'rgba(10, 13, 22, 0.88)';
-  roundRect(marginX, cardY, cardW, cardH, 34);
-  ctx.fill();
-  const grad = ctx.createLinearGradient(marginX, cardY, marginX, cardY + cardH);
-  grad.addColorStop(0, '#8b6cff');
-  grad.addColorStop(1, '#22d3ee');
-  ctx.fillStyle = grad;
-  roundRect(marginX, cardY, 14, cardH, 7);
-  ctx.fill();
+  if (layout !== 3) {
+    ctx.fillStyle = vibe.cardBg;
+    roundRect(marginX, cardY, cardW, cardH, layout === 2 ? 8 : 34);
+    ctx.fill();
+    const grad = ctx.createLinearGradient(marginX, cardY, marginX, cardY + cardH);
+    grad.addColorStop(0, vibe.a1);
+    grad.addColorStop(1, vibe.a2);
+    ctx.fillStyle = grad;
+    if (layout === 2) {
+      // center slab: accent bars top AND bottom
+      roundRect(marginX, cardY, cardW, 12, 6);
+      ctx.fill();
+      roundRect(marginX, cardY + cardH - 12, cardW, 12, 6);
+      ctx.fill();
+    } else {
+      roundRect(marginX, cardY, 14, cardH, 7);
+      ctx.fill();
+    }
+  } else {
+    // ribbon: edge-to-edge translucent strip with a thick accent left edge
+    ctx.fillStyle = vibe.cardBg;
+    ctx.fillRect(0, cardY, W, cardH);
+    const grad = ctx.createLinearGradient(0, cardY, 0, cardY + cardH);
+    grad.addColorStop(0, vibe.a1);
+    grad.addColorStop(1, vibe.a2);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, cardY, 18, cardH);
+  }
 
   // price pill — its OWN row at the top of the card (never overlaps the name)
   let ty = cardY + 44;
@@ -225,7 +314,7 @@ async function makeTextOverlayPng(
     const ph = 68;
     const px = marginX + cardW - 30 - pw;
     const py = cardY + 24;
-    ctx.fillStyle = '#8b6cff';
+    ctx.fillStyle = vibe.pill;
     roundRect(px, py, pw, ph, ph / 2);
     ctx.fill();
     ctx.fillStyle = '#ffffff';
@@ -259,7 +348,7 @@ async function makeTextOverlayPng(
  * brand chip and a thin accent line. Text is baked in, so these scenes skip the
  * floating overlay card.
  */
-async function makeTitleCardPng(title: string, subtitle: string, outPath: string, brand: string): Promise<void> {
+async function makeTitleCardPng(title: string, subtitle: string, outPath: string, brand: string, vibe: Vibe = VIBES[0]): Promise<void> {
   try {
     GlobalFonts.registerFromPath(path.join(process.cwd(), 'src/lib/fonts/DejaVuSans.ttf'), 'DejaVuSans');
     GlobalFonts.registerFromPath(path.join(process.cwd(), 'node_modules/@expo-google-fonts/poppins/500Medium/Poppins_500Medium.ttf'), 'Poppins');
@@ -275,13 +364,13 @@ async function makeTitleCardPng(title: string, subtitle: string, outPath: string
   const ctx = c.getContext('2d');
 
   const g = ctx.createLinearGradient(0, 0, W, H);
-  g.addColorStop(0, '#120b2e');
-  g.addColorStop(0.55, '#241458');
-  g.addColorStop(1, '#0b0e17');
+  g.addColorStop(0, vibe.tGrad[0]);
+  g.addColorStop(0.55, vibe.tGrad[1]);
+  g.addColorStop(1, vibe.tGrad[2]);
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, W, H);
 
-  ctx.strokeStyle = 'rgba(139, 108, 255, 0.35)';
+  ctx.strokeStyle = vibe.tAccent;
   ctx.lineWidth = 5;
   ctx.beginPath();
   ctx.arc(W * 0.82, H * 0.18, 190, 0, Math.PI * 2);
@@ -289,7 +378,7 @@ async function makeTitleCardPng(title: string, subtitle: string, outPath: string
   ctx.beginPath();
   ctx.arc(W * 0.12, H * 0.84, 260, 0, Math.PI * 2);
   ctx.stroke();
-  ctx.fillStyle = 'rgba(34, 211, 238, 0.16)';
+  ctx.fillStyle = vibe.tAccent;
   ctx.beginPath();
   ctx.arc(W * 0.82, H * 0.18, 120, 0, Math.PI * 2);
   ctx.fill();
@@ -309,7 +398,7 @@ async function makeTitleCardPng(title: string, subtitle: string, outPath: string
     ctx.arcTo(bx, by, bx + bw, by, bh / 2);
     ctx.closePath();
     ctx.fill();
-    ctx.fillStyle = '#22d3ee';
+    ctx.fillStyle = vibe.a2;
     ctx.beginPath();
     ctx.arc(bx + 52, by + bh / 2, 13, 0, Math.PI * 2);
     ctx.fill();
@@ -344,7 +433,7 @@ async function makeTitleCardPng(title: string, subtitle: string, outPath: string
       ty += 76;
     }
   }
-  ctx.fillStyle = '#22d3ee';
+  ctx.fillStyle = vibe.a1;
   ctx.fillRect(W * 0.38, H * 0.82, W * 0.24, 10);
   ctx.textAlign = 'left';
   await fs.writeFile(outPath, c.toBuffer('image/png'));
@@ -369,7 +458,7 @@ export async function cachedImagePath(product: Product, index: number): Promise<
 }
 
 /** Render the branded CTA end card as a PNG (real product thumbnail if available). */
-async function renderEndCard(product: Product, config: WebsiteConfig, outPath: string): Promise<void> {
+async function renderEndCard(product: Product, config: WebsiteConfig, outPath: string, vibe: Vibe = VIBES[0]): Promise<void> {
   // Register display fonts — the end card may render before any overlay has.
   try {
     GlobalFonts.registerFromPath(path.join(process.cwd(), 'src/lib/fonts/DejaVuSans.ttf'), 'DejaVuSans');
@@ -384,12 +473,12 @@ async function renderEndCard(product: Product, config: WebsiteConfig, outPath: s
   const canvas = createCanvas(W, H);
   const ctx = canvas.getContext('2d');
   const g = ctx.createLinearGradient(0, 0, W, H);
-  g.addColorStop(0, '#12142b');
-  g.addColorStop(1, '#2a1f5e');
+  g.addColorStop(0, vibe.tGrad[2]);
+  g.addColorStop(1, vibe.tGrad[1]);
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, W, H);
 
-  ctx.fillStyle = 'rgba(139,124,255,0.35)';
+  ctx.fillStyle = vibe.tAccent;
   ctx.beginPath();
   ctx.arc(W * 0.9, H * 0.1, 320, 0, Math.PI * 2);
   ctx.fill();
@@ -437,7 +526,7 @@ async function renderEndCard(product: Product, config: WebsiteConfig, outPath: s
   ctx.font = '500 44px Inter, sans-serif';
   ctx.fillText('Available now at', W / 2, ty + 36);
 
-  ctx.fillStyle = '#8b7cff';
+  ctx.fillStyle = vibe.a2;
   ctx.font = '700 56px Inter, sans-serif';
   const site = domainOf(config.ctaUrl || config.url) || config.name || 'our website';
   ctx.fillText(site, W / 2, ty + 122);
@@ -447,7 +536,7 @@ async function renderEndCard(product: Product, config: WebsiteConfig, outPath: s
   const btnH = 130;
   const bx = (W - btnW) / 2;
   const by = ty + 196;
-  ctx.fillStyle = '#8b7cff';
+  ctx.fillStyle = vibe.a1;
   ctx.beginPath();
   ctx.roundRect(bx, by, btnW, btnH, 65);
   ctx.fill();
@@ -558,6 +647,10 @@ export async function assembleVideo(
     return { imgPath: await cachedImagePath(base, i % n), isPoster: false };
   };
 
+  // Task-31: each video gets its own VIBE family (palette + grade + layouts)
+  // seeded by its content — reruns of the same product set stay consistent,
+  // different packs look like different shows.
+  const vibe = vibeFor(...blueprint.scenes.map((s) => s.productId ?? 'x'), blueprint.scenes.length);
   const sceneFiles: string[] = [];
   const specChain: MotionSceneSpec[] = [];
   let motionClock = 0;
@@ -576,7 +669,7 @@ export async function assembleVideo(
     const isTitleCard = Boolean((scene as { titleCard?: boolean }).titleCard);
     if (isTitleCard) {
       const cardPng = path.join(workDir, `card_${String(i).padStart(2, '0')}.png`);
-      await makeTitleCardPng(scene.textOverlay ?? '', (scene as { highlightText?: string }).highlightText ?? '', cardPng, config.name || 'Machiavelli');
+      await makeTitleCardPng(scene.textOverlay ?? '', (scene as { highlightText?: string }).highlightText ?? '', cardPng, config.name || 'Machiavelli', vibe);
       imgPath = cardPng;
       isPoster = true; // text is baked in — skip the floating overlay
     }
@@ -712,6 +805,8 @@ export async function assembleVideo(
         price: (scene as { priceText?: string }).priceText,
         highlight: (scene as { highlightText?: string }).highlightText,
         brand: config.name || undefined,
+        vibe,
+        layout: (i + VIBES.indexOf(vibe)) % 4, // different layout per scene AND per video
       });
       textInput.push('-loop', '1', '-t', String(dur), '-i', ovPng);
       // Text animation: quick ease-out slide-up + fade in. On fast beat cuts the
@@ -732,7 +827,7 @@ export async function assembleVideo(
     // Color grade kills the washed-out ("fika") look: richer saturation +
     // contrast, a soft vignette focuses the eye on the subject, and a whisper
     // of film grain unifies mixed-source photos into one aesthetic.
-    const grade = 'eq=saturation=1.30:contrast=1.12:brightness=0.012,vignette=PI/5.5,noise=alls=5';
+    const grade = vibe.grade;
     // Hard cuts between beats keep the edit punchy; only 'fade' scenes dip to black.
     const cut = (scene.transition ?? '').toLowerCase().includes('cut');
     const fades = cut
@@ -820,7 +915,7 @@ export async function assembleVideo(
   }
   if (!endcardDone) {
     const endCardPng = path.join(workDir, 'endcard.png');
-    await renderEndCard(product, config, endCardPng);
+    await renderEndCard(product, config, endCardPng, vibe);
     const endRes = await runFfmpeg([
       '-y',
       '-loop',
@@ -830,7 +925,7 @@ export async function assembleVideo(
       '-i',
       endCardPng,
       '-vf',
-      'scale=1080:1920,fade=t=in:st=0:d=0.3,eq=saturation=1.30:contrast=1.12:brightness=0.012,vignette=PI/5.5,noise=alls=5,format=yuv420p',
+      `scale=1080:1920,fade=t=in:st=0:d=0.3,${vibe.grade},format=yuv420p`,
       '-r',
       String(FPS),
       '-c:v',

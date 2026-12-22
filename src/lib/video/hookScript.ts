@@ -19,11 +19,13 @@ import type { Product } from '../types';
 import { resolveSecret } from '../store';
 
 export interface HookSegment {
-  /** Time window on the 30s timeline, e.g. "0-2". */
+  /** Time window on the shaped timeline, e.g. "0-2". */
   t: string;
   line: string;
   beat: 'hook' | 'loop' | 'tease' | 'proof' | 'escalate' | 'cta' | string;
   direction: string;
+  /** Task-31 sync: 0=hook/loop, 1..5=that product, 6=CTA (video shows what voice says). */
+  product?: number;
 }
 
 export interface HookScript {
@@ -143,56 +145,70 @@ function facts(products: Product[]): string {
 
 // ── The retention prompt (the owner's brief, engineered) ────────────────────
 
-const SYSTEM = `You are India's #1 short-form video SCRIPTWRITER for 90-second YouTube Shorts (9:16). Your obsession: RETENTION. The voice speaks at a NATURAL, clear human pace — never write more than ~230 words total (the speech must FIT comfortably at natural pace; a rushed voice that blurs words is a FAILURE).
+const SYSTEM = `You are India's #1 short-form video SCRIPTWRITER for 58-second YouTube Shorts (9:16). The voice is FAST, punchy, confident — like a stylish friend with taste, never a salesman reading specs.
 
-THE HOOK NEVER STOPS:
-- A NEW curiosity kick lands every 3-4 seconds (22-28 segments over 90s) — a question, a tease, a pattern-interrupt, a mini-cliffhanger, a "wait for it".
-- NOT just the first 5 seconds. THE WHOLE VIDEO IS ONE CONTINUOUS HOOK CHAIN. No filler. No dead air. No "so guys, in this video" intros. Every single line must make the viewer NEED the next second.
-- Lines are SPOKEN and clear (7-14 words each). ~200-230 words total for 90 seconds — natural breathing pace, NO cramming.
-- Structure: 0-4s stop-the-scroll hook → open loops that stack → each product = name tease + ONE real detail + micro-cliffhanger to the next → final 5s = payoff + CTA.
-- Give each line a delivery note (tone: urgent / whispered / excited / friendly / punchy) and a beat tag.
-- Include a "donts" list: what the voiceover must NEVER say.
+THE GOLDEN RULE — SELL THE DREAM, NOT THE PRODUCT:
+"Log products nahi — style, status, profit, life kharidte hain." Nobody buys a phone, shirt, serum, belt or watch out of NEED. They buy who they BECOME with it. So every line sells the OUTCOME: the status, the vibe, the confidence, the head-turns, the glow, the flex, the comfort that changes their day. Specs are only the PROOF that makes the dream believable.
 
-LANGUAGE: natural conversational HINGLISH (Hindi + English mix in Latin letters — the way Indian creators talk), unless told English.
-FACT RULE: use ONLY the real product facts provided. NEVER invent numbers, discounts, warranty, health claims, or ratings.
+STRUCTURE (fast cuts, no dead air):
+- 0-4s: stop-the-scroll hook about STATUS/transformation ("gym me entry maarni hai", "glow game", "level up"), never about the products' features.
+- Then exactly 5 products, EACH with EXACTLY 2 lines (EQUAL time for all — never 3 lines for one and 1 for another): (1) the DREAM line = what it does for their image/life/confidence; (2) the PROOF line = price + rating + at most ONE spec, spoken as the excuse to buy.
+- Close = payoff + CTA: the dream is one click away.
+- A curiosity kick every 2-3 seconds. Lines are short and SPOKEN (6-12 words). ~150-170 words TOTAL (fast speech fills 58 seconds).
+
+LANGUAGE: natural conversational HINGLISH (Hindi + English in Latin letters — how Indian creators talk), unless told English.
+FACT RULE: use ONLY the real product facts provided (price/rating/highlights). NEVER invent numbers, discounts, warranty, or health claims.
 
 Output STRICT JSON only, no prose:
-{"segments":[{"t":"0-4","line":"...","beat":"hook|loop|tease|proof|escalate|cta","direction":"..."}],"donts":["..."]} — t windows ~3-4s each covering 0-90s.`;
+{"segments":[{"t":"0-3","line":"...","beat":"hook|loop|tease|proof|escalate|cta","direction":"...","product":0}],"donts":["..."]} — "product" = 0 for hook/loop lines, 1..5 for that product's lines, 6 for the CTA. t windows ~2-4s each covering 0-58s.`;
 
 function templateHookScript(products: Product[], siteName: string, language: 'en' | 'hi'): HookScript {
-  // NOTE: template line timing is recomputed on the 58s weighted grid below
-  // (see segmentTimeline) — the fixed 2s labels from the 30s era are gone.
-  const p1 = products[0];
-  const last = products[products.length - 1] ?? p1;
+  // Task-31: SELL THE DREAM (style/status/profit), EQUAL 2 lines per product
+  // (dream + proof), fast spoken pace. Timing is recomputed on the 58s grid.
   const priceOf = (p?: Product) => (p?.price?.value ? `${p.price.value}` : '');
+  const proofOf = (p: Product) => {
+    const bits: string[] = [];
+    if (priceOf(p)) bits.push(`sirf ${priceOf(p)} me`);
+    if (p.rating) bits.push(`${p.rating} star rating`);
+    const hl = (p.highlights ?? [])[0];
+    if (hl) bits.push(hl.toLowerCase());
+    return bits.length ? `${bits.join(', ')} — proof khud dekh lo.` : 'detail link me hai — proof khud dekh lo.';
+  };
+  const dreamOf = (p: Product, i: number): string => {
+    const cat = (p.category ?? '').toLowerCase();
+    const name = p.name.split(/\s+/).slice(0, 3).join(' ');
+    const dream =
+      /fashion|shirt|t-?shirt|apparel|jeans|shoes|watch/.test(cat) ? `Style upgrade alert — ye pehn ke entry maaro, log poochenge kahan se liya.`
+      : /beauty|skin|serum|cosmetic|makeup|tint|lotion/.test(cat) ? `Glow game next level — confidence jo chehre pe dikhe.`
+      : /sport|gym|protein|fitness|whey/.test(cat) ? `Gym flex material — mehnat dikhe, result bhi.`
+      : /fragrance|perfume|scent/.test(cat) ? `Signature scent — room me aapki presence yaad rahe.`
+      : /health|care|support|massager|monitor|device/.test(cat) ? `Comfort jo aapki daily life badal de — care ka level up.`
+      : `Level-up pick — iska vibe aapki personality se match karega.`;
+    return `#${i + 1}: ${name} — ${dream}`;
+  };
   const segments: HookSegment[] =
     language === 'hi'
       ? [
-          { t: '0-2', line: 'Ruko! Yeh cheez aapne nahi dekhi.', beat: 'hook', direction: 'urgent, whispered' },
-          { t: '2-4', line: `${products.length} picks hain — last wali sabse khatarnak.`, beat: 'loop', direction: 'punchy' },
-          ...products.slice(0, 5).map((p, i) => ({
-            t: `${4 + i * 4}-${8 + i * 4}`,
-            line: `#${i + 1}: ${p.name.slice(0, 28)}${priceOf(p) ? ` — sirf ${priceOf(p)}` : ''}. Ruko, aur bhi hai…`,
-            beat: i === products.length - 1 ? 'escalate' : 'tease',
-            direction: 'excited, quick',
-          })),
-          { t: '24-27', line: `Ab woh cheez jo aap dhoondh rahe the…`, beat: 'escalate', direction: 'build-up' },
-          { t: '27-30', line: `${siteName} pe abhi — link neeche, SHOP NOW!`, beat: 'cta', direction: 'punchy payoff' },
+          { t: '0-3', line: 'Ruko! Ye 5 cheezein aapki vibe badal dengi.', beat: 'hook', direction: 'urgent, confident' },
+          { t: '3-5', line: 'Status wali feeling — budget me. Dekhte jao.', beat: 'loop', direction: 'punchy' },
+          ...products.slice(0, 5).flatMap((p, i) => [
+            { t: '', line: dreamOf(p, i), beat: 'tease', direction: 'punchy, aspirational' },
+            { t: '', line: proofOf(p), beat: 'proof', direction: 'fast, confident' },
+          ]),
+          { t: '', line: 'Bas ek click door hai ye feeling…', beat: 'escalate', direction: 'build-up' },
+          { t: '', line: `${siteName} pe abhi checkout karo — link neeche!`, beat: 'cta', direction: 'punchy payoff' },
         ]
       : [
-          { t: '0-2', line: 'Wait — you have NOT seen this one.', beat: 'hook', direction: 'urgent, whispered' },
-          { t: '2-4', line: `${products.length} picks — the last one is the craziest.`, beat: 'loop', direction: 'punchy' },
-          ...products.slice(0, 5).map((p, i) => ({
-            t: `${4 + i * 4}-${8 + i * 4}`,
-            line: `#${i + 1}: ${p.name.slice(0, 28)}${priceOf(p) ? ` — just ${priceOf(p)}` : ''}. But wait…`,
-            beat: i === products.length - 1 ? 'escalate' : 'tease',
-            direction: 'excited, quick',
-          })),
-          { t: '24-27', line: `Now, the one you have been waiting for…`, beat: 'escalate', direction: 'build-up' },
-          { t: '27-30', line: `${siteName} — link below. SHOP NOW!`, beat: 'cta', direction: 'punchy payoff' },
+          { t: '0-3', line: 'Stop! These 5 picks will change your vibe.', beat: 'hook', direction: 'urgent, confident' },
+          { t: '3-5', line: 'Status-level feeling, budget price. Watch this.', beat: 'loop', direction: 'punchy' },
+          ...products.slice(0, 5).flatMap((p, i) => [
+            { t: '', line: `#${i + 1}: ${p.name.split(/\s+/).slice(0, 3).join(' ')} — this is the upgrade your look deserves.`, beat: 'tease', direction: 'punchy, aspirational' },
+            { t: '', line: proofOf(p), beat: 'proof', direction: 'fast, confident' },
+          ]),
+          { t: '', line: 'One click away from this feeling…', beat: 'escalate', direction: 'build-up' },
+          { t: '', line: `${siteName} — checkout now, link below!`, beat: 'cta', direction: 'punchy payoff' },
         ];
-  // Retime every line onto the 58s weighted grid (chars/rate — see scriptSync).
-  const grid = segmentTimeline(segments as unknown as ScriptLine[], 90);
+  const grid = segmentTimeline(segments as unknown as ScriptLine[]);
   const timed = segments.map((seg, i) => ({
     ...seg,
     t: `${Math.round(grid[i]?.start ?? 0)}-${Math.round(grid[i]?.end ?? 0)}`,
@@ -200,7 +216,7 @@ function templateHookScript(products: Product[], siteName: string, language: 'en
   return {
     full: timed.map((s) => s.line).join(' '),
     segments: timed,
-    donts: ['no fake discounts or warranties', 'no medical claims', 'no filler intros'],
+    donts: ['no fake discounts or warranties', 'no medical claims', 'no filler intros', 'no spec-dumps — sell the feeling, prove with one fact'],
     language,
     source: 'template',
   };
@@ -214,7 +230,7 @@ export async function generateHookScript(
   opts: { language?: 'en' | 'hi'; durationSec?: number } = {},
 ): Promise<HookScript> {
   const language = opts.language === 'en' ? 'en' : 'hi';
-  const dur = opts.durationSec ?? 90;
+  const dur = opts.durationSec ?? 58; // Task-31: 59s was right; 1+ min rejected
   if (!products.length) return templateHookScript([], siteName, language);
   try {
     const user = [

@@ -71,11 +71,11 @@ function nameBrandWord(name: string): string {
 }
 
 function pickFiveProducts(db: Database, date: string, usedIds: Set<string> = new Set()): Product[] {
-  // OWNER RULE (Task-30): "jo products ki video ban chuki hai unhi ko kyun
-  // cunta hai? Har baar alag" — NEVER re-serve a product whose video is
-  // already made. Queue 1 = never-served products; queue 2 = least-recently
-  // promoted (only if the catalog is exhausted). One product per BRAND always,
-  // one per CATEGORY first.
+  // OWNER RULE (Task-31): "Jo bana tha, wo products kabhi nahi ayega" +
+  // "kitana AGEasy ka products dekhiyega?" — ABSOLUTE rotation:
+  //   Queue 1 = product never served AND brand never served (har din bilkul alag)
+  //   Queue 2 = product never served (brand seen before) — only if Q1 runs out
+  //   Queue 3 = least-recently-served — only when the catalog is exhausted
   const promoCount = (productId: string): number =>
     db.promotions.filter((pr) => pr.productId === productId && pr.status !== 'rejected').length;
   const lastPromo = (productId: string): string =>
@@ -83,8 +83,23 @@ function pickFiveProducts(db: Database, date: string, usedIds: Set<string> = new
       .filter((pr) => pr.productId === productId && pr.status !== 'rejected')
       .sort((a, b) => b.selectionDate.localeCompare(a.selectionDate))[0]?.selectionDate ?? '';
 
-  const freshQueue = db.products.filter((x) => !usedIds.has(x.id));
-  const recycleQueue = db.products
+  const brandKeysOf = (p: Product): string[] => {
+    const b = (p.brand ?? '').toString().toLowerCase().trim();
+    const w = nameBrandWord(p.name);
+    return [b, w].filter(Boolean);
+  };
+  // Served brands = every brand behind an already-made video (AGEasy x4 = ban).
+  const servedBrands = new Set<string>();
+  for (const id of usedIds) {
+    const prod = db.products.find((x) => x.id === id);
+    if (prod) for (const k of brandKeysOf(prod)) servedBrands.add(k);
+  }
+
+  const q1 = db.products.filter(
+    (x) => !usedIds.has(x.id) && brandKeysOf(x).every((k) => !servedBrands.has(k)),
+  );
+  const q2 = db.products.filter((x) => !usedIds.has(x.id) && !q1.includes(x));
+  const q3 = db.products
     .filter((x) => usedIds.has(x.id))
     .sort(
       (a, b) =>
@@ -92,29 +107,21 @@ function pickFiveProducts(db: Database, date: string, usedIds: Set<string> = new
         lastPromo(a.id).localeCompare(lastPromo(b.id)) ||
         a.id.localeCompare(b.id),
     );
-  const queue = [...freshQueue, ...recycleQueue];
 
-  const nameWord = (p: Product): string => nameBrandWord(p.name);
-  const brandOf = (p: Product): string =>
-    (p.brand ?? (nameWord(p) || 'other')).toString().toLowerCase().trim();
   const picks: Product[] = [];
   const brands = new Set<string>();
   const cats = new Set<string>();
-  // Pass 1: one per brand AND one per category. Pass 2: relax category only.
+  // Pass 1: 1 per brand + 1 per category. Pass 2: relax category only.
   for (const relaxCat of [false, true]) {
-    for (const p of queue) {
+    for (const p of [...q1, ...q2, ...q3]) {
       if (picks.length >= PACK_SIZE) break;
       if (picks.some((x) => x.id === p.id)) continue;
-      const b = brandOf(p);
-      const w = nameWord(p);
-      // "alag-alag brand": both the brand field AND the name's first word must
-      // be unseen ("AGEasy Relief" vs "AGEasy" = the same brand).
-      if (brands.has(b) || (w && brands.has(w))) continue;
+      const keys = brandKeysOf(p);
+      if (keys.some((k) => brands.has(k))) continue;
       const c = p.category ?? 'Other';
       if (!relaxCat && cats.has(c)) continue;
       picks.push(p);
-      brands.add(b);
-      if (w) brands.add(w);
+      for (const k of keys) brands.add(k);
       cats.add(c);
     }
   }
@@ -135,7 +142,15 @@ function priceText(p: Product): string {
   return p.price ? `${p.price.value}${p.price.currency ? ` ${p.price.currency}` : ''}` : '';
 }
 
-function buildPackBlueprint(products: Product[], siteName: string, totalSec = 90): VideoBlueprint {
+function buildPackBlueprint(
+  products: Product[],
+  siteName: string,
+  segments?: Array<{ line?: string; beat?: string; product?: number }>,
+  timing?: Array<{ start: number; end: number }>,
+): VideoBlueprint {
+  // Task-31 SYNC ("voice me 3 products bola, video me 2 aur"): scenes come
+  // from the REAL shaped voice timeline — the video shows EXACTLY what the
+  // voice is saying at that second. Every product gets EQUAL scene time.
   const scenes: VideoScene[] = [];
   let id = 0;
   const mk = (
@@ -145,7 +160,7 @@ function buildPackBlueprint(products: Product[], siteName: string, totalSec = 90
     extra?: { productId?: string; titleCard?: boolean; priceText?: string; highlightText?: string; transition?: string },
   ): VideoScene => ({
     id: id++,
-    durationSec,
+    durationSec: Math.max(0.6, Math.round(durationSec * 100) / 100),
     visualDescription: visual,
     cameraAngle: 'eye-level',
     cameraMovement: 'slow push-in',
@@ -161,56 +176,105 @@ function buildPackBlueprint(products: Product[], siteName: string, totalSec = 90
     highlightText: extra?.highlightText,
   });
 
-  // ── Beat-synced shorts pacing (112 BPM → 1 beat = 0.536s) ──────────────────
-  // Task-30: owner — ">1 min, < 2 min, the COMPLETE voice must fit". Target
-  // 90s (the caller may pass the real voice length + end card instead). Beat
-  // budget adapts to `totalSec`; the CTA end card holds 6 beats (3.22s).
-  const B = 60 / 112;
-  const beat = (n: number) => Math.round(B * n * 100) / 100;
-  const totalBeats = Math.round(totalSec / B);
-  const hookB = 10;
-  const nameB = 15;
-  const detailB = Math.max(8, Math.round((totalBeats - 6 - hookB - 5 * nameB) / 5));
-  // Exact price + exact star rating come from the Machiavelli store data
-  // source (storeSync) and show together on every slide ("★ 4.8 • ₹999").
-  // The curation claim is the trust line — verified real buyer reviews (4★+).
-  const hookSub = `${products.length} live picks · curated from verified 4★+ reviews`;
+  const hasTimeline = Boolean(segments?.length && timing?.length === segments?.length);
+  const productOf = (i: number): number => {
+    const seg = segments?.[i];
+    if (seg && typeof seg.product === 'number') return seg.product;
+    // deterministic fallback: match the line's text to the product
+    const line = (seg?.line ?? '').toLowerCase();
+    let best = -1;
+    let hits = 0;
+    products.forEach((p, idx) => {
+      const words = [p.name, p.brand ?? ''].join(' ').toLowerCase().split(/[^a-z0-9]+/).filter((w: string) => w.length >= 4);
+      const h = words.filter((w) => line.includes(w)).length;
+      if (h > hits) { hits = h; best = idx; }
+    });
+    return hits > 0 ? best + 1 : -1;
+  };
 
-  scenes.push(
-    mk(beat(hookB), `Today's 5 Finds`, `Hook title card — bold type on gradient`, {
+  if (hasTimeline && segments && timing) {
+    // Group consecutive segments into per-product windows.
+    const groups: Array<{ prod: number; start: number; end: number; lines: string[]; beats: string[] }> = [];
+    for (let i = 0; i < segments.length; i++) {
+      const prod = productOf(i);
+      const g = groups[groups.length - 1];
+      if (g && g.prod === prod) {
+        g.end = timing[i].end;
+        g.lines.push(segments[i].line ?? '');
+        g.beats.push(segments[i].beat ?? '');
+      } else {
+        groups.push({ prod, start: timing[i].start, end: timing[i].end, lines: [segments[i].line ?? ''], beats: [segments[i].beat ?? ''] });
+      }
+    }
+    groups.forEach((g) => {
+      const dur = g.end - g.start;
+      const priceBadge = (pi: number) => ratingPriceBadge(products[pi - 1]) || '4★+ curated';
+      if (g.prod <= 0 && g.start < 0.5) {
+        // HOOK — title card with the actual spoken hook line.
+        scenes.push(mk(dur, shortName(g.lines[0] ?? "Today's 5 Finds", 46), `Hook title card — bold type on gradient`, {
+          titleCard: true,
+          highlightText: shortName(g.lines[1] ?? `${products.length} live picks · curated from verified 4★+ reviews`, 64),
+          transition: 'fade',
+        }));
+      } else if (g.prod > 0) {
+        const p = products[g.prod - 1];
+        if (!p) return;
+        const sub = dur > 5.5 ? 2 : 1; // long windows get 2 cuts (tagada pacing)
+        for (let k = 0; k < sub; k++) {
+          const half = dur / sub;
+          const line = g.lines[Math.min(k, g.lines.length - 1)] ?? '';
+          const hl = g.lines[Math.min(k + 1, g.lines.length - 1)] ?? '';
+          scenes.push(mk(half, shortName(line || p.name, 46), `Real product photo showcase: ${p.name}`, {
+            productId: p.id,
+            priceText: priceBadge(g.prod),
+            highlightText: k === 0 ? shortName(p.highlights?.[0] ?? hl, 64) || undefined : shortName(hl, 64) || undefined,
+            transition: k === 0 ? 'cut' : 'cut',
+          }));
+        }
+      } else {
+        // trailing loop/escalate line — quick payoff card before the CTA.
+        scenes.push(mk(dur, shortName(g.lines[0] ?? 'Level up.', 46), 'Payoff card — bold type', {
+          titleCard: true,
+          highlightText: shortName(g.lines[g.lines.length - 1] ?? '', 64) || undefined,
+          transition: 'cut',
+        }));
+      }
+    });
+  } else {
+    // Fallback: equal division, still 2 cuts per product.
+    const hookS = 3.6;
+    scenes.push(mk(hookS, "Today's 5 Finds", 'Hook title card — bold type on gradient', {
       titleCard: true,
-      highlightText: hookSub,
+      highlightText: `${products.length} live picks · curated from verified 4★+ reviews`,
       transition: 'fade',
-    }),
-  );
-  products.forEach((p) => {
-    const highlight = (p.highlights?.[0] ?? p.description ?? '').replace(/\s+/g, ' ').trim();
-    scenes.push(
-      mk(beat(nameB), shortName(p.name, 42), `Real product photo showcase: ${p.name}`, {
-        productId: p.id,
-        priceText: ratingPriceBadge(p) || '4★+ curated', // exact "★ 4.8 • ₹999" from the store source
-        transition: 'fade',
-      }),
-      mk(beat(detailB), shortName(p.name, 42), `Real product photo detail: ${p.name}`, {
-        productId: p.id,
-        priceText: ratingPriceBadge(p) || '4★+ curated', // badge on EVERY slide (task 11 #2)
-        highlightText: shortName(highlight, 64) || undefined,
-        transition: 'cut',
-      }),
-    );
-  });
-  // (Loop bridge REMOVED per owner: the video ends on the SHOP NOW CTA card
-  // only — no reprise of "Today's 5 Finds" at the tail. The 2 beats it used to
-  // take now hold the end card, keeping the 30.0s shape exact.)
+    }));
+    const perProduct = Math.max(4, (58 - hookS - 3.22) / Math.max(1, products.length));
+    products.forEach((p) => {
+      const highlight = (p.highlights?.[0] ?? p.description ?? '').replace(/\s+/g, ' ').trim();
+      scenes.push(
+        mk(perProduct / 2, shortName(p.name, 42), `Real product photo showcase: ${p.name}`, {
+          productId: p.id,
+          priceText: ratingPriceBadge(p) || '4★+ curated',
+          transition: 'cut',
+        }),
+        mk(perProduct / 2, shortName(p.name, 42), `Real product photo detail: ${p.name}`, {
+          productId: p.id,
+          priceText: ratingPriceBadge(p) || '4★+ curated',
+          highlightText: shortName(highlight, 64) || undefined,
+          transition: 'cut',
+        }),
+      );
+    });
+  }
 
   const voiceoverScript =
     `Today's five finds from ${siteName}. ` +
-    `Every pick is curated from verified real buyer reviews — four stars and up — so you skip the low-quality and defective stuff. ` +
+    `Every pick is curated from verified real buyer reviews — four stars and up. ` +
     products.map((p) => `${shortName(p.name, 30)}${p.price?.value ? ` at ${p.price.value}` : ''}`).join('. ') +
     `. All live on ${siteName} right now — tap the link and grab yours.`;
 
   return {
-    id: hashId(`pack-bp:${products.map((p) => p.id).join(',')}`),
+    id: hashId(`pack-bp:${products.map((p) => p.id).join(',')}:${scenes.length}`),
     productId: products[0]?.id ?? 'pack',
     style: 'reel',
     totalDurationSec: scenes.reduce((a, s) => a + s.durationSec, 0),
@@ -222,9 +286,6 @@ function buildPackBlueprint(products: Product[], siteName: string, totalSec = 90
   };
 }
 
-/** Beat-grid SFX timeline for the generated track (matches scene boundaries).
- *  Render order = all scenes except the trailing loop-bridge title card, then
- *  the CTA end card, then the bridge. The timeline follows that order. */
 function packSfxTimeline(scenes: VideoScene[], endCardSec: number): Array<{ t: number; type: 'impact' | 'whoosh' | 'pop' | 'riser' }> {
   const ev: Array<{ t: number; type: 'impact' | 'whoosh' | 'pop' | 'riser' }> = [];
   ev.push({ t: 0, type: 'impact' }); // hook sound drop
@@ -256,7 +317,7 @@ async function hookForPack(
   force = false,
 ): Promise<HookScript> {
   if (!force && pack?.hookScript?.full) return pack.hookScript as HookScript;
-  const hook = await generateHookScript(products, siteName, { language: 'hi', durationSec: 30 });
+  const hook = await generateHookScript(products, siteName, { language: 'hi', durationSec: 58 });
   await persistPack((p) => {
     p.hookScript = hook;
   }, date);
@@ -460,6 +521,17 @@ async function generatePackInner(
       await log('pack', `Dirty selection lock (${(pack.productIds ?? []).join(', ').slice(0, 60)}…) — re-picking with strict never-served rotation.`, 'success');
     }
     products = pickFiveProducts(db0, date, everUsed);
+    // APPEND-ONLY history: once a product's video is made it is DONE forever.
+    {
+      const seen = new Set(db0.servedProductIds ?? []);
+      const add = products.map((x) => x.id).filter((id) => !seen.has(id));
+      if (add.length) {
+        await updateDB((d) => {
+          d.servedProductIds = [...(d.servedProductIds ?? []), ...add];
+        });
+        for (const id of add) everUsed.add(id);
+      }
+    }
     if (products.length === 0) {
       await persistPack((p) => {
         p.status = 'failed';
@@ -498,6 +570,7 @@ async function generatePackInner(
   // carry it) and the UI's client-side preview covers review.
   let voiceRel: string | null = pack?.voiceoverRelPath ?? null;
   let shapedVoiceDur = pack?.voiceDurSec ?? 0; // survives to step 4 (video follows the voice)
+  let shapedTimeline: { start: number; end: number }[] = (pack?.scriptTimeline ?? [] as { start: number; end: number }[]);
   // COLD-LAMBDA RESTORE (Task-30 stall fix): the shaped voice lives in
   // Supabase — pull it instead of re-synthesizing on every resume pass. A
   // fresh TTS + shaping ate the WHOLE 300s pass budget each time, so the
@@ -532,6 +605,7 @@ async function generatePackInner(
             voiceDur = shaped.durationSec;
             shapedVoiceDur = voiceDur;
             timeline = shaped.timing.map((t) => ({ start: t.start, end: t.end }));
+            shapedTimeline = timeline;
           } else {
             shapeNote = `fallback: ${shaped.note}`;
           }
@@ -579,19 +653,25 @@ async function generatePackInner(
       p.progress = 'Combined video bana rahe hain (5 products, 9:16 short)…';
     }, date);
     try {
-      // The video FOLLOWS the complete voice (owner: "pura voice aa jae") —
-      // target 90s, extended up to 118s if the voice needs the room, never
-      // under 88s ("1 minute se jada, 2 minute se kam").
+      // Task-31: "Video 59 second me hi sahi tha" — target ~58s total. The
+      // voice is FAST and complete; the video follows it (band 52–65s).
       const hook = await hookForPack(pack, products, db0.website.name || 'our store', date, force);
       const voiceDurStep4 = shapedVoiceDur || pack?.voiceDurSec || 0;
-      const totalSec = Math.min(118, Math.max(88, voiceDurStep4 > 1 ? voiceDurStep4 + 3.22 : 90));
-      const blueprint = buildPackBlueprint(products, db0.website.name || 'our store', totalSec);
+      const totalSec = Math.min(65, Math.max(52, voiceDurStep4 > 1 ? voiceDurStep4 + 3.22 : 58));
+      const segs4 = (hook.segments ?? []) as ScriptLine[];
+      const sTiming =
+        shapedTimeline.length === segs4.length && segs4.length >= 4
+          ? shapedTimeline
+          : segs4.length >= 4
+            ? segmentTimeline(segs4, voiceDurStep4 > 1 ? voiceDurStep4 : totalSec - 3.22)
+            : [];
+      // SYNC: scenes come from the REAL voice timeline — the video shows exactly
+      // what the voice is saying ("voice me 3 bola, video me 2 aur" = impossible).
+      const blueprint = buildPackBlueprint(products, db0.website.name || 'our store', segs4, sTiming);
       const seed = videoSeed(date, ...products.map((x) => x.id));
       const plan = await planForPack(pack, hook, blueprint, products, date, force, seed);
       // SCRIPT-DRIVEN EDIT: the hook script's beats are the master edit map —
       // per-scene cut + camera move + text anim follow what the voice is saying.
-      const segs4 = (hook.segments ?? []) as ScriptLine[];
-      const sTiming = segs4.length >= 4 ? segmentTimeline(segs4, voiceDurStep4 > 1 ? voiceDurStep4 : totalSec - 3.22) : [];
       const sEdits = segs4.length >= 4 ? sceneScriptEdits(blueprint.scenes, segs4, sTiming) : [];
       const sCues = segs4.length >= 4 ? scriptCues(sTiming, segs4) : [];
       // Map every scene to its product's real image (title cards generate their
@@ -818,7 +898,7 @@ export async function getDailyPack(date = todayStr()): Promise<DailyPack | null>
  * carries an older signature is stale and rebuilds automatically (same
  * product selection) on the next trigger.
  */
-export const AUDIO_SIG = 'mia-local+sfx-scriptsync-v6-90s';
+export const AUDIO_SIG = 'mia-local+sfx-scriptsync-v7-58s-fast';
 
 export async function ensureDailyPack(opts: { force?: boolean; date?: string } = {}): Promise<DailyPack> {
   const date = opts.date ?? todayStr();
