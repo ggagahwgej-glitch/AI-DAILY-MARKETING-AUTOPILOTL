@@ -34,7 +34,7 @@ export interface HookSegment {
 // until the script fits. Product proof lines and the CTA are NEVER dropped, so
 // every product keeps its coverage and the voice stays "complete" (it reads
 // whatever final script remains, in full).
-function enforceWordBudget(segments: HookSegment[], maxWords = 195): HookSegment[] {
+function enforceWordBudget(segments: HookSegment[], maxWords = 213): HookSegment[] {
   const words = (segs: HookSegment[]) =>
     segs.reduce((n, x) => n + x.line.trim().split(/\s+/).filter(Boolean).length, 0);
   if (words(segments) <= maxWords) return segments;
