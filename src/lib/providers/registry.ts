@@ -17,6 +17,25 @@ import type { ProviderInfo } from '../types';
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const PROVIDERS: ProviderInfo[] = [
+  // ── Voice ──────────────────────────────────────────────────────────────────
+  {
+    id: 'elevenlabs-voice',
+    name: 'ElevenLabs (premium human voice)',
+    category: 'voice',
+    website: 'https://elevenlabs.io/',
+    docs: 'https://elevenlabs.io/docs/api-reference/text-to-speech/convert',
+    requiresKey: true,
+    keyEnv: ['ELEVENLABS_API_KEY'],
+    accessNotes:
+      'Owner-requested premium human voice ("Eleven lab jesa"). Free tier ~10 min/month, paid tiers for more. Paste the API key here — it is stored in our Supabase secret store and never shown. Optional ELEVENLABS_VOICE_ID to pick any voice (default: Rachel, human female); ELEVENLABS_MODEL (default eleven_multilingual_v2 — speaks Hinglish).',
+    cost: 'free-tier',
+    watermark: 'No watermark on audio',
+    resolutionLimits: 'N/A (audio)',
+    commercialUse: 'Per ElevenLabs plan terms',
+    rateLimits: 'Free tier: ~10k credits/month (~10 min audio); paid tiers scale up',
+    strengths: ['human', 'expressive', 'multilingual', 'hinglish'],
+  },
+
   // ── Text / Reasoning (captions + the AI brains) ────────────────────────────
   {
     id: 'gemini-text',

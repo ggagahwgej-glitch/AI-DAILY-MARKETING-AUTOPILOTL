@@ -181,7 +181,7 @@ THE GOLDEN RULE — SELL THE DREAM, NOT THE PRODUCT:
 
 STRUCTURE (fast cuts, no dead air):
 - 0-4s: stop-the-scroll hook about STATUS/transformation ("gym me entry maarni hai", "glow game", "level up"), never about the products' features.
-- Then EVERY listed product in the EXACT order given (product 1 first!), EACH with EXACTLY 3 lines (EQUAL time for all — never more for one and fewer for another): (1) the DREAM line = what it does for their image/life/status; (2) the LIFESTYLE line = where/how it upgrades their day; (3) the PROOF line = price + rating + at most ONE spec, the excuse to buy. Tag every segment with its product number (1..N).
+- Then EVERY listed product in the EXACT order given (product 1 first!), and START each product block with a clear spoken hand-off line the LISTENER hears (e.g. "Ab baari hai…", "Dusra number pe…", "Aur last me…") so they always know which product is being shown. EACH product gets EXACTLY 3 lines (EQUAL time for all — never more for one and fewer for another): (1) the DREAM line = what it does for their image/life/status; (2) the LIFESTYLE line = where/how it upgrades their day; (3) the PROOF line = price + rating + at most ONE spec, the excuse to buy. Tag every segment with its product number (1..N).
 - Close = payoff + CTA: the dream is one click away.
 - A curiosity kick every 2-3 seconds. Lines are short and SPOKEN (6-12 words). TOTAL 170-190 words — COUNT THEM; under 150 or over 200 gets rejected.
 

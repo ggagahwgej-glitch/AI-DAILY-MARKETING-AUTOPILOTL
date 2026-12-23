@@ -259,7 +259,14 @@ export async function shapeVoiceToScript(
       worst = Math.min(worst, tempo);
       best = Math.max(best, tempo);
       const speech = natural[i] / tempo;
-      const eff = speech + 0.07; // tight breath between lines
+      // Task-34: HEARABLE section breaks. At every section change (product
+      // tag change: intro → product 1 → … → CTA) the voice takes a real beat
+      // (0.75s) so the LISTENER hears where one section ends and the next
+      // begins — within a section lines stay tight (0.07s breath).
+      const prod = (segments[i] as { product?: number }).product ?? 0;
+      const prevProd = i > 0 ? ((segments[i - 1] as { product?: number }).product ?? 0) : -99;
+      const gap = i > 0 && prod !== prevProd ? 0.75 : 0.07;
+      const eff = speech + gap;
       effWindows.push(eff);
       timing.push({
         start: Math.round(t2 * 1000) / 1000,

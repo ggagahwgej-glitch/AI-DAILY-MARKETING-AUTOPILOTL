@@ -109,6 +109,38 @@ async function geminiKey(): Promise<string | null> {
   return (await resolveSecret('GEMINI_API_KEY')) ?? (await resolveSecret('GOOGLE_API_KEY'));
 }
 
+// ── ElevenLabs (owner: "Eleven lab jesa human nahi ho sakta kya?") ──────────
+// The premium human engine. The key is PASTED in the Providers page
+// (ELEVENLABS_API_KEY — stored in our Supabase secret store, never in code);
+// optional ELEVENLABS_VOICE_ID / ELEVENLABS_MODEL overrides.
+
+async function elevenKey(): Promise<string | null> {
+  return (await resolveSecret('ELEVENLABS_API_KEY')) ?? process.env.ELEVENLABS_API_KEY ?? null;
+}
+
+const ELEVEN_VOICE_DEFAULT = '21m00Tcm4TlvDq8ikWAM'; // Rachel — premade human female
+
+async function elevenTtsPcm(text: string): Promise<Buffer> {
+  const key = await elevenKey();
+  if (!key) throw new Error('no ELEVENLABS_API_KEY');
+  const voiceId =
+    (await resolveSecret('ELEVENLABS_VOICE_ID')) || process.env.ELEVENLABS_VOICE_ID || ELEVEN_VOICE_DEFAULT;
+  const model = process.env.ELEVENLABS_MODEL || 'eleven_multilingual_v2'; // Hinglish-capable
+  const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}?output_format=pcm_24000`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'xi-api-key': key },
+    body: JSON.stringify({
+      text,
+      model_id: model,
+      voice_settings: { stability: 0.45, similarity_boost: 0.8, style: 0.35, use_speaker_boost: true },
+    }),
+  });
+  if (!res.ok) throw new Error(`ElevenLabs ${res.status}: ${(await res.text()).slice(0, 160)}`);
+  const ab = await res.arrayBuffer();
+  if (ab.byteLength < 480) throw new Error('ElevenLabs returned empty audio');
+  return Buffer.from(ab); // raw 24 kHz mono s16le PCM — the stitching format
+}
+
 async function geminiTtsPcm(text: string): Promise<Buffer> {
   const key = await geminiKey();
   if (!key) throw new Error('no GEMINI_API_KEY');
@@ -317,6 +349,20 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
   if (!text) throw new Error('empty voiceover script');
   shieldProcess();
   const causes: string[] = [];
+
+  // 0-ELEVEN) ElevenLabs — the owner's explicit pick ("Eleven lab jesa
+  //    human"). Premium human voice; the key is pasted in the Providers page.
+  //    Section rhythm + pacing shaping still apply on top.
+  if (!opts.only || opts.only === 'eleven') {
+    if (await elevenKey()) {
+      try {
+        const pcm = await withDeadline(synthPcmSegmented(text, (seg) => elevenTtsPcm(seg)), 90000, 'elevenlabs');
+        return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'elevenlabs (human premium)', voice: 'ElevenLabs', causes };
+      } catch (err) {
+        causes.push(`elevenlabs: ${(err as Error)?.message ?? err}`);
+      }
+    }
+  }
 
   // 0-GEMINI) When a free Gemini API key exists, Gemini TTS LEADS in every
   //    language — its human tone (pauses, breaths, expression) is the quality
