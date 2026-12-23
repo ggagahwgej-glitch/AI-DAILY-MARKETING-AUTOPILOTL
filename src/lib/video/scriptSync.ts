@@ -237,14 +237,15 @@ export async function shapeVoiceToScript(
       natural.push(Math.max(0.3, e - s));
     }
 
-    // ── Task-31 FAST pacing ────────────────────────────────────────────────
-    // The owner rejected slow speech ("speed bohot slow hai. 1.5 bhi slow
-    // hai"): every line is sped UP to a brisk punchy tempo (clamp 1.35–1.7),
-    // NEVER slowed below 1.2. Lines pack tightly (tiny breath gaps) — dead air
-    // was half of why the old voice dragged. The video follows the voice.
+    // ── Task-35 NATURAL human pace ─────────────────────────────────────────
+    // The owner: "bohot fast bolta hai… jisse slow bhi na bole jada fast bhi
+    // nahi. normal insaan jesa bole". The VOICE speaks at a real person's
+    // pace (target 1.06x, band 0.95–1.18 — the old 1.35–1.9 chipmunk is
+    // DEAD) and the VIDEO follows the voice length, not the reverse.
+    // Section pauses (0.75s) + breath gaps stay.
     const naturalTotal = natural.reduce((a, b) => a + b, 0) || 1;
-    const targetSpeech = Math.min(55, Math.max(42, SCRIPT_TOTAL_SEC - 5.2)); // ~54s speech on the 59s grid
-    const globalTempo = Math.min(1.9, Math.max(1.2, naturalTotal / targetSpeech)); // over-long scripts speed up further to hold the 58s grid
+    const targetSpeech = 55; // aim ~55s speech → ~58-59s video with the endcard
+    const globalTempo = Math.min(1.18, Math.max(0.95, naturalTotal / targetSpeech));
     const pieces: string[] = [];
     const effWindows: number[] = [];
     const timing: LineTiming[] = [];
@@ -255,7 +256,7 @@ export async function shapeVoiceToScript(
       const sT = i === 0 ? 0 : splits[i - 1];
       const eT = i === segments.length - 1 ? D : splits[i];
       const rate = rateForLine(segments[i].direction ?? '', segments[i].beat ?? '');
-      const tempo = Math.min(1.9, Math.max(1.35, (globalTempo * rate) / 1.12)); // FAST floor 1.35 — ceiling rises only when the script overruns the 58s grid
+      const tempo = Math.min(1.18, Math.max(0.95, globalTempo * rate)); // natural human band; `rate` keeps each line's expressiveness
       worst = Math.min(worst, tempo);
       best = Math.max(best, tempo);
       const speech = natural[i] / tempo;
@@ -298,7 +299,7 @@ export async function shapeVoiceToScript(
       timing,
       shaped: true,
       durationSec: Math.round(finalDur * 10) / 10,
-      note: `${segments.length} lines FAST punchy pace · complete voice ${finalDur.toFixed(1)}s (tempo ${worst.toFixed(2)}–${best.toFixed(2)}x)`,
+      note: `${segments.length} lines · natural human pace · complete voice ${finalDur.toFixed(1)}s (tempo ${worst.toFixed(2)}–${best.toFixed(2)}x)`,
     };
   } finally {
     await fs.rm(work, { recursive: true, force: true }).catch(() => undefined);

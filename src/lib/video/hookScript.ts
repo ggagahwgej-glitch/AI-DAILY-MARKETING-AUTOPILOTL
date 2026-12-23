@@ -34,7 +34,7 @@ export interface HookSegment {
 // until the script fits. Product proof lines and the CTA are NEVER dropped, so
 // every product keeps its coverage and the voice stays "complete" (it reads
 // whatever final script remains, in full).
-function enforceWordBudget(segments: HookSegment[], maxWords = 213): HookSegment[] {
+function enforceWordBudget(segments: HookSegment[], maxWords = 150): HookSegment[] {
   const words = (segs: HookSegment[]) =>
     segs.reduce((n, x) => n + x.line.trim().split(/\s+/).filter(Boolean).length, 0);
   if (words(segments) <= maxWords) return segments;
@@ -183,7 +183,7 @@ STRUCTURE (fast cuts, no dead air):
 - 0-4s: stop-the-scroll hook about STATUS/transformation ("gym me entry maarni hai", "glow game", "level up"), never about the products' features.
 - Then EVERY listed product in the EXACT order given (product 1 first!), and START each product block with a clear spoken hand-off line the LISTENER hears (e.g. "Ab baari hai…", "Dusra number pe…", "Aur last me…") so they always know which product is being shown. EACH product gets EXACTLY 3 lines (EQUAL time for all — never more for one and fewer for another): (1) the DREAM line = what it does for their image/life/status; (2) the LIFESTYLE line = where/how it upgrades their day; (3) the PROOF line = price + rating + at most ONE spec, the excuse to buy. Tag every segment with its product number (1..N).
 - Close = payoff + CTA: the dream is one click away.
-- A curiosity kick every 2-3 seconds. Lines are short and SPOKEN (6-12 words). TOTAL 170-190 words — COUNT THEM; under 150 or over 200 gets rejected.
+- The voice speaks at a NORMAL human pace (like a friend talking — NOT rushed, NOT slow). So write SHORT SPOKEN lines (6-10 words): 12-15 lines, TOTAL ~130-145 words — COUNT THEM. The video will follow the voice length.
 
 LANGUAGE: natural conversational HINGLISH (Hindi + English in Latin letters — how Indian creators talk), unless told English.
 FACT RULE: use ONLY the real product facts provided (price/rating/highlights). NEVER invent numbers, discounts, warranty, or health claims.

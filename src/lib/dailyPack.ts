@@ -712,7 +712,7 @@ async function generatePackInner(
       // voice is FAST and complete; the video follows it (band 52–65s).
       const hook = await hookForPack(pack, products, db0.website.name || 'our store', date, force);
       const voiceDurStep4 = shapedVoiceDur || pack?.voiceDurSec || 0;
-      const totalSec = Math.min(65, Math.max(52, voiceDurStep4 > 1 ? voiceDurStep4 + 3.22 : 58));
+      const totalSec = Math.min(80, Math.max(48, voiceDurStep4 > 1 ? voiceDurStep4 + 3.22 : 58)); // Task-35: VIDEO FOLLOWS THE VOICE (+3.22s endcard)
       const segs4 = (hook.segments ?? []) as ScriptLine[];
       const sTiming =
         shapedTimeline.length === segs4.length && segs4.length >= 4
