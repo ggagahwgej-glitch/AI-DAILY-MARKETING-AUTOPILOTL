@@ -889,7 +889,7 @@ export async function assembleVideo(
         kind: 'endcard',
         durationSec: endDur,
         title: 'Shop Now',
-        sub: `${config.name || 'Machiavelli'} · 5 live picks · verified 4★+`,
+        sub: `${config.name || 'Machiavelli'} · 3 live picks · verified 4★+`,
         badge: '★ 4+ · Curated picks',
         url: siteUrl,
         credit: opts.endCardCredit ?? undefined,
@@ -942,30 +942,12 @@ export async function assembleVideo(
   }
   sceneFiles.push(endOut);
 
-  // ── Concatenate scene clips ────────────────────────────────────────────────
-  const listPath = path.join(workDir, 'concat.txt');
-  await fs.writeFile(listPath, sceneFiles.map((f) => `file '${f}'`).join('\n'), 'utf-8');
-  const silent = path.join(workDir, 'silent.mp4');
-  const concatRes = await runFfmpeg([
-    '-y',
-    '-f',
-    'concat',
-    '-safe',
-    '0',
-    '-i',
-    listPath,
-    '-c',
-    'copy',
-    silent,
-  ]);
-  if (concatRes.code !== 0) throw new Error(`FFmpeg concat failed: ${concatRes.stderr.slice(-400)}`);
-  logLines.push(`concatenated ${sceneFiles.length} clips`);
-
-  // ── Audio mix + optional burned subtitles ──────────────────────────────────
-  // Audio inputs resolve against the DATA ROOT (not VIDEO_DIR): the voice
-  // lives at data/audio/... while videos render from data/videos/... — joining
-  // VIDEO_DIR + 'audio/...' looked in data/videos/audio/... and silently found
-  // nothing (the video shipped with a digital-silence track; mixCheck -91dB).
+  // ── Task-33: FIVE SECTION CLIPS (owner's architecture) ─────────────────────
+  // A = intro, B/C/D = one product each, E = outro + end card. Every section
+  // becomes its OWN clip carrying its OWN audio slice — product N's clip can
+  // only ever show product N while its voice plays — then the five clips are
+  // concatenated into the final video. Sync across sections is structural:
+  // impossible to show product 3 while the voice talks about product 2.
   const resolveDataPath = (rel: string) => (path.isAbsolute(rel) ? rel : path.join(DATA_DIR, rel));
   const voiceAbs = opts.voiceoverRelPath ? resolveDataPath(opts.voiceoverRelPath) : null;
   const musicAbs = opts.musicRelPath ? resolveDataPath(opts.musicRelPath) : null;
@@ -973,48 +955,96 @@ export async function assembleVideo(
   const hasMusic = musicAbs ? await fileExists(musicAbs) : false;
 
   const finalPath = path.join(workDir, 'final.mp4');
-  const args: string[] = ['-y', '-i', silent];
-  if (hasVoice) args.push('-i', voiceAbs!);
-  if (hasMusic) args.push('-i', musicAbs!);
-
-  const filters: string[] = [];
-  const mixParts: string[] = [];
   // Real assembled length = exact scene beats + the CTA end card.
   const totalSec = blueprint.scenes.reduce((s, sc) => s + Math.max(0.5, sc.durationSec), 0) + endDur;
   const fadeStart = Math.max(0, totalSec - 0.3); // tiny tail fade — the beat must stay on-grid for loops
-  if (hasVoice && hasMusic) {
-    // Voice rides above the bed; sidechain ducking drops the music while the
-    // voice speaks (the professional "audio ducking" move). Voice-only gets the
-    // 200ms headroom delay — the MUSIC stays locked at t=0 so beats sync with cuts.
-    filters.push(`[${1}:a]aresample=44100,volume=1.7,adelay=200|200[vo]`);
-    filters.push(`[${2}:a]aresample=44100,volume=0.30[mu]`);
-    filters.push(`[mu][vo]sidechaincompress=threshold=0.06:ratio=10:attack=25:release=350[mud]`);
-    filters.push(`[vo][mud]amix=inputs=2:duration=first:dropout_transition=3[aout]`);
-    mixParts.push('[aout]');
-  } else if (hasVoice) {
-    filters.push(`[${1}:a]aresample=44100,volume=1.7,apad,adelay=200|200[aout]`);
-    mixParts.push('[aout]');
-  } else if (hasMusic) {
-    filters.push(`[${1}:a]aresample=44100,volume=0.30,afade=t=out:st=${fadeStart.toFixed(2)}:d=0.3[aout]`);
-    mixParts.push('[aout]');
-  } else {
-    filters.push(`anullsrc=channel_layout=stereo:sample_rate=44100[si]`);
+
+  // Full mixed audio (voice + optional ducked bed) built ONCE, then sliced per
+  // section at exact video-time boundaries. The old 200ms voice delay is GONE:
+  // the voice starts at t=0, locked to the scene windows (Task-33 "perfect
+  // timing"). Audio inputs resolve against the DATA ROOT (not VIDEO_DIR).
+  const mixWav = path.join(workDir, 'mix_full.wav');
+  {
+    const mArgs: string[] = ['-y'];
+    if (hasVoice) mArgs.push('-i', voiceAbs!);
+    if (hasMusic) mArgs.push('-i', musicAbs!);
+    const filters: string[] = [];
+    const mixParts: string[] = [];
+    if (hasVoice && hasMusic) {
+      // Voice rides above the bed; sidechain ducking drops the bed under speech.
+      filters.push(`[0:a]aresample=44100,volume=1.7[vo]`);
+      filters.push(`[1:a]aresample=44100,volume=0.30[mu]`);
+      filters.push(`[mu][vo]sidechaincompress=threshold=0.06:ratio=10:attack=25:release=350[mud]`);
+      filters.push(`[vo][mud]amix=inputs=2:duration=first:dropout_transition=3[aout]`);
+      mixParts.push('[aout]');
+    } else if (hasVoice) {
+      filters.push(`[0:a]aresample=44100,volume=1.7,apad[aout]`);
+      mixParts.push('[aout]');
+    } else if (hasMusic) {
+      filters.push(`[0:a]aresample=44100,volume=0.30,afade=t=out:st=${fadeStart.toFixed(2)}:d=0.3[aout]`);
+      mixParts.push('[aout]');
+    }
+    if (mixParts.length > 0) {
+      mArgs.push('-filter_complex', filters.join(';'), '-map', '[aout]');
+    } else {
+      mArgs.push('-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100');
+    }
+    mArgs.push('-t', totalSec.toFixed(3), '-ar', '44100', '-ac', '2', mixWav);
+    const mixRes = await runFfmpeg(mArgs);
+    if (mixRes.code !== 0) throw new Error(`FFmpeg audio mix failed: ${mixRes.stderr.slice(-400)}`);
+    logLines.push(hasVoice ? 'voice mixed (full track)' : hasMusic ? 'bed mixed (full track)' : 'silent audio built');
   }
 
-  // Scene text is already composited per-scene via canvas overlays. ffmpeg-static
-  // has NO drawtext filter (live-verified), so there is no final burn-in pass —
-  // the video stream is copied and only audio is mixed: near-instant.
-  args.push('-filter_complex', filters.join(';'));
-  args.push('-map', '0:v');
-  if (mixParts.length > 0) args.push('-map', '[aout]');
-  else args.push('-map', '[si]');
-  // -shortest on EVERY path: apad'd voice or a longer music bed must never
-  // stretch the output past the video length.
-  args.push('-shortest', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', finalPath);
+  // Clip durations + section tags (scenes in order; the end card joins E).
+  const clipDurs: number[] = blueprint.scenes.map((sc) => Math.max(0.5, sc.durationSec));
+  clipDurs.push(endDur);
+  const sectionOf: number[] = blueprint.scenes.map((sc) => (sc as { section?: number }).section ?? 4);
+  sectionOf.push(4);
+  // Group CONSECUTIVE clips per section (sections are contiguous by design).
+  const secGroups: Array<{ sec: number; idxs: number[] }> = [];
+  sceneFiles.forEach((_, i) => {
+    const sec = sectionOf[i] ?? 4;
+    const g = secGroups[secGroups.length - 1];
+    if (g && g.sec === sec) g.idxs.push(i);
+    else secGroups.push({ sec, idxs: [i] });
+  });
 
-  const finalRes = await runFfmpeg(args);
-  if (finalRes.code !== 0) throw new Error(`FFmpeg final render failed: ${finalRes.stderr.slice(-600)}`);
-  logLines.push(hasVoice ? 'voiceover mixed' : hasMusic ? 'music mixed' : 'silent track added');
+  const secClips: string[] = [];
+  let audioT = 0;
+  for (const grp of secGroups) {
+    const dur = grp.idxs.reduce((s, i) => s + (clipDurs[i] ?? 0), 0);
+    // 1) this section's silent video = only ITS clips
+    const gList = path.join(workDir, `concat_sec${grp.sec}.txt`);
+    await fs.writeFile(gList, grp.idxs.map((i) => `file '${sceneFiles[i]}'`).join('\n'), 'utf-8');
+    const gSilent = path.join(workDir, `sec${grp.sec}_silent.mp4`);
+    const cRes = await runFfmpeg(['-y', '-f', 'concat', '-safe', '0', '-i', gList, '-c', 'copy', gSilent]);
+    if (cRes.code !== 0) throw new Error(`FFmpeg section ${grp.sec} concat failed: ${cRes.stderr.slice(-300)}`);
+    // 2) mux with THIS section's slice of the mixed audio — its own voice.
+    const gOut = path.join(workDir, `sec${grp.sec}.mp4`);
+    const mRes = await runFfmpeg([
+      '-y', '-i', gSilent,
+      '-ss', audioT.toFixed(3), '-t', dur.toFixed(3), '-i', mixWav,
+      '-map', '0:v', '-map', '1:a',
+      '-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k', '-ar', '44100',
+      gOut,
+    ]);
+    if (mRes.code !== 0) throw new Error(`FFmpeg section ${grp.sec} mux failed: ${mRes.stderr.slice(-300)}`);
+    secClips.push(gOut);
+    audioT += dur;
+    logLines.push(`section ${grp.sec}: ${grp.idxs.length} clip(s), ${dur.toFixed(2)}s with voice`);
+  }
+
+  // 3) join the section clips into the full video (re-encode = safe timestamps).
+  const finalList = path.join(workDir, 'final_concat.txt');
+  await fs.writeFile(finalList, secClips.map((f) => `file '${f}'`).join('\n'), 'utf-8');
+  const finalRes = await runFfmpeg([
+    '-y', '-f', 'concat', '-safe', '0', '-i', finalList,
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20',
+    '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart',
+    finalPath,
+  ]);
+  if (finalRes.code !== 0) throw new Error(`FFmpeg final concat failed: ${finalRes.stderr.slice(-600)}`);
+  logLines.push(`joined ${secClips.length} section clips into final video`);
 
   const stat = await fs.stat(finalPath);
   // Scene clips are trimmed by the fade-overlap margin (XF) before concatenation

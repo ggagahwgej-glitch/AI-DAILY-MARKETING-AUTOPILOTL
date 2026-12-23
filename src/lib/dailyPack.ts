@@ -194,8 +194,9 @@ function buildPackBlueprint(
     durationSec: number,
     overlay: string,
     visual: string,
-    extra?: { productId?: string; titleCard?: boolean; priceText?: string; highlightText?: string; transition?: string },
+    extra?: { productId?: string; titleCard?: boolean; priceText?: string; highlightText?: string; transition?: string; section?: number },
   ): VideoScene => ({
+    section: extra?.section,
     id: id++,
     durationSec: Math.max(0.6, Math.round(durationSec * 100) / 100),
     visualDescription: visual,
@@ -214,17 +215,16 @@ function buildPackBlueprint(
   });
 
   const hasTimeline = Boolean(segments?.length && timing?.length === segments?.length);
-  // Task-32 sync rule (owner): "Jab voice me 1st product bolega toh first hi
-  // dekhate rehna hai. Jab tak 2nd wala na bole." The DISPLAY follows the
-  // VOICE: (1) if the spoken line names a product, that product IS the scene
-  // (ground truth — beats any index tag); (2) a nameless line (price/rating
-  // continuation) HOLDS the current product — the screen never jumps to the
-  // next product before the voice names it; (3) the AI's numeric tag only
-  // opens a NEW block when the line is a nameless lead-in.
-  const nameMatchOf = (i: number): number => {
+  // Task-33: the script's own `product` tags ARE the section truth — each
+  // section becomes its own clip (intro / product 1 / product 2 / product 3 /
+  // outro), so a line tagged 2 always plays over product 2's visuals. The
+  // earlier name-matching "hold" override scrambled this (product 2's lines
+  // played over product 3's scenes) — removed. Name matching remains only as
+  // the fallback for untagged lines.
+  const productOf = (i: number): number => {
     const seg = segments?.[i];
+    if (seg && typeof seg.product === 'number' && seg.product > 0) return seg.product;
     const line = (seg?.line ?? '').toLowerCase();
-    if (!line) return -1;
     let best = -1;
     let hits = 0;
     products.forEach((p, idx) => {
@@ -232,22 +232,7 @@ function buildPackBlueprint(
       const h = words.filter((w) => line.includes(w)).length;
       if (h > hits) { hits = h; best = idx; }
     });
-    return hits > 0 ? best + 1 : -1;
-  };
-  const productOf = (i: number): number => {
-    const seg = segments?.[i];
-    const named = nameMatchOf(i);
-    if (named > 0) return named; // voice named it → show it
-    const prev = i > 0 ? productOf(i - 1) : -1;
-    const tag = seg && typeof seg.product === 'number' ? seg.product : -1;
-    if (prev > 0 && tag > 0 && tag !== prev) {
-      // nameless line that claims a DIFFERENT product: only switch when the
-      // NEXT line names that product (true block opener), else HOLD.
-      const nextNamed = i + 1 < (segments?.length ?? 0) ? nameMatchOf(i + 1) : -1;
-      if (nextNamed === tag) return tag;
-      return prev; // hold — "jab tak 2nd wala na bole"
-    }
-    return tag > 0 ? tag : prev;
+    return hits > 0 ? best + 1 : (seg && typeof seg.product === 'number' ? seg.product : -1);
   };
 
   if (hasTimeline && segments && timing) {
@@ -273,6 +258,7 @@ function buildPackBlueprint(
           titleCard: true,
           highlightText: shortName(g.lines[1] ?? `${products.length} live picks · curated from verified 4★+ reviews`, 64),
           transition: 'fade',
+          section: 0,
         }));
       } else if (g.prod > 0 && g.prod <= products.length) {
         const p = products[g.prod - 1];
@@ -287,6 +273,7 @@ function buildPackBlueprint(
             priceText: priceBadge(g.prod),
             highlightText: k === 0 ? shortName(p.highlights?.[0] ?? hl, 64) || undefined : shortName(hl, 64) || undefined,
             transition: k === 0 ? 'cut' : 'cut',
+            section: g.prod, // section B/C/D = product 1/2/3 — its own clip
           }));
         }
       } else {
@@ -299,6 +286,7 @@ function buildPackBlueprint(
             titleCard: true,
             highlightText: k === chunks - 1 ? shortName(g.lines[g.lines.length - 1] ?? '', 64) || undefined : undefined,
             transition: 'cut',
+            section: 4, // section E = outro
           }));
         }
       }
@@ -310,31 +298,34 @@ function buildPackBlueprint(
       titleCard: true,
       highlightText: `${products.length} live picks · curated from verified 4★+ reviews`,
       transition: 'fade',
+      section: 0,
     }));
     const perProduct = Math.max(4, (58 - hookS - 3.22) / Math.max(1, products.length));
-    products.forEach((p) => {
+    products.forEach((p, pi) => {
       const highlight = (p.highlights?.[0] ?? p.description ?? '').replace(/\s+/g, ' ').trim();
       scenes.push(
         mk(perProduct / 2, shortName(p.name, 42), `Real product photo showcase: ${p.name}`, {
           productId: p.id,
           priceText: ratingPriceBadge(p) || '4★+ curated',
           transition: 'cut',
+          section: pi + 1,
         }),
         mk(perProduct / 2, shortName(p.name, 42), `Real product photo detail: ${p.name}`, {
           productId: p.id,
           priceText: ratingPriceBadge(p) || '4★+ curated',
           highlightText: shortName(highlight, 64) || undefined,
           transition: 'cut',
+          section: pi + 1,
         }),
       );
     });
   }
 
   const voiceoverScript =
-    `Today's five finds from ${siteName}. ` +
+    `Today's ${products.length} finds from ${siteName}. ` +
     `Every pick is curated from verified real buyer reviews — four stars and up. ` +
     products.map((p) => `${shortName(p.name, 30)}${p.price?.value ? ` at ${p.price.value}` : ''}`).join('. ') +
-    `. All live on ${siteName} right now — tap the link and grab yours.`;
+    `. All live on ${siteName} right now — grab yours.`;
 
   return {
     id: hashId(`pack-bp:${products.map((p) => p.id).join(',')}:${scenes.length}`),

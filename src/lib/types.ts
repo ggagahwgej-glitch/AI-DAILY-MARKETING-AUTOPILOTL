@@ -452,6 +452,8 @@ export interface VideoScene {
   transition: string;
   /** Pack videos: which product this shot belongs to (drives image overrides). */
   productId?: string;
+  /** Task-33 five-section clip architecture: 0=intro(A) 1..3=product(B..D) 4=outro(E). */
+  section?: number;
   /** Canvas-rendered title/outro card instead of a product photo. */
   titleCard?: boolean;
   /** Price chip text for the overlay (verbatim, only when listed). */
