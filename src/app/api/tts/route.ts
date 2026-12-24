@@ -68,12 +68,13 @@ export async function GET(req: NextRequest) {
           all_special_ids?: number[];
         };
         const enc = tok(phonemes, { truncation: true });
-        const ids = Array.from((enc.input_ids as unknown as { data: ArrayLike<number> }).data ?? (enc.input_ids as unknown as number[]));
+        const rawIds = Array.from((enc.input_ids as unknown as { data: ArrayLike<number> }).data ?? (enc.input_ids as unknown as number[]));
+        const ids = rawIds.map((v) => Number(v)); // BigInt-safe
         // per-character id lookup — reveals exactly which chars the vocab rejects
         const charReport = [...phonemes].map((ch) => {
           try {
             const r = tok(ch, { truncation: false }) as unknown as { input_ids: { data: ArrayLike<number> } };
-            const arr = Array.from(r.input_ids.data ?? []);
+            const arr = Array.from(r.input_ids.data ?? []).map((v) => Number(v)); // BigInt-safe
             return { ch, cp: 'U+' + ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0'), ids: arr };
           } catch {
             return { ch, cp: 'U+' + ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0'), ids: [-1] };
