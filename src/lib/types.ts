@@ -496,6 +496,10 @@ export interface DailyPack {
   videoRelPath: string | null;
   /** Audio-content signature — a pack whose video predates an audio policy change (e.g. "no music") is stale and rebuilds automatically. */
   audioSig?: string;
+  /** Task-41k: signature of the voiceover file itself — set the moment the
+   *  voiceover is (re)generated so later resume passes do NOT re-synthesize
+   *  it (each re-synth ate 60-90s of the 300s budget and starved assembly). */
+  voiceAudioSig?: string;
   /** Task-28: how the voiceover was shaped to the script (line-by-line pacing). */
   voiceShape?: string;
   /** Task-36: WHICH engine actually spoke (elevenlabs / gemini-tts / speechify / local-core …). */

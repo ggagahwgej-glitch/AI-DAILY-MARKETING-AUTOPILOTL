@@ -363,6 +363,25 @@ function packSfxTimeline(scenes: VideoScene[], endCardSec: number): Array<{ t: n
 
 // ── AI brains: Hook Script Writer + Edit Director (persisted per pack) ──────
 
+/** Task-41k — does the existing hook script actually describe TODAY'S
+ *  products? The script writer always speaks each product's price ("sirf 663
+ *  rupees", "7,587 rupees me…") — so if every product's price digits appear
+ *  in the script, it matches; if even one is missing, the script is about
+ *  OTHER products and must be rewritten. Products without a price are skipped
+ *  (nothing deterministic to test). */
+function scriptMatchesProducts(hookScript: { full?: string } | null | undefined, products: Product[]): boolean {
+  const full = (hookScript?.full ?? '').replace(/[^0-9]/g, '');
+  if (!full) return false;
+  let tested = 0;
+  for (const prod of products) {
+    const digits = String(prod.price?.value ?? '').replace(/[^0-9]/g, '');
+    if (!digits || digits.length < 2) continue;
+    tested++;
+    if (!full.includes(digits)) return false;
+  }
+  return tested > 0;
+}
+
 async function hookForPack(
   pack: { hookScript?: DailyPack['hookScript'] } | null | undefined,
   products: Product[],
@@ -379,7 +398,20 @@ async function hookForPack(
   // rebuilds what's missing/stale). A new script is generated only when none
   // exists for the day.
   void force;
-  if (pack?.hookScript?.full) return pack.hookScript as HookScript;
+  // Task-41k: the script is the SCENE CACHE'S KEY — keep it across force/
+  // resume passes so scene clips survive (they are content-addressed on the
+  // script's scene texts). BUT it must be REWRITTEN when the product selection
+  // itself changed (a brand-new store product unlocked a re-pick) OR when the
+  // existing script talks about DIFFERENT products than today's selection —
+  // otherwise the voice says "slim fit shirt, 663 rupees" while the video
+  // shows a foundation ("voice me 3 bola, video me 2 aur" — the owner's #1
+  // hated bug). Price-digit matching is the deterministic test.
+  if (pack?.hookScript?.full && scriptMatchesProducts(pack.hookScript, products)) {
+    return pack.hookScript as HookScript;
+  }
+  if (pack?.hookScript?.full) {
+    await log('pack', 'Script talked about different products than today\'s selection — rewriting the hook script for the current products.', 'warn');
+  }
   const hook = await generateHookScript(products, siteName, { language: 'hi', durationSec: 58 });
   await persistPack((p) => {
     p.hookScript = hook;
@@ -396,12 +428,16 @@ async function planForPack(
   date: string,
   force = false,
   seed = 0,
+  planStale = false,
 ): Promise<EditPlan> {
   // Task-41k — same rule as hookForPack: the edit plan is part of the video's
   // scene map — reuse it on force so the render cache keeps its keys. Fresh
   // plan only when none exists.
   void force;
-  if (pack?.editPlan?.scenes?.length) return pack.editPlan as EditPlan;
+  // Task-41k: same rule as hookForPack — the plan follows the script; a
+  // stale plan for old products must regenerate, otherwise reuse keeps the
+  // scene cache keys stable.
+  if (pack?.editPlan?.scenes?.length && !planStale) return pack.editPlan as EditPlan;
   const plan = await generateEditPlan(hook.full, blueprint.scenes, products, seed);
   await persistPack((p) => {
     p.editPlan = plan;
@@ -654,7 +690,7 @@ async function generatePackInner(
   // Task-41k — a VOICE ENGINE upgrade (AUDIO_SIG bump, e.g. MIA v9 LOUD)
   // must refresh the video's voiceover too — otherwise future marketing videos
   // kept the OLD quiet voice forever. Computed BEFORE the voiceover decision.
-  const staleVoiceAudio = (pack?.audioSig ?? '') !== AUDIO_SIG;
+  const staleVoiceAudio = (pack?.voiceAudioSig ?? pack?.audioSig ?? '') !== AUDIO_SIG;
   if (force || rePicked || staleVoiceAudio || !voiceRel || !(await fileExists(absOf(voiceRel)))) {
     voiceRel = null;
     try {
@@ -698,6 +734,7 @@ async function generatePackInner(
       await persistPack((p) => {
         p.voiceShape = shapeNote;
         p.voiceDurSec = voiceDur || undefined;
+        p.voiceAudioSig = AUDIO_SIG; // Task-41k: voiceover built under this audio policy — never re-synthesize it on resume
         p.voiceEngine = vp.engine;
         p.voiceCauses = (vp.causes ?? []).slice(0, 6);
         p.scriptTimeline = timeline.length ? timeline : undefined;
@@ -743,7 +780,7 @@ async function generatePackInner(
       // what the voice is saying ("voice me 3 bola, video me 2 aur" = impossible).
       const blueprint = buildPackBlueprint(products, db0.website.name || 'our store', segs4, sTiming);
       const seed = videoSeed(date, ...products.map((x) => x.id));
-      const plan = await planForPack(pack, hook, blueprint, products, date, force, seed);
+      const plan = await planForPack(pack, hook, blueprint, products, date, force, seed, rePicked);
       // SCRIPT-DRIVEN EDIT: the hook script's beats are the master edit map —
       // per-scene cut + camera move + text anim follow what the voice is saying.
       const sEdits = segs4.length >= 4 ? sceneScriptEdits(blueprint.scenes, segs4, sTiming) : [];
@@ -986,7 +1023,7 @@ export async function ensureDailyPack(opts: { force?: boolean; date?: string } =
     const stale =
       existing?.status === 'generating' &&
       existing.heartbeatAt !== undefined &&
-      (!existing.heartbeatAt || Date.now() - Date.parse(existing.heartbeatAt) > 100_000);
+      (!existing.heartbeatAt || Date.now() - Date.parse(existing.heartbeatAt) > 240_000); // Task-41k: scene-8 render + assembly can go 100s+ without a heartbeat — 240s = truly dead
     if (stale) {
       await persistPack((p) => {
         p.progress = 'Pichla run interrupt hua tha — resume kar rahe hain…';
@@ -1000,7 +1037,7 @@ export async function ensureDailyPack(opts: { force?: boolean; date?: string } =
       existing?.status === 'generating' &&
       !stale &&
       existing.heartbeatAt &&
-      Date.now() - Date.parse(existing.heartbeatAt) < 100_000
+      Date.now() - Date.parse(existing.heartbeatAt) < 240_000
     ) {
       return existing;
     }
