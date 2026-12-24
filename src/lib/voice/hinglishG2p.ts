@@ -22,6 +22,10 @@
 
 // ── Roman → Devanagari dictionary (the Hinglish our scripts actually use) ──
 const HINDI_DEVANAGARI: Record<string, string> = {
+  // Task-41: nasalized 'hoon/hun' MUST be हूँ (hũ) — plain transliteration gave
+  // 'हून' (hˈuːn) which sounds broken to the owner ("bol dun...gi" → "hu")
+  hoon: 'हूँ', hun: 'हूँ', hu: 'हूँ',
+  dungi: 'दूँगी', doge: 'दोगे',
   // helpers / verbs
   hai: 'है', hain: 'हैं', ho: 'हो', hoga: 'होगा', hogi: 'होगी', honge: 'होंगे',
   tha: 'था', thi: 'थी', raha: 'रहा', rahe: 'रहे', rahi: 'रही',
@@ -460,6 +464,7 @@ const ENGLISH_STOPWORDS = new Set([
   'go', 'get', 'give', 'take', 'make', 'see', 'look', 'feel', 'keep', 'let',
   'go', 'come', 'run', 'play', 'watch', 'read', 'use', 'try', 'need', 'want',
   'zero', 'solo', 'auto', 'logo', 'demo', 'promo', 'piano', 'casino', 'bravo',
+  'hello', 'hey', 'hi', 'mia', 'ai', 'voice',
   'is', 'are', 'was', 'were', 'will', 'would', 'can', 'could', 'should', 'must',
   'do', 'does', 'did', 'have', 'has', 'had', 'this', 'that', 'it', 'its',
 ]);

@@ -92,7 +92,7 @@ export interface MiaEngine {
   generate_from_ids: (input_ids: unknown, opts: { voice: string; speed: number }) => Promise<{ audio: Float32Array; sampling_rate: number }>;
 }
 
-async function loadEngine(): Promise<MiaEngine> {
+export async function loadEngine(): Promise<MiaEngine> {
   if (!ttsPromise) {
     ttsPromise = (async () => {
       patchVoiceLoading();

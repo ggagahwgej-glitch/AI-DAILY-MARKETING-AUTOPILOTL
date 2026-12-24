@@ -53,7 +53,35 @@ export async function GET(req: NextRequest) {
     try {
       const { hinglishToPhonemes } = await import('@/lib/voice/hinglishG2p');
       const sample = text.trim() || 'Glow game level up karna hai kya? Pehle number pe, yeh lipstick, ekdum badhiya glow, bilkul asli paisa vasool.';
-      return NextResponse.json({ ok: true, text: sample, phonemes: await hinglishToPhonemes(sample) });
+      const phonemes = await hinglishToPhonemes(sample);
+      // Task-41 deep diagnostic (?g2ptest=2): show EXACTLY what Kokoro's
+      // tokenizer does to our phoneme string — token ids, decoded-back text,
+      // and any character that maps to UNK (a dropped/mangled char is what
+      // makes the model stutter mid-word).
+      if (req.nextUrl.searchParams.get('g2ptest') === '2') {
+        const { loadEngine } = await import('@/lib/voice/local');
+        const engine = await loadEngine();
+        const tok = engine.tokenizer as unknown as {
+          (s: string, o?: Record<string, unknown>): { input_ids: { data: ArrayLike<number> | number[] } };
+          model?: { tokens_to_ids?: (t: string[]) => number[] };
+          unk_token_id?: number;
+          all_special_ids?: number[];
+        };
+        const enc = tok(phonemes, { truncation: true });
+        const ids = Array.from((enc.input_ids as unknown as { data: ArrayLike<number> }).data ?? (enc.input_ids as unknown as number[]));
+        // per-character id lookup — reveals exactly which chars the vocab rejects
+        const charReport = [...phonemes].map((ch) => {
+          try {
+            const r = tok(ch, { truncation: false }) as unknown as { input_ids: { data: ArrayLike<number> } };
+            const arr = Array.from(r.input_ids.data ?? []);
+            return { ch, cp: 'U+' + ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0'), ids: arr };
+          } catch {
+            return { ch, cp: 'U+' + ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0'), ids: [-1] };
+          }
+        });
+        return NextResponse.json({ ok: true, text: sample, phonemes, ids, unk: tok.unk_token_id ?? null, special: tok.all_special_ids ?? null, charReport });
+      }
+      return NextResponse.json({ ok: true, text: sample, phonemes });
     } catch (err) {
       return NextResponse.json({ ok: false, error: String((err as Error)?.message ?? err), stack: String((err as Error)?.stack ?? '').slice(0, 1200) });
     }
