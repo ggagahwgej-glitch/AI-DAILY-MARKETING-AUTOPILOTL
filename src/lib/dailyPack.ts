@@ -370,7 +370,16 @@ async function hookForPack(
   date: string,
   force = false,
 ): Promise<HookScript> {
-  if (!force && pack?.hookScript?.full) return pack.hookScript as HookScript;
+  // Task-41k (owner: "Esai ache se theek karo. Taki baad me marking videos
+  // bane toh koi bhi problems na ho") — THE FORCE-STALL BUG IS DEAD. Force used
+  // to write a BRAND-NEW hook script every time -> every scene's text changed ->
+  // every scene clip's content-addressed key changed -> ALL scenes re-rendered
+  // from zero -> the 300s lambda budget died at "scene 8/10" on EVERY force.
+  // The script is the SCENE CACHE'S KEY — once written, it STAYS (force only
+  // rebuilds what's missing/stale). A new script is generated only when none
+  // exists for the day.
+  void force;
+  if (pack?.hookScript?.full) return pack.hookScript as HookScript;
   const hook = await generateHookScript(products, siteName, { language: 'hi', durationSec: 58 });
   await persistPack((p) => {
     p.hookScript = hook;
@@ -388,7 +397,11 @@ async function planForPack(
   force = false,
   seed = 0,
 ): Promise<EditPlan> {
-  if (!force && pack?.editPlan?.scenes?.length) return pack.editPlan as EditPlan;
+  // Task-41k — same rule as hookForPack: the edit plan is part of the video's
+  // scene map — reuse it on force so the render cache keeps its keys. Fresh
+  // plan only when none exists.
+  void force;
+  if (pack?.editPlan?.scenes?.length) return pack.editPlan as EditPlan;
   const plan = await generateEditPlan(hook.full, blueprint.scenes, products, seed);
   await persistPack((p) => {
     p.editPlan = plan;
@@ -638,7 +651,11 @@ async function generatePackInner(
       /* not in storage — regenerate below */
     }
   }
-  if (force || rePicked || !voiceRel || !(await fileExists(absOf(voiceRel)))) {
+  // Task-41k — a VOICE ENGINE upgrade (AUDIO_SIG bump, e.g. MIA v9 LOUD)
+  // must refresh the video's voiceover too — otherwise future marketing videos
+  // kept the OLD quiet voice forever. Computed BEFORE the voiceover decision.
+  const staleVoiceAudio = (pack?.audioSig ?? '') !== AUDIO_SIG;
+  if (force || rePicked || staleVoiceAudio || !voiceRel || !(await fileExists(absOf(voiceRel)))) {
     voiceRel = null;
     try {
       const blueprint0 = buildPackBlueprint(products, db0.website.name || 'our store');
