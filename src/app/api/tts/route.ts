@@ -49,6 +49,41 @@ export async function GET(req: NextRequest) {
   }
   // Task-40 diagnostic: return OUR bilingual G2P's phoneme string for the
   // text — hard proof the native-Hindi G2P is live in production.
+  // Task-41e: ?stockstat=1 — run kokoro-js's OWN stock generate() path
+  // (English phonemizer -> tokenizer -> model) on a pure-English sentence and
+  // return the SAME audio stats. If stock English is ALSO broken, the model/
+  // inference itself is the problem, not our G2P.
+  if (req.nextUrl.searchParams.get('stockstat')) {
+    try {
+      const { loadEngine } = await import('@/lib/voice/local');
+      const engine = await loadEngine() as unknown as {
+        generate: (t: string, o: Record<string, unknown>) => Promise<{ audio: Float32Array; sampling_rate: number }>;
+      };
+      const text = (req.nextUrl.searchParams.get('text') ?? 'Hello there! This is a simple English test of the voice engine. It should sound smooth and natural.').slice(0, 2000);
+      const voice = req.nextUrl.searchParams.get('voice') ?? 'af_heart';
+      const t0 = Date.now();
+      const audio = await engine.generate(text, { voice, speed: 1 });
+      const pcm = Buffer.alloc(audio.audio.length * 2);
+      for (let i = 0; i < audio.audio.length; i++) {
+        const v = Math.max(-1, Math.min(1, audio.audio[i]));
+        pcm.writeInt16LE(v < 0 ? Math.round(v * 32768) : Math.round(v * 32767), i * 2);
+      }
+      const n = pcm.length / 2; const sr = 24000;
+      const frame = Math.round(sr * 0.02);
+      const silences: number[] = []; let run = 0; let sumSq = 0; let maxAbs = 0;
+      for (let i = 0; i + 1 < n * 2; i += 2) { const v = pcm.readInt16LE(i) / 32768; sumSq += v * v; const a = Math.abs(v); if (a > maxAbs) maxAbs = a; }
+      for (let f = 0; f + frame <= n; f += frame) {
+        let e = 0;
+        for (let i = f; i < f + frame; i++) { const v = pcm.readInt16LE(i * 2) / 32768; e += v * v; }
+        if (Math.sqrt(e / frame) < 0.012) { run += 20; } else { if (run >= 120) silences.push(run); run = 0; }
+      }
+      if (run >= 120) silences.push(run);
+      const dur = n / sr;
+      return NextResponse.json({ ok: true, path: 'STOCK generate()', voice, ms: Date.now() - t0, text, durationSec: Math.round(dur * 100) / 100, rms: Math.round(Math.sqrt(sumSq / Math.max(1, n)) * 1000) / 1000, peak: Math.round(maxAbs * 1000) / 1000, longSilences: silences, silenceCount: silences.length, speechRatio: Math.round((1 - silences.reduce((a, b) => a + b, 0) / 1000 / dur) * 100) / 100 });
+    } catch (err) {
+      return NextResponse.json({ ok: false, error: String((err as Error)?.message ?? err) });
+    }
+  }
   // Task-41d: ?vocabtest=1 — fetch the ORIGINAL Kokoro config.json (which
   // carries the TRUE training vocab) from HF and compare it, character by
   // character, with what OUR tokenizer produces. A mismatch = wrong token ids
