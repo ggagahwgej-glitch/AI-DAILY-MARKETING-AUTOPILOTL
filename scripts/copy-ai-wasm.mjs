@@ -10,11 +10,21 @@
  *      deterministically on every build. af_bella stays as the safe fallback.
  *      postbuild-ai.mjs copies every voice into .next/server/voices/.
  */
-import { copyFileSync, mkdirSync, readdirSync, existsSync, statSync, readFileSync, writeFileSync } from 'fs';
+import { copyFileSync, mkdirSync, readdirSync, existsSync, statSync, readFileSync, writeFileSync, rmSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+
+// Task-40: Vercel restores the previous build's webpack cache — but the
+// espeak-ng.js patch above modifies the file IN PLACE, so the restored cache
+// still believes the OLD (unpatched) compiled module is valid and ships the
+// broken chunk to the lambda ("a is not a function" during G2P init). Delete
+// the webpack cache on every build so the patched blob is compiled fresh.
+try {
+  rmSync(join(root, '.next', 'cache'), { recursive: true, force: true });
+  console.log('prepare-ai-runtime: .next/cache cleared (fresh webpack compile of patched espeak)');
+} catch { /* nothing cached */ }
 
 // 1) ORT wasm -> public/ai
 const src = join(root, 'node_modules', 'onnxruntime-web', 'dist');
