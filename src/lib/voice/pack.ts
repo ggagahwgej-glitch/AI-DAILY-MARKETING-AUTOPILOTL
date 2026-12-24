@@ -406,11 +406,37 @@ async function googleTranslatePcm(text: string, lang: 'hi' | 'en'): Promise<Buff
 // ── Prosody: sentence-wise synthesis with natural breaths ──────────────────
 
 export function splitSentences(script: string): string[] {
-  return script
+  // Task-40 (owner: "Energy hai hi nahi") — prosody units get SMALLER: split
+  // at sentence ends AND at commas/dashes when the clause is long, so every
+  // phrase gets its own pitch contour and the delivery sounds LIVE, not read.
+  const sentences = script
     .replace(/\s+/g, ' ')
     .split(/(?<=[.!?…])\s+/)
     .map((s) => s.trim())
     .filter(Boolean);
+  const out: string[] = [];
+  for (const s of sentences) {
+    const words = s.split(/\s+/).length;
+    if (words >= 9) {
+      // long sentence — breathe it into clauses at , / — / ;
+      const clauses = s
+        .split(/(?<=[,;])\s+|\s+[—–-]\s+/)
+        .map((c) => c.trim())
+        .filter(Boolean);
+      let buf = '';
+      for (const c of clauses) {
+        buf = buf ? `${buf} ${c}` : c;
+        if (buf.split(/\s+/).length >= 3 || /[.!?…]$/.test(c)) {
+          out.push(buf);
+          buf = '';
+        }
+      }
+      if (buf) out.push(buf);
+    } else {
+      out.push(s);
+    }
+  }
+  return out.length ? out : sentences;
 }
 
 /**
@@ -451,15 +477,16 @@ function breathPcm(ms: number): Buffer {
  *  script has a gentle natural arc (higher at the start, settled at the end). */
 function prosodyFor(sentence: string, i: number, total: number): { pitch: number; gain: number } {
   const s = sentence.trim();
-  // Task-38 "SURILI" tuning (owner: "Ladki ki surili awaaz honi chahiye"):
-  // a bright base lift (+2.5% — younger, sweeter timbre), WIDER melodic
-  // variation (±2.1%) so the melody of the voice is actually heard, a gentler
-  // overall arc, livelier questions and brighter punch lines.
-  const micro = 1.025 + (((i * 37) % 7) - 3) * 0.007; // never two sentences alike — melodic, not flat
-  const arc = 1 - 0.004 * (i / Math.max(1, total - 1)); // gentle descent like real speech
-  if (/\?\s*$/.test(s)) return { pitch: micro * arc + 0.045, gain: 1.07 }; // question — clear sweet rise
-  if (/!\s*$/.test(s)) return { pitch: micro * arc + 0.028, gain: 1.14 }; // punch line — bright energy
-  return { pitch: micro * arc, gain: 1.02 }; // statement — warm, natural settle
+  // Task-40 ENERGY tuning (owner: "Energy hai hi nahi… surili awaaz"):
+  // brighter base lift (+2.8% — young sweet timbre), WIDER melodic variation
+  // (±2.8%) so the melody is clearly heard, a livelier arc, questions rise
+  // more, punch lines hit harder, and the opening line has extra spark.
+  const micro = 1.028 + (((i * 41) % 9) - 4) * 0.007; // never two phrases alike — melodic, alive
+  const arc = 1 - 0.003 * (i / Math.max(1, total - 1));
+  const spark = i === 0 ? 0.012 : 0; // hook line — instant energy
+  if (/\?\s*$/.test(s)) return { pitch: micro * arc + 0.05 + spark, gain: 1.1 }; // question — clear sweet rise
+  if (/!\s*$/.test(s)) return { pitch: micro * arc + 0.032 + spark, gain: 1.18 }; // punch line — bright energy
+  return { pitch: micro * arc + spark, gain: 1.05 + (i === 0 ? 0.03 : 0) }; // statement — warm, lively
 }
 
 /** Apply a sentence's prosody: pitch WITHOUT tempo change (asetrate+atempo),
@@ -558,234 +585,43 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
   if (!text) throw new Error('empty voiceover script');
   shieldProcess();
   const causes: string[] = [];
-  // When the MIA neural core is quota-dead for today, EVERY later Gemini call
-  // in this run is skipped — one call per pack, never burn the daily bucket.
-  let geminiQuotaDead = false;
 
-  // 0-MIA) MIA VOICE ENGINE v3 — the INDIAN LADKI voice (Task-39). The owner
-  //    heard our Kokoro core and was exact: "Energy hai hi nahi… saans ki
-  //    awaaz na aaye… videshi hindi bol raha hai… hindi perfectly Indian jesa
-  //    bole, English word ekdum badhiya". Kokoro is an ENGLISH-G2P engine — it
-  //    physically cannot pronounce Hindi natively. So OUR engine's leading
-  //    core is the one neural voice that truly OWNS Indian Hindi: Gemini TTS
-  //    (the owner's OWN key, pasted in the Providers page), steered by OUR
-  //    Hinglish style directive (native Indian Hindi + perfect English,
-  //    bright energetic young woman) and finished by OUR studio chain. The
-  //    Kokoro af_mia core stays as the OFFLINE fallback below.
-  if (!opts.only || opts.only === 'mia') {
-    if (await geminiKey()) {
-      try {
-        const voice = opts.voiceOverride || process.env.MIA_GEMINI_VOICE || 'Zephyr';
-        const pcm = await withDeadline(geminiTtsPcm(text, voice, HINGLISH_STYLE), 90000, 'mia-gemini-core');
-        return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'MIA v3 (Indian ladki — energetic Hinglish)', voice, causes };
-      } catch (err) {
-        const msg = (err as Error)?.message ?? String(err);
-        causes.push(`mia-gemini-core: ${msg}`);
-        if (/quota|limit exceeded/i.test(msg)) geminiQuotaDead = true;
-      }
-    }
+  // ── Task-39b/40 — OWNER MANDATE: "Mene bola tha humare voice ko unse behtar
+  //    banao. UN jesa banao. But tum toh unke copy ya unka hi use pe lage rahe
+  //    aur bekar me hi kota use kar rahe ho jinka koi meaning hi nahi hai."
+  //    The daily voice is OUR OWN ENGINE ONLY — MIA BILINGUAL VOICE ENGINE v4:
+  //    Kokoro-82M neural core + OUR bilingual G2P (native Indian Hindi via
+  //    eSpeak 'hi' + perfect English via 'en-us' + Roman→Devanagari dictionary
+  //    & transliterator) + OUR prosody engine + OUR studio polish. NO Gemini,
+  //    NO ElevenLabs, NO Speechify, NO Edge, NO Google — zero external calls,
+  //    zero quota. Audition voices: ?engine=local&voice=af_mia | hf_beta |
+  //    hf_alpha | af_heart | af_nicole | af_sky.
+  if (opts.only && !['local', 'mia'].includes(opts.only)) {
+    throw new Error(`engine '${opts.only}' is DISABLED by owner mandate (Task-39b): our own voice engine only — no external voices, no quota. Use ?engine=local&voice=… to audition OUR voices.`);
   }
 
-  // 0) MIA LOCAL CORE — OUR OWN voice, BUILT (Task-37). The owner was clear:
-  //    "Mene voice use karane nahi bola. Humare voice ko unke jesa hi ekdum
-  //    realistic aur badhiya banao jese unhonne banaya hai. Use karna aur
-  //    banana. Dono me bohot farak hai." — so the DAILY voice is OUR engine
-  //    (Kokoro-82M neural core + our own PROSODY ENGINE: real inhale breaths,
-  //    per-sentence pitch contours, dynamic emphasis, natural rhythm) — this
-  //    is us BUILDING a realistic human voice, not renting someone else's.
-  //    The network voices below are EMERGENCY fallbacks only — used solely
-  //    when our own engine cannot synthesize at all.
-  if (!opts.only || opts.only === 'local') {
-    try {
-      const speeds = [1.02, 1.0, 1.01, 0.99, 1.0];
-      const pcm = await withDeadline(
-        synthPcmSegmented(text, (seg, i) => synthesizeLocalPcm(seg, speeds[i % speeds.length], opts.voiceOverride).then((o) => o.pcm)),
-        180000,
-        'mia-local-core',
-      );
-      return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'local-core (MIA surili voice — prosody v2)', voice: opts.voiceOverride || MIA_LOCAL.voice, causes };
-    } catch (err) {
-      const msg = `local-core: ${(err as Error)?.message ?? err}`;
-      if (opts.only === 'local') throw new Error(msg);
-      causes.push(msg);
-    }
+  try {
+    // Wider micro speed variation — never two phrases at the same pace (energy).
+    const speeds = [1.03, 1.0, 1.015, 0.99, 1.01, 0.985];
+    const pcm = await withDeadline(
+      synthPcmSegmented(text, (seg, i) => synthesizeLocalPcm(seg, speeds[i % speeds.length], opts.voiceOverride).then((o) => o.pcm)),
+      180000,
+      'mia-bilingual-v4',
+    );
+    return {
+      audio: await polishPcmToMp3(pcm),
+      ext: 'mp3',
+      engine: 'local-core (MIA bilingual v4 — native Indian Hindi + perfect English)',
+      voice: opts.voiceOverride || MIA_LOCAL.voice,
+      causes,
+    };
+  } catch (err) {
+    const msg = `local-core: ${(err as Error)?.message ?? err}`;
+    causes.push(msg);
+    // The owner prefers a voiceless video over anyone else's voice — and our
+    // own engine never silently swaps to an external service.
+    throw new Error(`MIA bilingual engine failed — ${msg}`);
   }
-
-  // 0-ELEVEN) EMERGENCY fallback — ElevenLabs — the owner's explicit pick ("Eleven lab jesa
-  //    human"). Premium human voice; the key is pasted in the Providers page.
-  //    Section rhythm + pacing shaping still apply on top.
-  if (!opts.only || opts.only === 'eleven') {
-    if (await elevenKey()) {
-      try {
-        // ONE whole-text call — the owner flagged ElevenLabs' monthly LIMIT,
-        // so we never burn credits sentence-by-sentence; ElevenLabs' own
-        // sentence prosody is more human than stitched segments anyway.
-        const pcm = await withDeadline(elevenTtsPcm(text), 120000, 'elevenlabs');
-        return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'elevenlabs (emergency fallback)', voice: 'ElevenLabs', causes };
-      } catch (err) {
-        causes.push(`elevenlabs: ${(err as Error)?.message ?? err}`);
-      }
-    }
-  }
-
-  // 0-GEMINI) When a free Gemini API key exists, Gemini TTS LEADS in every
-  //    language — its human tone (pauses, breaths, expression) is the quality
-  //    bar the owner named ("Gemini AI jesa… 99% human"). The style directive
-  //    below steers it to warm conversation. Free tier, key from
-  //    aistudio.google.com.
-  if (!geminiQuotaDead && (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || (await geminiKey()))) {
-    if (!opts.only || opts.only === 'gemini') {
-      try {
-        // One whole-text call — quota-friendly + Gemini's native sentence
-        // prosody (owner: ElevenLabs has a limit, so every human engine call
-        // counts).
-        const pcm = await withDeadline(geminiTtsPcm(text), 60000, 'gemini-tts');
-        return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'gemini-tts (emergency fallback)', voice: VOICE_PACK.geminiVoice, causes };
-      } catch (err) {
-        causes.push(`gemini: ${(err as Error)?.message ?? err}`);
-      }
-    }
-  }
-
-  // 0-SPEECHIFY) Speechify — the owner's second premium key ("SPEECHIFY_API_KEY
-  //    bhi lagana chahta hu"). When ElevenLabs' limit dies AND Gemini's quota
-  //    is out, the voice STILL stays human — Simba multilingual speaks Hinglish.
-  if (!opts.only || opts.only === 'speechify') {
-    if (await speechifyKey()) {
-      try {
-        const pcm = await withDeadline(speechifyTtsPcm(text), 120000, 'speechify');
-        return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'speechify (emergency fallback)', voice: 'Speechify', causes };
-      } catch (err) {
-        causes.push(`speechify: ${(err as Error)?.message ?? err}`);
-      }
-    }
-  }
-
-  // 0-HI) HINDI — real Hindi diction first. The local core phonemizes Hindi
-  //    with English G2P ("British accent jesa" — owner), so Hindi text gets
-  //    native Hindi human voices first: hi-IN-SwaraNeural (Edge neural), then
-  //    Google Translate TTS Hindi (the gTTS engine — natural Hindi female,
-  //    keyless). The local core stays as the LAST resort only.
-  if (opts.language === 'hi') {
-    const rates = ['+2%', '+0%', '+1%', '+0%', '-1%'];
-    if (!opts.only || opts.only === 'edge') {
-      try {
-        const pcm = await withDeadline(
-          synthPcmSegmented(text, (seg, i) => edgeTtsPcm(seg, 'hi-IN-SwaraNeural', rates[i % rates.length])),
-          40000,
-          'edge-hindi',
-        );
-        return {
-          audio: await polishPcmToMp3(pcm),
-          ext: 'mp3',
-          engine: 'edge-hindi (human neural)',
-          voice: 'hi-IN-SwaraNeural',
-          causes,
-        };
-      } catch (err) {
-        causes.push(`edge-hindi: ${(err as Error)?.message ?? err}`);
-      }
-    }
-    if (!opts.only || opts.only === 'google') {
-      try {
-        const pcm = await withDeadline(
-          synthPcmSegmented(text, (seg) => googleTranslatePcm(seg, 'hi')),
-          45000,
-          'google-hindi',
-        );
-        return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'google-hindi (human)', voice: 'Google hi-IN', causes };
-      } catch (err) {
-        causes.push(`google-hindi: ${(err as Error)?.message ?? err}`);
-      }
-    }
-    // fall through — the chain below runs as the LAST resort (local core etc.)
-  }
-
-
-  // 1) Gemini TTS — the premium engine when the key exists. ONE whole-text call
-  //    (sentence-wise calls burned the whole 10/day bucket in a single run —
-  //    the owner's daily voice must never pay that price) and skipped entirely
-  //    when the MIA core already reported the quota dead today.
-  if (!geminiQuotaDead && (!opts.only || opts.only === 'gemini')) {
-    if (await geminiKey()) {
-      try {
-        const pcm = await withDeadline(geminiTtsPcm(text), 60000, 'gemini-tts');
-        return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'gemini-tts', voice: VOICE_PACK.geminiVoice, causes };
-      } catch (err) {
-        causes.push(`gemini: ${(err as Error)?.message ?? err}`);
-      }
-    }
-  }
-
-  // 2) Google Translate TTS (gTTS) — natural Google voices, keyless, with the
-  //    same breath-gap stitching + studio polish.
-  if (!opts.only || opts.only === 'google') {
-    try {
-      const pcm = await withDeadline(
-        synthPcmSegmented(text, (seg) => googleTranslatePcm(seg, 'en')),
-        45000,
-        'google-en',
-      );
-      return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'google-en (human)', voice: 'Google en', causes };
-    } catch (err) {
-      causes.push(`google-en: ${(err as Error)?.message ?? err}`);
-    }
-  }
-
-  // 3) StreamElements Polly (Raveena, en-IN female) — plain HTTPS, the
-  //    dependable floor that works from every network. Real female speech
-  //    (never a local synth), run through the same studio polish. Leads the
-  //    keyless engines because Edge's WebSocket is unreliable from serverless.
-  if (!opts.only || opts.only === 'polly') {
-    try {
-      const mp3 = await withDeadline(synthWhole(text, (script) => streamelementsMp3(script)), 30000, 'streamelements');
-      return { audio: await polishMp3ToMp3(mp3), ext: 'mp3', engine: 'streamelements-polly', voice: VOICE_PACK.streamelementsVoice, causes };
-    } catch (err) {
-      const msg = `polly: ${(err as Error)?.message ?? err}`;
-      if (opts.only === 'polly') throw new Error(msg);
-      causes.push(msg);
-    }
-  }
-
-  // 3) Edge neural — female voices only, in order. Tiny per-sentence rate
-  //    variation (±2%) for natural prosody; no male fallback ever. Raw PCM
-  //    feeds the polish chain best; high-bitrate mp3 is the second try.
-  if (!opts.only || opts.only === 'edge') {
-    let lastErr: Error | null = null;
-    for (const voice of VOICE_PACK.edgeVoices) {
-      const rates = ['+2%', '+0%', '+1%', '+0%', '-1%'];
-      try {
-        const pcm = await withDeadline(
-          synthPcmSegmented(text, (seg, i) => edgeTtsPcm(seg, voice, rates[i % rates.length])),
-          40000,
-          `edge-pcm ${voice}`,
-        );
-        return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'edge-neural-pcm', voice, causes };
-      } catch (err) {
-        lastErr = err as Error;
-      }
-      try {
-        const mp3 = await withDeadline(
-          synthWhole(text, (script) => edgeTtsPcm(script, voice, '+0%', 'audio-24khz-96kbitrate-mono-mp3')),
-          25000,
-          `edge-mp3 ${voice}`,
-        );
-        return { audio: await polishMp3ToMp3(mp3), ext: 'mp3', engine: 'edge-neural-mp3', voice, causes };
-      } catch (err) {
-        lastErr = err as Error;
-      }
-    }
-    if (lastErr) {
-      const msg = `edge: ${lastErr.message}`;
-      if (opts.only === 'edge') throw new Error(msg);
-      causes.push(msg);
-    }
-  }
-
-  if (opts.only) {
-    throw new Error(`engine '${opts.only}' unavailable — ${causes.join(' | ') || 'key not configured (paste it in the Providers page)'}`);
-  }
-  throw new Error(`all voice engines failed — ${causes.join(' | ')}`);
 }
 
 /** Re-master already-compressed mp3 through the same studio chain. */
@@ -809,7 +645,7 @@ async function polishMp3ToMp3(mp3: Buffer): Promise<Buffer> {
 
 /** What the dashboard shows for the voice pack card. */
 export function voicePackStatus(): { identity: VoicePackIdentity; engine: string } {
-  const hasGemini = Boolean(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
+  // Task-39b/40: OUR OWN voice engine only — no external voices, no quota.
   const base = localEngineStatus();
-  return { identity: VOICE_PACK, engine: hasGemini ? `${base} + Gemini backup` : `${base} (network engines as backup)` };
+  return { identity: VOICE_PACK, engine: `${base} — MIA bilingual v4 (native Indian Hindi + perfect English, our own engine only)` };
 }

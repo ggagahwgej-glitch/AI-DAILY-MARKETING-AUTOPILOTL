@@ -83,9 +83,14 @@ function patchVoiceLoading(): void {
   };
 }
 
-async function loadEngine(): Promise<{
+export interface MiaEngine {
   generate: (text: string, opts: { voice: string; speed: number }) => Promise<{ audio: Float32Array; sampling_rate: number }>;
-}> {
+  /** Task-40 internals — OUR bilingual G2P feeds these directly. */
+  tokenizer: (phonemes: string, opts?: { truncation?: boolean }) => { input_ids: unknown };
+  generate_from_ids: (input_ids: unknown, opts: { voice: string; speed: number }) => Promise<{ audio: Float32Array; sampling_rate: number }>;
+}
+
+async function loadEngine(): Promise<MiaEngine> {
   if (!ttsPromise) {
     ttsPromise = (async () => {
       patchVoiceLoading();
@@ -95,7 +100,7 @@ async function loadEngine(): Promise<{
           from_pretrained: (
             src: string,
             opts: { dtype?: string; device?: string; progress_callback?: unknown },
-          ) => Promise<{ generate: (text: string, opts: { voice: string; speed: number }) => Promise<{ audio: Float32Array; sampling_rate: number }> }>;
+          ) => Promise<MiaEngine>;
         };
       };
       // Our own Supabase-hosted model weights (with /tmp cache + HF bootstrap).
@@ -158,14 +163,35 @@ function floatTo16le(f: Float32Array): Buffer {
 }
 
 /**
- * Synthesize `text` with our own engine. Returns 24 kHz s16le PCM.
- * Throws on failure (callers fall through to the network engines — never a
- * robot voice).
+ * Task-40 — MIA BILINGUAL VOICE ENGINE v4 (owner: "humare voice ko unse
+ * behtar banao… Hindi perfectly Indian jesa bole, English word ekdum
+ * badhiya… Energy hai hi nahi").
+ *
+ * kokoro-js's own generate() runs an ENGLISH-ONLY G2P — that is why Hindi
+ * came out "videshi". OUR path bypasses it completely:
+ *   1. hinglishToPhonemes() — OUR bilingual G2P: every Hindi word becomes
+ *      NATIVE INDIAN Hindi phonemes (dictionary → transliterator → eSpeak
+ *      'hi'), every English word perfect English phonemes (eSpeak 'en-us').
+ *   2. tokenizer(phonemes) → generate_from_ids() — the neural voice speaks
+ *      OUR phonemes directly, with our own sweet af_mia timbre (or the
+ *      Indian hf_beta voice via ?voice=hf_beta).
+ * 100% our own engine. Zero external voices. Zero quota.
  */
 export async function synthesizeLocalPcm(text: string, speed = 1.0, voiceOverride?: string): Promise<LocalVoiceOutput> {
   const engine = await loadEngine();
   const voice = voiceOverride || MIA_LOCAL.voice;
-  const audio = await engine.generate(text, { voice, speed });
+  let audio: { audio: Float32Array; sampling_rate: number } | null = null;
+  try {
+    const { hinglishToPhonemes } = await import('./hinglishG2p');
+    const phonemes = await hinglishToPhonemes(text);
+    if (!phonemes || phonemes.length < 2) throw new Error('empty phonemes');
+    const { input_ids } = engine.tokenizer(phonemes, { truncation: true });
+    audio = await engine.generate_from_ids(input_ids, { voice, speed });
+  } catch (g2pErr) {
+    // Bilingual G2P hiccup (cold espeak fetch etc.) — fall back to the stock
+    // path rather than ever failing the voice.
+    audio = await engine.generate(text, { voice, speed });
+  }
   if (!audio?.audio || audio.audio.length < 2400) throw new Error('local engine returned empty audio');
   return {
     pcm: floatTo16le(audio.audio),

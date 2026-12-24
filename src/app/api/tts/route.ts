@@ -75,9 +75,11 @@ export async function POST(req: NextRequest) {
   try {
     let audio: Buffer;
     if (body.voice && (Object.values(EDGE_VOICES) as string[]).includes(body.voice)) {
-      // Legacy named voices (task-11) — raw Edge output, no polish.
-      audio = await edgeTtsSynth(text, { voice: body.voice, rate: body.rate });
-    } else {
+      // Task-39b OWNER MANDATE: external voices are disabled — our own engine
+      // only (no Edge/Gemini/ElevenLabs/Speechify calls, zero quota).
+      return NextResponse.json({ ok: false, error: 'External voices disabled by owner mandate (Task-39b) — our own MIA engine only. Use ?engine=local&voice=af_mia|hf_beta|… to audition OUR voices.' }, { status: 400 });
+    }
+    {
       // The voice pack — what the videos use.
       ({ audio } = await synthesizeVoicePack(text));
     }

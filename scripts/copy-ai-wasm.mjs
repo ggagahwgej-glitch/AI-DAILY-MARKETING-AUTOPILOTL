@@ -68,3 +68,25 @@ if (existsSync(BELLA_BIN) && statSync(BELLA_BIN).size >= VOICE_STRIDE) {
   copyFileSync(BELLA_BIN, join(dst, 'af_bella.bin'));
   console.log('prepare-ai-runtime: af_bella.bin -> public/ai/ (fallback)');
 }
+
+// 3) Task-40: eSpeak NG voice data (24 MB, incl. the HINDI voice) -> public/ai.
+//    Our bilingual G2P (native Indian Hindi + perfect English) loads it at
+//    runtime from our own origin via locateFile — see src/lib/voice/hinglishG2p.ts.
+const ESPEAK_DATA = join(root, 'node_modules', '@echogarden', 'espeak-ng-emscripten', 'espeak-ng.data');
+if (existsSync(ESPEAK_DATA) && statSync(ESPEAK_DATA).size > 20_000_000) {
+  copyFileSync(ESPEAK_DATA, join(dst, 'espeak-ng.data'));
+  console.log('prepare-ai-runtime: espeak-ng.data -> public/ai/ (bilingual G2P — native Hindi)');
+} else {
+  console.warn('prepare-ai-runtime: espeak-ng.data MISSING — bilingual G2P will fail at runtime!');
+}
+
+// 4) Task-40: the Indian Hindi female voices (hf_alpha/hf_beta) + all audition
+//    voices -> public/ai so ?voice=hf_beta|hf_alpha|af_mia|af_heart|… works live.
+let hf = 0;
+for (const f of readdirSync(voicesDir)) {
+  if (f.endsWith('.bin') && !existsSync(join(dst, f))) {
+    copyFileSync(join(voicesDir, f), join(dst, f));
+    hf++;
+  }
+}
+console.log(`prepare-ai-runtime: +${hf} audition voice bin(s) -> public/ai/ (incl. hf_alpha/hf_beta Indian voices)`);

@@ -955,7 +955,7 @@ export async function getDailyPack(date = todayStr()): Promise<DailyPack | null>
  * carries an older signature is stale and rebuilds automatically (same
  * product selection) on the next trigger.
  */
-export const AUDIO_SIG = 'mia-indian-v3-58s-natural'; // Task-39: MIA v3 Indian ladki voice (native Indian Hindi + perfect English, energetic, silent pauses) — all packs regenerate
+export const AUDIO_SIG = 'mia-bilingual-v4-58s-natural'; // Task-40: MIA BILINGUAL VOICE ENGINE v4 — OUR OWN engine (native Indian Hindi + perfect English via bilingual G2P, energetic, silent pauses, ZERO external voices) — all packs regenerate
 
 export async function ensureDailyPack(opts: { force?: boolean; date?: string } = {}): Promise<DailyPack> {
   const date = opts.date ?? todayStr();
