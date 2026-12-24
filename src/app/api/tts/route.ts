@@ -65,7 +65,7 @@ export async function GET(req: NextRequest) {
     const out = await synthesizeVoicePack(text, { only, voiceOverride: voice });
     return new NextResponse(new Uint8Array(out.audio), {
       status: 200,
-      headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store', 'x-mia-engine': out.engine, 'x-mia-voice': out.voice },
+      headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store', 'x-mia-engine': out.engine.replace(/[^\x20-\x7e]/g, '-'), 'x-mia-voice': out.voice.replace(/[^\x20-\x7e]/g, '-') },
     });
   } catch (err) {
     return NextResponse.json({ ok: false, error: String((err as Error)?.message ?? err), stack: String((err as Error)?.stack ?? '').slice(0, 600), pack: VOICE_PACK.name });

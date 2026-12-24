@@ -611,7 +611,7 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
     return {
       audio: await polishPcmToMp3(pcm),
       ext: 'mp3',
-      engine: 'local-core (MIA bilingual v4 — native Indian Hindi + perfect English)',
+      engine: 'local-core (MIA bilingual v4 - native Indian Hindi + perfect English)',
       voice: opts.voiceOverride || MIA_LOCAL.voice,
       causes,
     };
