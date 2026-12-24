@@ -19,6 +19,23 @@ import type { ProviderInfo } from '../types';
 export const PROVIDERS: ProviderInfo[] = [
   // ── Voice ──────────────────────────────────────────────────────────────────
   {
+    id: 'speechify-voice',
+    name: 'Speechify (premium human voice — backup)',
+    category: 'voice',
+    website: 'https://speechify.com/',
+    docs: 'https://docs.speechify.com/reference/create-speech',
+    requiresKey: true,
+    keyEnv: ['SPEECHIFY_API_KEY'],
+    accessNotes:
+      "Owner's human-voice backup when ElevenLabs' monthly limit runs out. Paste the API key here — stored in our Supabase secret store, never shown. Optional SPEECHIFY_VOICE_ID (default: first female voice from the account); SPEECHIFY_MODEL (default simba-multilingual — speaks Hinglish).",
+    cost: 'free-tier',
+    watermark: 'No watermark on audio',
+    resolutionLimits: 'N/A (audio)',
+    commercialUse: 'Per Speechify plan terms',
+    rateLimits: 'Free tier limited characters/month; paid tiers scale up',
+    strengths: ['human', 'multilingual', 'hinglish'],
+  },
+  {
     id: 'elevenlabs-voice',
     name: 'ElevenLabs (premium human voice)',
     category: 'voice',
@@ -45,7 +62,7 @@ export const PROVIDERS: ProviderInfo[] = [
     docs: 'https://ai.google.dev/gemini-api/docs',
     requiresKey: true,
     keyEnv: ['GEMINI_API_KEY'],
-    accessNotes: 'Free tier via Google AI Studio API key (rate-limited; paid tier exists but is NOT required). Commercial use allowed per Google terms.',
+    accessNotes: 'Free tier via Google AI Studio API key (rate-limited; paid tier exists but is NOT required). ALSO powers the Gemini TTS voice engine (human voice, #2 after ElevenLabs) when this key is pasted. Commercial use allowed per Google terms.',
     cost: 'free-tier',
     watermark: 'No watermark on text output',
     resolutionLimits: 'N/A (text)',

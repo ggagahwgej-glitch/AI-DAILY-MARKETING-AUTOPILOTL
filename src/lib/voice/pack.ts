@@ -141,6 +141,62 @@ async function elevenTtsPcm(text: string): Promise<Buffer> {
   return Buffer.from(ab); // raw 24 kHz mono s16le PCM — the stitching format
 }
 
+// ── Speechify (owner: "SPEECHIFY_API_KEY bhi lagana chahta hu") ─────────────
+// The premium backup human engine: when ElevenLabs' monthly limit runs out,
+// the voice stays HUMAN. Same key-paste flow (Providers page).
+
+async function speechifyKey(): Promise<string | null> {
+  return (await resolveSecret('SPEECHIFY_API_KEY')) ?? process.env.SPEECHIFY_API_KEY ?? null;
+}
+
+let speechifyVoiceId: string | null = null;
+async function speechifyVoice(key: string): Promise<string> {
+  if (speechifyVoiceId) return speechifyVoiceId;
+  const override = (await resolveSecret('SPEECHIFY_VOICE_ID')) || process.env.SPEECHIFY_VOICE_ID;
+  if (override) return (speechifyVoiceId = override);
+  try {
+    const res = await fetch('https://api.sws.speechify.com/v1/voices', {
+      headers: { Authorization: `Bearer ${key}` },
+      cache: 'no-store',
+    });
+    if (res.ok) {
+      const list = (await res.json()) as Array<{ id?: string; gender?: string }>;
+      const female = Array.isArray(list) ? list.find((v) => v.id && (v.gender ?? '').toLowerCase() === 'female') : null;
+      if (female?.id) return (speechifyVoiceId = female.id);
+    }
+  } catch {
+    /* fall through to the default voice */
+  }
+  return (speechifyVoiceId = 'geffen_32'); // classic Speechify premade
+}
+
+async function speechifyTtsPcm(text: string): Promise<Buffer> {
+  const key = await speechifyKey();
+  if (!key) throw new Error('no SPEECHIFY_API_KEY');
+  const voice = await speechifyVoice(key);
+  const res = await fetch('https://api.sws.speechify.com/v1/audio/speech', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+    body: JSON.stringify({
+      input: text,
+      voice_id: voice,
+      audio_format: 'wav',
+      model: process.env.SPEECHIFY_MODEL || 'simba-multilingual', // Hinglish-capable
+    }),
+  });
+  if (!res.ok) throw new Error(`Speechify ${res.status}: ${(await res.text()).slice(0, 160)}`);
+  const ct = res.headers.get('content-type') || '';
+  let wav: Buffer;
+  if (ct.includes('json')) {
+    const j = (await res.json()) as { audio_data?: string };
+    if (!j.audio_data) throw new Error('Speechify returned no audio_data');
+    wav = Buffer.from(j.audio_data, 'base64');
+  } else {
+    wav = Buffer.from(await res.arrayBuffer());
+  }
+  return await audioToPcm24k(wav); // → 24 kHz mono s16le (the shaping format)
+}
+
 async function geminiTtsPcm(text: string): Promise<Buffer> {
   const key = await geminiKey();
   if (!key) throw new Error('no GEMINI_API_KEY');
@@ -241,6 +297,21 @@ async function googleTranslateMp3(text: string, lang: 'hi' | 'en'): Promise<Buff
     out.push(buf);
   }
   return Buffer.concat(out);
+}
+
+/** Decode ANY audio buffer (wav/mp3/…) to 24 kHz mono s16le PCM. */
+async function audioToPcm24k(buf: Buffer): Promise<Buffer> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'a2p-'));
+  try {
+    const inp = path.join(dir, 'in.bin');
+    const outPcm = path.join(dir, 'out.pcm');
+    await fs.writeFile(inp, buf);
+    const res = await runFfmpeg(['-y', '-i', inp, '-f', 's16le', '-ar', '24000', '-ac', '1', outPcm]);
+    if (res.code !== 0) throw new Error(`audio decode failed (${res.code})`);
+    return await fs.readFile(outPcm);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
 }
 
 /** Decode an mp3 buffer to 24 kHz mono s16le PCM (for segmented stitching). */
@@ -356,7 +427,10 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
   if (!opts.only || opts.only === 'eleven') {
     if (await elevenKey()) {
       try {
-        const pcm = await withDeadline(synthPcmSegmented(text, (seg) => elevenTtsPcm(seg)), 90000, 'elevenlabs');
+        // ONE whole-text call — the owner flagged ElevenLabs' monthly LIMIT,
+        // so we never burn credits sentence-by-sentence; ElevenLabs' own
+        // sentence prosody is more human than stitched segments anyway.
+        const pcm = await withDeadline(elevenTtsPcm(text), 120000, 'elevenlabs');
         return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'elevenlabs (human premium)', voice: 'ElevenLabs', causes };
       } catch (err) {
         causes.push(`elevenlabs: ${(err as Error)?.message ?? err}`);
@@ -372,14 +446,27 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
   if (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || (await geminiKey())) {
     if (!opts.only || opts.only === 'gemini') {
       try {
-        const pcm = await withDeadline(
-          synthPcmSegmented(text, (seg, i) => geminiTtsPcm(seg)),
-          60000,
-          'gemini-tts',
-        );
+        // One whole-text call — quota-friendly + Gemini's native sentence
+        // prosody (owner: ElevenLabs has a limit, so every human engine call
+        // counts).
+        const pcm = await withDeadline(geminiTtsPcm(text), 60000, 'gemini-tts');
         return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'gemini-tts (human)', voice: VOICE_PACK.geminiVoice, causes };
       } catch (err) {
         causes.push(`gemini: ${(err as Error)?.message ?? err}`);
+      }
+    }
+  }
+
+  // 0-SPEECHIFY) Speechify — the owner's second premium key ("SPEECHIFY_API_KEY
+  //    bhi lagana chahta hu"). When ElevenLabs' limit dies AND Gemini's quota
+  //    is out, the voice STILL stays human — Simba multilingual speaks Hinglish.
+  if (!opts.only || opts.only === 'speechify') {
+    if (await speechifyKey()) {
+      try {
+        const pcm = await withDeadline(speechifyTtsPcm(text), 120000, 'speechify');
+        return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'speechify (human premium)', voice: 'Speechify', causes };
+      } catch (err) {
+        causes.push(`speechify: ${(err as Error)?.message ?? err}`);
       }
     }
   }
