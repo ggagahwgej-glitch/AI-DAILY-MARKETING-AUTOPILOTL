@@ -22,45 +22,33 @@ const nextConfig = {
   // Hobby plan's 12-serverless-function limit. The MIA AI stack is bundled by
   // webpack (no tracing) and its wasm lives in /public/ai, so it adds NO
   // function groups here.
-  outputFileTracingIncludes: {
-    '/api/pack': [
+  outputFileTracingIncludes: (() => {
+    // Task-40: the byte-identical heavy-route list (every heavy route MUST
+    // carry the SAME list — unique per-route sets split routes out of shared
+    // lambda groups and blow the Hobby plan's 12-serverless-function limit).
+    // eSpeak NG (bilingual G2P — native Hindi) ships its JS + 24 MB data right
+    // inside the lambda so the G2P loads instantly from disk, zero fetches.
+    const HEAVY = [
       './src/lib/fonts/**',
       './node_modules/pdfkit/js/data/**',
       './node_modules/ffmpeg-static/**',
       './node_modules/@ffmpeg-installer/**',
       './node_modules/@expo-google-fonts/**',
-    ],
-    '/api/cron/daily': [
-      './src/lib/fonts/**',
-      './node_modules/pdfkit/js/data/**',
-      './node_modules/ffmpeg-static/**',
-      './node_modules/@ffmpeg-installer/**',
-      './node_modules/@expo-google-fonts/**',
-    ],
-    '/api/pack/file': [
-      './src/lib/fonts/**',
-      './node_modules/pdfkit/js/data/**',
-      './node_modules/ffmpeg-static/**',
-      './node_modules/@ffmpeg-installer/**',
-      './node_modules/@expo-google-fonts/**',
-    ],
-    '/api/video': [
-      './src/lib/fonts/**',
-      './node_modules/pdfkit/js/data/**',
-      './node_modules/ffmpeg-static/**',
-      './node_modules/@ffmpeg-installer/**',
-      './node_modules/@expo-google-fonts/**',
-    ],
-    '/api/exports': [
-      './src/lib/fonts/**',
-      './node_modules/pdfkit/js/data/**',
-      './node_modules/ffmpeg-static/**',
-      './node_modules/@ffmpeg-installer/**',
-      './node_modules/@expo-google-fonts/**',
-    ],
-    '/api/posters': ['./src/lib/fonts/**', './node_modules/@expo-google-fonts/**'],
-    '/api/captions': ['./src/lib/fonts/**', './node_modules/@expo-google-fonts/**'],
-  },
+      './node_modules/@echogarden/espeak-ng-emscripten/**',
+    ];
+    return {
+      '/api/pack': [...HEAVY],
+      '/api/cron/daily': [...HEAVY],
+      '/api/pack/file': [...HEAVY],
+      '/api/video': [...HEAVY],
+      '/api/exports': [...HEAVY],
+      '/api/posters': [...HEAVY],
+      '/api/captions': [...HEAVY],
+      '/api/tts': [...HEAVY],
+      '/api/voice': [...HEAVY],
+      '/api/monitor': [...HEAVY],
+    };
+  })(),
   experimental: {
     serverActions: { bodySizeLimit: '8mb' },
   },
