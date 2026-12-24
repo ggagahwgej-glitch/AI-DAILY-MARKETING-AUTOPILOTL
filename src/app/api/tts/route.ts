@@ -49,6 +49,43 @@ export async function GET(req: NextRequest) {
   }
   // Task-40 diagnostic: return OUR bilingual G2P's phoneme string for the
   // text — hard proof the native-Hindi G2P is live in production.
+  // Task-41d: ?vocabtest=1 — fetch the ORIGINAL Kokoro config.json (which
+  // carries the TRUE training vocab) from HF and compare it, character by
+  // character, with what OUR tokenizer produces. A mismatch = wrong token ids
+  // fed to the model = stuttering/broken Hindi.
+  if (req.nextUrl.searchParams.get('vocabtest')) {
+    try {
+      const r0 = await fetch('https://huggingface.co/hexgrad/Kokoro-82M/resolve/main/config.json', { cache: 'no-store' });
+      const origCfg = r0.ok ? ((await r0.json()) as { vocab?: Record<string, number> }) : null;
+      const { loadEngine } = await import('@/lib/voice/local');
+      const engine = await loadEngine();
+      const tok = engine.tokenizer as unknown as (s: string, o?: Record<string, unknown>) => { input_ids: { data: ArrayLike<number> } };
+      const testChars = [...'hˈɛ̃mˈiəɟʰɡŋɾɹəʌɔʊˌːᵊʤʧʣʦʔAIWOQYS'];
+      const cmp: Array<{ ch: string; cp: string; orig: number | null; ours: number[] }> = [];
+      for (const ch of testChars) {
+        let ours: number[] = [];
+        try {
+          const enc = tok(ch, { truncation: false });
+          ours = Array.from(enc.input_ids.data ?? []).map((v) => Number(v));
+        } catch { ours = [-1]; }
+        cmp.push({ ch, cp: 'U+' + ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0'), orig: origCfg?.vocab?.[ch] ?? null, ours });
+      }
+      const r1 = await fetch('https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/tokenizer.json', { cache: 'no-store' });
+      const onnxTok = r1.ok ? (await r1.text()) : null;
+      const onnxVocab = onnxTok ? (JSON.parse(onnxTok) as { model?: { vocab?: Record<string, number> } }).model?.vocab ?? null : null;
+      const onnxCmp = testChars.map((ch) => ({ ch, onnx: onnxVocab?.[ch] ?? null }));
+      return NextResponse.json({
+        ok: true,
+        origConfigOk: r0.ok, origVocabSize: origCfg?.vocab ? Object.keys(origCfg.vocab).length : 0,
+        onnxTokOk: r1.ok, onnxVocabSize: onnxVocab ? Object.keys(onnxVocab).length : 0,
+        origVocabKeys: origCfg?.vocab ? Object.keys(origCfg.vocab).join('') : null,
+        onnxVocabKeys: onnxVocab ? Object.keys(onnxVocab).join('') : null,
+        cmp, onnxCmp,
+      });
+    } catch (err) {
+      return NextResponse.json({ ok: false, error: String((err as Error)?.message ?? err) });
+    }
+  }
   // Task-41c: ?audiostat=1&text=…&voice=… — synthesize and return NUMERIC
   // speech-quality metrics (silence runs = stutter detector) so we can SEE
   // whether the audio itself is broken, without listening.
