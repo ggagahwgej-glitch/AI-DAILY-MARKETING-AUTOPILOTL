@@ -259,25 +259,37 @@ async function geminiTtsPcm(text: string, voiceOverride?: string, stylePrefix?: 
   ].filter((m): m is string => Boolean(m));
   let lastErr = 'Gemini TTS returned no audio';
   for (const model of models) {
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: (stylePrefix ?? HUMAN_STYLE) + text }] }],
-        generationConfig: {
-          responseModalities: ['AUDIO'],
-          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voiceOverride || VOICE_PACK.geminiVoice } } },
-        },
-      }),
-      cache: 'no-store',
-    });
-    const j = (await res.json()) as {
-      candidates?: { content?: { parts?: { inlineData?: { data?: string; mimeType?: string } }[] } }[];
-      error?: { message?: string };
-    };
-    const part = j.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data);
-    if (part?.inlineData?.data) return Buffer.from(part.inlineData.data, 'base64'); // 24 kHz mono s16le PCM
-    lastErr = j.error?.message ?? `HTTP ${res.status}`;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: (stylePrefix ?? HUMAN_STYLE) + text }] }],
+          generationConfig: {
+            responseModalities: ['AUDIO'],
+            speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voiceOverride || VOICE_PACK.geminiVoice } } },
+          },
+        }),
+        cache: 'no-store',
+      });
+      const j = (await res.json()) as {
+        candidates?: { content?: { parts?: { inlineData?: { data?: string; mimeType?: string } }[] } }[];
+        error?: { message?: string };
+      };
+      const part = j.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data);
+      if (part?.inlineData?.data) return Buffer.from(part.inlineData.data, 'base64'); // 24 kHz mono s16le PCM
+      lastErr = j.error?.message ?? `HTTP ${res.status}`;
+      // Free tier: 3 requests PER MINUTE. Wait out the short window and retry
+      // the same model once — this is the owner's daily engine, it must not
+      // fall to the robotic fallback because of a 24-second window.
+      if (/per minute/i.test(lastErr) && attempt === 0) {
+        const m = /retry in ([0-9.]+)s/.exec(lastErr);
+        const waitMs = Math.min(50000, Math.max(10000, ((m ? parseFloat(m[1]) : 25) + 8) * 1000));
+        await new Promise((r) => setTimeout(r, waitMs));
+        continue;
+      }
+      break;
+    }
     // Only continue to the next model when the NAME is the problem.
     if (!/not found|NOT_FOUND|unknown model|deprecated|404/i.test(lastErr)) break;
   }
