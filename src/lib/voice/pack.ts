@@ -498,15 +498,24 @@ function prosodyFor(sentence: string, i: number, total: number): { pitch: number
 /** Apply a sentence's prosody: pitch WITHOUT tempo change (asetrate+atempo),
  *  dynamic gain, and a soft fade-in so seams never click. */
 async function prosodyShapeSentence(pcm: Buffer, pitch: number, gain: number): Promise<Buffer> {
-  if (Math.abs(pitch - 1) < 0.002 && Math.abs(gain - 1) < 0.01) return pcm;
+  // Task-41f (owner: "Bech bech me ataka hai… textttt… don...ge… bol dun...gi")
+  // — THE STUTTER CULPRIT IS GONE. asetrate+atempo per-sentence pitch shifting
+  // was dropping/doubling small chunks of audio = mid-word breaks ("don...ge")
+  // and elongated consonants ("textttt"). Objective proof: RAW model audio has
+  // clean sentence-boundary silences only — the owner never heard raw audio,
+  // they heard this post-processing. NOW: NO asetrate, NO atempo — the model's
+  // own natural prosody is preserved exactly; we only apply SAFE volume
+  // dynamics (and a gentle fade so seams never click).
+  void pitch; // pitch shifting disabled — Kokoro's own intonation is superior
+  if (Math.abs(gain - 1) < 0.01) return pcm;
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pros-'));
   try {
     const inp = path.join(dir, 'in.pcm');
     const outp = path.join(dir, 'out.pcm');
     await fs.writeFile(inp, pcm);
-    const af = `asetrate=${Math.round(24000 * pitch)},atempo=${(1 / pitch).toFixed(4)},aresample=24000,volume=${gain.toFixed(3)},afade=t=in:st=0:d=0.03`;
+    const af = `volume=${gain.toFixed(3)},afade=t=in:st=0:d=0.03`;
     const res = await runFfmpeg(['-y', '-f', 's16le', '-ar', '24000', '-ac', '1', '-i', inp, '-af', af, '-f', 's16le', '-ar', '24000', '-ac', '1', outp]);
-    if (res.code !== 0) return pcm; // never fail the voice for a prosody nicety
+    if (res.code !== 0) return pcm;
     const shaped = await fs.readFile(outp);
     return shaped.length > 512 ? shaped : pcm;
   } finally {
@@ -608,16 +617,36 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
 
   try {
     // Wider micro speed variation — never two phrases at the same pace (energy).
-    const speeds = [1.0, 1.005, 0.995, 1.01, 0.99, 1.0]; // v5: steady human pace — energy from emotion, not speed
+    const speeds = [1.0, 1.005, 0.995, 1.01, 0.99, 1.0]; // steady human pace — energy from emotion, not speed
+    // Task-41f — GEMINI-STYLE PER-LANGUAGE LOCAL VOICE (owner: "Jese Gemini
+    // har language me local voice me badal jata hai. Wesa hi hamare esai bhi
+    // aur ache se train karo. Hindi eske top 1 hona cahiye"):
+    //   · pure-English line  -> af_heart (Kokoro's A-grade English — perfect
+    //     native English, the audience's "English word ekdum badhiya")
+    //   · Hindi/mixed line   -> hf_beta (Kokoro's INDIAN female, trained on
+    //     Hindi — native local Hindi, TOP 1 quality)
+    // A caller-forced voiceOverride still wins everywhere (auditions).
+    const englishVoice = 'af_heart';
+    const hindiVoice = 'hf_beta';
+    const isPureEnglish = (t: string): boolean => {
+      const words = t.toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(Boolean);
+      if (!words.length) return false;
+      const hindiHints = /[\u0900-\u097f]/.test(t) || /\b(hai|hain|ho|ka|ki|ke|me|mein|se|ko|aur|ya|ye|yeh|wo|woh|kya|nahi|nahin|bahut|bohot|bhi|toh|hi|na|par|pe|wala|wali|kar|karo|karna|denge|dungi|dunga|hoon|hun|main|aap|aapka|aapki|tum|tumhara|hum|jo|so|isliye|lekin|magar|phir|ab|jab|tab|kab|kyunki|ekdum|badhiya|accha|achha|theek|paisa|vasool|zindagi|dost|yaar|bhai|sirf|keval|bas|aaj|kal|yaad|dil|jaan|sapna|khush|pyaar|pyar|masti|dhamaal|shandar|kamaal|lajawab|behtareen|sahi|galat|asli|nakli|poora|naya|purana|bada|chhota|sundar|mast|zabardast|tagda|khaas|bilkul|zaroor|jarur|waqt|din|raat|ghar|kaam|cheez|daam|kimat|dil|mauka|fayda|nuksaan|saal|mahina|hafta|pal|lamha|umeed|hausla|himmat|junoon|rang|roshni|hawaa|aasmaan|zameen|nazar|andaaz|shaan|swag)\b/.test(t.toLowerCase());
+      return !hindiHints;
+    };
+    const voiceForSegment = (seg: string): string => {
+      if (opts.voiceOverride) return opts.voiceOverride;
+      return isPureEnglish(seg) ? englishVoice : hindiVoice;
+    };
     const pcm = await withDeadline(
-      synthPcmSegmented(text, (seg, i) => synthesizeLocalPcm(seg, speeds[i % speeds.length], opts.voiceOverride).then((o) => o.pcm)),
+      synthPcmSegmented(text, (seg, i) => synthesizeLocalPcm(seg, speeds[i % speeds.length], voiceForSegment(seg)).then((o) => o.pcm)),
       180000,
       'mia-bilingual-v5',
     );
     return {
       audio: await polishPcmToMp3(pcm),
       ext: 'mp3',
-      engine: 'local-core (MIA bilingual v5 - native Indian Hindi + perfect English, emotional flow)',
+      engine: 'local-core (MIA bilingual v5 - Gemini-style per-language local voices, native Indian Hindi TOP 1)',
       voice: opts.voiceOverride || MIA_LOCAL.voice,
       causes,
     };

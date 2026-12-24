@@ -137,7 +137,9 @@ export async function GET(req: NextRequest) {
       // RMS per 20ms frame + silence runs
       const frame = Math.round(sr * 0.02);
       const silences: number[] = [];
-      let run = 0; let sumSq = 0; let maxAbs = 0;
+      const silenceStarts: number[] = [];
+      const fineSilences: number[] = [];
+      let run = 0; let runStart = 0; let sumSq = 0; let maxAbs = 0;
       for (let i = 0; i + 1 < n * 2; i += 2) {
         const v = pcm.readInt16LE(i) / 32768;
         sumSq += v * v;
@@ -148,16 +150,21 @@ export async function GET(req: NextRequest) {
         let e = 0;
         for (let i = f; i < f + frame; i++) { const v = pcm.readInt16LE(i * 2) / 32768; e += v * v; }
         const rms = Math.sqrt(e / frame);
-        if (rms < 0.012) { run += 20; } else { if (run >= 120) silences.push(run); run = 0; }
+        if (rms < 0.012) { if (run === 0) runStart = f / sr; run += 20; } else {
+          if (run >= 120) { silences.push(run); silenceStarts.push(Math.round(runStart * 100) / 100); }
+          if (run >= 40 && run < 120) fineSilences.push(run);
+          run = 0;
+        }
       }
-      if (run >= 120) silences.push(run);
+      if (run >= 120) { silences.push(run); silenceStarts.push(Math.round(runStart * 100) / 100); }
       const dur = n / sr;
       return NextResponse.json({
         ok: true, voice: out.voice, ms: Date.now() - t0, text,
         durationSec: Math.round(dur * 100) / 100,
         tokensApprox: n, rms: Math.round(Math.sqrt(sumSq / Math.max(1, n)) * 1000) / 1000,
         peak: Math.round(maxAbs * 1000) / 1000,
-        longSilences: silences, silenceCount: silences.length,
+        longSilences: silences, silenceStartsSec: silenceStarts, silenceCount: silences.length,
+        microSilences40to120ms: fineSilences, microSilenceCount: fineSilences.length,
         speechRatio: Math.round((1 - silences.reduce((a, b) => a + b, 0) / 1000 / dur) * 100) / 100,
       });
     } catch (err) {
