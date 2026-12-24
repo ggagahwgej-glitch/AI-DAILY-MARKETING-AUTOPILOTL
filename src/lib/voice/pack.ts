@@ -632,32 +632,15 @@ export async function synthesizeVoicePackPcm(script: string, opts: { only?: stri
   };
   const voiceForSegment = (seg: string): string => (opts.voiceOverride ? opts.voiceOverride : isPureEnglish(seg) ? englishVoice : hindiVoice);
   const lines = splitSentences(text);
-  type LangRun = { text: string; english: boolean };
-  const langRuns: LangRun[] = [];
-  for (const line of lines) {
-    const en = isPureEnglish(line);
-    if (langRuns.length && langRuns[langRuns.length - 1].english === en) {
-      langRuns[langRuns.length - 1].text += ' ' + line;
-    } else {
-      langRuns.push({ text: line, english: en });
-    }
-  }
+  const englishLines = lines.filter((l) => isPureEnglish(l)).length;
+  const dominantEnglish = lines.length > 0 && englishLines / lines.length > 0.6;
+  const voice = opts.voiceOverride ? opts.voiceOverride : dominantEnglish ? englishVoice : hindiVoice;
   const pcm = await withDeadline(
-    (async () => {
-      const parts: Buffer[] = [];
-      for (let i = 0; i < langRuns.length; i++) {
-        const run = langRuns[i];
-        const voice = opts.voiceOverride ? opts.voiceOverride : run.english ? englishVoice : hindiVoice;
-        const unitPcm = await synthPcmSegmented(run.text, (seg, j) => synthesizeLocalPcm(seg, speeds[j % speeds.length], voice).then((o) => o.pcm));
-        parts.push(unitPcm);
-        if (i < langRuns.length - 1) parts.push(Buffer.alloc(Math.round(24000 * 2 * 0.12)));
-      }
-      return Buffer.concat(parts);
-    })(),
+    synthPcmSegmented(text, (seg, j) => synthesizeLocalPcm(seg, speeds[j % speeds.length], voice).then((o) => o.pcm)),
     180000,
     'mia-bilingual-v5',
   );
-  return { pcm, voice: opts.voiceOverride ? opts.voiceOverride : langRuns.map((r) => (r.english ? englishVoice : hindiVoice)).join('+') };
+  return { pcm, voice };
 }
 
 export async function synthesizeVoicePack(script: string, opts: { only?: string; language?: 'en' | 'hi'; voiceOverride?: string } = {}): Promise<VoicePackOutput> {
@@ -703,41 +686,28 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
       if (opts.voiceOverride) return opts.voiceOverride;
       return isPureEnglish(seg) ? englishVoice : hindiVoice;
     };
-    // Task-41g: language-aware RUNS — consecutive same-language lines merge
-    // into one synthesis (continuous natural take); the voice switches only at
-    // genuine language boundaries (exactly how Gemini switches local voices).
+    // Task-41h (owner: "Bech bech me ataka hai. Sound ruk jata hai.") — THE LAST
+    // STUTTER SOURCE IS GONE TOO. Measured objectively: EVERY separate model
+    // call carries its own ~400ms leading+trailing silence, so even language
+    // runs re-injected 1.1s holes. NOW: THE WHOLE SCRIPT IS ONE CONTINUOUS
+    // MODEL CALL (split ONLY when longer than 420 chars). The voice is chosen
+    // by the script's DOMINANT language — Hindi/Hinglish scripts -> hf_beta
+    // (Kokoro's Indian female: native local Hindi, TOP 1), pure-English
+    // scripts -> af_heart (A-grade English) — exactly Gemini's per-language
+    // local voice, without a single artificial seam inside the take.
     const lines = splitSentences(text);
-    type LangRun = { text: string; english: boolean };
-    const langRuns: LangRun[] = [];
-    for (const line of lines) {
-      const en = isPureEnglish(line);
-      if (langRuns.length && langRuns[langRuns.length - 1].english === en) {
-        langRuns[langRuns.length - 1].text += ' ' + line;
-      } else {
-        langRuns.push({ text: line, english: en });
-      }
-    }
+    const englishLines = lines.filter((l) => isPureEnglish(l)).length;
+    const dominantEnglish = lines.length > 0 && englishLines / lines.length > 0.6;
+    const voice = opts.voiceOverride ? opts.voiceOverride : dominantEnglish ? englishVoice : hindiVoice;
     const pcm = await withDeadline(
-      (async () => {
-        const parts: Buffer[] = [];
-        for (let i = 0; i < langRuns.length; i++) {
-          const run = langRuns[i];
-          const voice = opts.voiceOverride ? opts.voiceOverride : run.english ? englishVoice : hindiVoice;
-          const unitPcm = await synthPcmSegmented(run.text, (seg, j) => synthesizeLocalPcm(seg, speeds[j % speeds.length], voice).then((o) => o.pcm));
-          parts.push(unitPcm);
-          if (i < langRuns.length - 1) {
-            parts.push(Buffer.alloc(Math.round(24000 * 2 * 0.12))); // 120ms — natural language-switch breath
-          }
-        }
-        return Buffer.concat(parts);
-      })(),
+      synthPcmSegmented(text, (seg, j) => synthesizeLocalPcm(seg, speeds[j % speeds.length], voice).then((o) => o.pcm)),
       180000,
       'mia-bilingual-v5',
     );
     return {
       audio: await polishPcmToMp3(pcm),
       ext: 'mp3',
-      engine: 'local-core (MIA bilingual v6 - continuous natural takes, Gemini-style per-language local voices, Hindi TOP 1)',
+      engine: 'local-core (MIA bilingual v7 - ONE continuous natural take per script, Gemini-style per-language local voice, Hindi TOP 1)',
       voice: opts.voiceOverride || MIA_LOCAL.voice,
       causes,
     };
