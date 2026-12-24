@@ -22,7 +22,7 @@ export async function GET(req: NextRequest) {
     // Task-36: call EVERY voice engine once with a tiny line and report the
     // exact result — so the owner (and we) can SEE why a premium engine fails.
     const sample = 'Namaste, yeh ek chhota sa test hai.';
-    const engines = ['eleven', 'gemini', 'speechify', 'local'];
+    const engines = ['mia', 'eleven', 'gemini', 'speechify', 'local'];
     const report: Record<string, unknown> = {};
     for (const eng of engines) {
       const t0 = Date.now();

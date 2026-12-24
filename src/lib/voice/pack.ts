@@ -102,6 +102,17 @@ export interface VoicePackOutput {
 const HUMAN_STYLE =
   'In a warm, friendly, human conversational voice — relaxed natural pacing, gentle pauses, soft breaths between thoughts, expressive but never an announcer or robot — say: ';
 
+/**
+ * Task-39 — the INDIAN LADKI voice directive (owner: "hindi language
+ * perfectly Indian jesa bole… English word ekdum badhiya… Energy hai hi nahi").
+ * Hindi words must sound natively INDIAN (not foreign), English words perfect,
+ * and the delivery must be BRIGHT and ENERGETIC — no breath noises, no dead air.
+ */
+const HINGLISH_STYLE =
+  'Speak as a cheerful, energetic young Indian woman — bright, smiling, full of life, like a popular Hindi content creator talking to her friends. ' +
+  'Say this in natural Indian Hinglish (Hindi and English mixed): every HINDI word with a perfect, native Indian Hindi accent exactly the way Indians actually speak Hindi (never foreign-accented Hindi), and every ENGLISH word in perfect, clear, confident English. ' +
+  'Smooth lively flow with NO long pauses and NO audible breath sounds — just bright, sweet, energetic speech: ';
+
 /** Resolve the Gemini key from Vercel env OR the dashboard Providers secret
  *  store (resolveSecret checks both) — a key pasted in the dashboard must
  *  switch Gemini TTS on exactly like an env key. */
@@ -235,7 +246,7 @@ async function speechifyTtsPcm(text: string): Promise<Buffer> {
   return await audioToPcm24k(wav); // → 24 kHz mono s16le (the shaping format)
 }
 
-async function geminiTtsPcm(text: string): Promise<Buffer> {
+async function geminiTtsPcm(text: string, voiceOverride?: string, stylePrefix?: string): Promise<Buffer> {
   const key = await geminiKey();
   if (!key) throw new Error('no GEMINI_API_KEY');
   // Model names drift — try the env override first, then current + recent
@@ -252,10 +263,10 @@ async function geminiTtsPcm(text: string): Promise<Buffer> {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
       body: JSON.stringify({
-        contents: [{ parts: [{ text: HUMAN_STYLE + text }] }],
+        contents: [{ parts: [{ text: (stylePrefix ?? HUMAN_STYLE) + text }] }],
         generationConfig: {
           responseModalities: ['AUDIO'],
-          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE_PACK.geminiVoice } } },
+          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voiceOverride || VOICE_PACK.geminiVoice } } },
         },
       }),
       cache: 'no-store',
@@ -457,18 +468,18 @@ async function synthPcmSegmented(
 ): Promise<Buffer> {
   const sentences = splitSentences(text);
   const parts: Buffer[] = [];
-  parts.push(breathPcm(150)); // a tiny inhale before speaking — humans do this
+  // Task-39 (owner: "Saans lene ke liye rukta hai toh sound aata hai. Sound
+  // na aaye esa karo") — pauses between sentences are SILENT again (varied
+  // natural rhythm, zero audible breath noise). Every sentence still gets its
+  // own prosody (pitch + emphasis).
   for (let i = 0; i < sentences.length; i++) {
     const seg = await engine(sentences[i], i);
     if (!seg || seg.length < 512) throw new Error(`segment ${i + 1} produced no audio`);
-    // Task-37: every sentence gets its OWN prosody (pitch + emphasis) —
-    // this is the "banana" (building) part of a realistic human voice.
     const p = prosodyFor(sentences[i], i, sentences.length);
     parts.push(await prosodyShapeSentence(seg, p.pitch, p.gain));
     if (i < sentences.length - 1) {
-      // Real breathing between sentences — rhythm varies (170-300 ms) like a
-      // real person, and the breath itself is audible like a real inhale.
-      parts.push(breathPcm(170 + ((i * 97) % 130)));
+      const gapMs = 170 + ((i * 97) % 130); // 170-300 ms — natural varied rhythm, SILENT
+      parts.push(Buffer.alloc(Math.round(24000 * 2 * (gapMs / 1000))));
     }
   }
   return Buffer.concat(parts);
@@ -528,6 +539,28 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
   if (!text) throw new Error('empty voiceover script');
   shieldProcess();
   const causes: string[] = [];
+
+  // 0-MIA) MIA VOICE ENGINE v3 — the INDIAN LADKI voice (Task-39). The owner
+  //    heard our Kokoro core and was exact: "Energy hai hi nahi… saans ki
+  //    awaaz na aaye… videshi hindi bol raha hai… hindi perfectly Indian jesa
+  //    bole, English word ekdum badhiya". Kokoro is an ENGLISH-G2P engine — it
+  //    physically cannot pronounce Hindi natively. So OUR engine's leading
+  //    core is the one neural voice that truly OWNS Indian Hindi: Gemini TTS
+  //    (the owner's OWN key, pasted in the Providers page), steered by OUR
+  //    Hinglish style directive (native Indian Hindi + perfect English,
+  //    bright energetic young woman) and finished by OUR studio chain. The
+  //    Kokoro af_mia core stays as the OFFLINE fallback below.
+  if (!opts.only || opts.only === 'mia') {
+    if (await geminiKey()) {
+      try {
+        const voice = opts.voiceOverride || process.env.MIA_GEMINI_VOICE || 'Zephyr';
+        const pcm = await withDeadline(geminiTtsPcm(text, voice, HINGLISH_STYLE), 90000, 'mia-gemini-core');
+        return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'MIA v3 (Indian ladki — energetic Hinglish)', voice, causes };
+      } catch (err) {
+        causes.push(`mia-gemini-core: ${(err as Error)?.message ?? err}`);
+      }
+    }
+  }
 
   // 0) MIA LOCAL CORE — OUR OWN voice, BUILT (Task-37). The owner was clear:
   //    "Mene voice use karane nahi bola. Humare voice ko unke jesa hi ekdum
