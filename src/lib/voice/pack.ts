@@ -120,25 +120,63 @@ async function elevenKey(): Promise<string | null> {
 
 const ELEVEN_VOICE_DEFAULT = '21m00Tcm4TlvDq8ikWAM'; // Rachel — premade human female
 
+let elevenVoiceId: string | null = null;
+/**
+ * Free-tier ElevenLabs keys CANNOT use premade LIBRARY voices via the API
+ * (402 paid_plan_required — owner's exact case) — but they CAN use voices
+ * that live in their OWN account (VoiceLab / cloned / designed). So ask the
+ * account what voices it owns and prefer one of those; premade Rachel remains
+ * the default for paid keys.
+ */
+async function elevenVoice(key: string): Promise<string> {
+  if (elevenVoiceId) return elevenVoiceId;
+  const override = (await resolveSecret('ELEVENLABS_VOICE_ID')) || process.env.ELEVENLABS_VOICE_ID;
+  if (override) return (elevenVoiceId = override);
+  try {
+    const res = await fetch('https://api.elevenlabs.io/v1/voices', { headers: { 'xi-api-key': key }, cache: 'no-store' });
+    if (res.ok) {
+      const j = (await res.json()) as { voices?: Array<{ voice_id?: string; category?: string }> };
+      const own = (j.voices ?? []).find((v) => v.voice_id && v.category && v.category !== 'premade');
+      if (own?.voice_id) return (elevenVoiceId = own.voice_id);
+    }
+  } catch {
+    /* fall through to premade */
+  }
+  return (elevenVoiceId = ELEVEN_VOICE_DEFAULT);
+}
+
 async function elevenTtsPcm(text: string): Promise<Buffer> {
   const key = await elevenKey();
   if (!key) throw new Error('no ELEVENLABS_API_KEY');
-  const voiceId =
-    (await resolveSecret('ELEVENLABS_VOICE_ID')) || process.env.ELEVENLABS_VOICE_ID || ELEVEN_VOICE_DEFAULT;
-  const model = process.env.ELEVENLABS_MODEL || 'eleven_multilingual_v2'; // Hinglish-capable
-  const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}?output_format=pcm_24000`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'xi-api-key': key },
-    body: JSON.stringify({
-      text,
-      model_id: model,
-      voice_settings: { stability: 0.45, similarity_boost: 0.8, style: 0.35, use_speaker_boost: true },
-    }),
-  });
-  if (!res.ok) throw new Error(`ElevenLabs ${res.status}: ${(await res.text()).slice(0, 160)}`);
-  const ab = await res.arrayBuffer();
-  if (ab.byteLength < 480) throw new Error('ElevenLabs returned empty audio');
-  return Buffer.from(ab); // raw 24 kHz mono s16le PCM — the stitching format
+  const voiceId = await elevenVoice(key);
+  // Model names/tiers drift — try the override first, then current models.
+  // (402 is about the VOICE, not the model — fail fast to the next engine.)
+  const models = [process.env.ELEVENLABS_MODEL, 'eleven_multilingual_v2', 'eleven_flash_v2_5'].filter(Boolean) as string[];
+  let lastErr = '';
+  for (const model of models) {
+    const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}?output_format=pcm_24000`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'xi-api-key': key },
+      body: JSON.stringify({
+        text,
+        model_id: model,
+        voice_settings: { stability: 0.45, similarity_boost: 0.8, style: 0.35, use_speaker_boost: true },
+      }),
+    });
+    if (res.ok) {
+      const ab = await res.arrayBuffer();
+      if (ab.byteLength >= 480) return Buffer.from(ab); // raw 24 kHz mono s16le PCM
+      lastErr = 'ElevenLabs returned empty audio';
+      continue;
+    }
+    lastErr = `ElevenLabs ${res.status}: ${(await res.text()).slice(0, 160)}`;
+    if (res.status === 402) {
+      // library-voice block — clear the cached pick so a fixed voice gets retried
+      elevenVoiceId = null;
+      throw new Error(lastErr);
+    }
+  }
+  throw new Error(lastErr || 'ElevenLabs failed');
 }
 
 // ── Speechify (owner: "SPEECHIFY_API_KEY bhi lagana chahta hu") ─────────────
@@ -609,6 +647,9 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
     }
   }
 
+  if (opts.only) {
+    throw new Error(`engine '${opts.only}' unavailable — ${causes.join(' | ') || 'key not configured (paste it in the Providers page)'}`);
+  }
   throw new Error(`all voice engines failed — ${causes.join(' | ')}`);
 }
 
