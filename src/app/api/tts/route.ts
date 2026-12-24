@@ -17,6 +17,26 @@ export async function GET(req: NextRequest) {
   // ?engine=polly|edge|gemini → force one engine (diagnostics).
   const text = (req.nextUrl.searchParams.get('text') ?? '').slice(0, 5000);
   const only = (req.nextUrl.searchParams.get('engine') ?? '').trim() || undefined;
+  if (req.nextUrl.searchParams.get('probe') === 'engines') {
+    // Task-36: call EVERY voice engine once with a tiny line and report the
+    // exact result — so the owner (and we) can SEE why a premium engine fails.
+    const sample = 'Namaste, yeh ek chhota sa test hai.';
+    const engines = ['eleven', 'gemini', 'speechify', 'local'];
+    const report: Record<string, unknown> = {};
+    for (const eng of engines) {
+      const t0 = Date.now();
+      try {
+        const out = await Promise.race([
+          synthesizeVoicePack(sample, { only: eng }),
+          new Promise<never>((_, rej) => setTimeout(() => rej(new Error('probe timeout 45s')), 45000)),
+        ]);
+        report[eng] = { ok: true, engine: out.engine, voice: out.voice, ms: Date.now() - t0 };
+      } catch (err) {
+        report[eng] = { ok: false, error: String((err as Error)?.message ?? err).slice(0, 300), ms: Date.now() - t0 };
+      }
+    }
+    return NextResponse.json({ ok: true, sample, report });
+  }
   if (req.nextUrl.searchParams.get('probe')) {
     // diagnostics: model weight locations + last storage-mirror report
     try {

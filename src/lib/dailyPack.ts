@@ -681,6 +681,8 @@ async function generatePackInner(
       await persistPack((p) => {
         p.voiceShape = shapeNote;
         p.voiceDurSec = voiceDur || undefined;
+        p.voiceEngine = vp.engine;
+        p.voiceCauses = (vp.causes ?? []).slice(0, 6);
         p.scriptTimeline = timeline.length ? timeline : undefined;
       }, date);
     } catch (err) {

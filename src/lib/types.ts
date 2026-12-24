@@ -498,6 +498,10 @@ export interface DailyPack {
   audioSig?: string;
   /** Task-28: how the voiceover was shaped to the script (line-by-line pacing). */
   voiceShape?: string;
+  /** Task-36: WHICH engine actually spoke (elevenlabs / gemini-tts / speechify / local-core …). */
+  voiceEngine?: string;
+  /** Task-36: why the higher-priority engines failed (diagnostic — surfaced in /api/pack). */
+  voiceCauses?: string[];
   /** Task-30: real voice length (video follows it — complete voice rule). */
   voiceDurSec?: number;
   /** Task-30: the shaped per-line voice grid (all AI artifacts in Supabase). */
