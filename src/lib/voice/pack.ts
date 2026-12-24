@@ -251,11 +251,15 @@ async function geminiTtsPcm(text: string, voiceOverride?: string, stylePrefix?: 
   if (!key) throw new Error('no GEMINI_API_KEY');
   // Model names drift — try the env override first, then current + recent
   // Gemini TTS model names, moving on only when a name is rejected (404/400).
+  // Each TTS model has its OWN free-tier bucket (10 req/day each) — the chain
+  // spreads the load across every model that exists, multiplying daily capacity.
   const models = [
     process.env.GEMINI_TTS_MODEL,
-    'gemini-2.5-flash-preview-tts',
     'gemini-2.5-flash-tts',
+    'gemini-2.5-flash-preview-tts',
     'gemini-3-flash-preview-tts',
+    'gemini-2.5-pro-preview-tts',
+    'gemini-2.5-flash-preview-tts-12-2025',
   ].filter((m): m is string => Boolean(m));
   let lastErr = 'Gemini TTS returned no audio';
   for (const model of models) {
@@ -290,8 +294,11 @@ async function geminiTtsPcm(text: string, voiceOverride?: string, stylePrefix?: 
       }
       break;
     }
-    // Only continue to the next model when the NAME is the problem.
-    if (!/not found|NOT_FOUND|unknown model|deprecated|404/i.test(lastErr)) break;
+    // Continue to the next model when the NAME is wrong OR when this model's
+    // DAILY bucket is exhausted — every model carries its own 10/day bucket.
+    if (/not found|NOT_FOUND|unknown model|deprecated|404/i.test(lastErr)) continue;
+    if (/per day|per-day|daily limit|limit exceeded on Free Tier/i.test(lastErr)) continue;
+    break;
   }
   throw new Error(lastErr);
 }
@@ -551,6 +558,9 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
   if (!text) throw new Error('empty voiceover script');
   shieldProcess();
   const causes: string[] = [];
+  // When the MIA neural core is quota-dead for today, EVERY later Gemini call
+  // in this run is skipped — one call per pack, never burn the daily bucket.
+  let geminiQuotaDead = false;
 
   // 0-MIA) MIA VOICE ENGINE v3 — the INDIAN LADKI voice (Task-39). The owner
   //    heard our Kokoro core and was exact: "Energy hai hi nahi… saans ki
@@ -569,7 +579,9 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
         const pcm = await withDeadline(geminiTtsPcm(text, voice, HINGLISH_STYLE), 90000, 'mia-gemini-core');
         return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'MIA v3 (Indian ladki — energetic Hinglish)', voice, causes };
       } catch (err) {
-        causes.push(`mia-gemini-core: ${(err as Error)?.message ?? err}`);
+        const msg = (err as Error)?.message ?? String(err);
+        causes.push(`mia-gemini-core: ${msg}`);
+        if (/quota|limit exceeded/i.test(msg)) geminiQuotaDead = true;
       }
     }
   }
@@ -621,7 +633,7 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
   //    bar the owner named ("Gemini AI jesa… 99% human"). The style directive
   //    below steers it to warm conversation. Free tier, key from
   //    aistudio.google.com.
-  if (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || (await geminiKey())) {
+  if (!geminiQuotaDead && (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || (await geminiKey()))) {
     if (!opts.only || opts.only === 'gemini') {
       try {
         // One whole-text call — quota-friendly + Gemini's native sentence
@@ -690,11 +702,14 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
   }
 
 
-  // 1) Gemini TTS — the premium engine when the key exists.
-  if (!opts.only || opts.only === 'gemini') {
+  // 1) Gemini TTS — the premium engine when the key exists. ONE whole-text call
+  //    (sentence-wise calls burned the whole 10/day bucket in a single run —
+  //    the owner's daily voice must never pay that price) and skipped entirely
+  //    when the MIA core already reported the quota dead today.
+  if (!geminiQuotaDead && (!opts.only || opts.only === 'gemini')) {
     if (await geminiKey()) {
       try {
-        const pcm = await withDeadline(synthPcmSegmented(text, (seg) => geminiTtsPcm(seg)), 60000, 'gemini-tts');
+        const pcm = await withDeadline(geminiTtsPcm(text), 60000, 'gemini-tts');
         return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'gemini-tts', voice: VOICE_PACK.geminiVoice, causes };
       } catch (err) {
         causes.push(`gemini: ${(err as Error)?.message ?? err}`);
