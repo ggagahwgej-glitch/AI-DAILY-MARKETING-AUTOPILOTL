@@ -49,6 +49,49 @@ export async function GET(req: NextRequest) {
   }
   // Task-40 diagnostic: return OUR bilingual G2P's phoneme string for the
   // text — hard proof the native-Hindi G2P is live in production.
+  // Task-41c: ?audiostat=1&text=…&voice=… — synthesize and return NUMERIC
+  // speech-quality metrics (silence runs = stutter detector) so we can SEE
+  // whether the audio itself is broken, without listening.
+  if (req.nextUrl.searchParams.get('audiostat')) {
+    try {
+      const { synthesizeLocalPcm } = await import('@/lib/voice/local');
+      const text = (req.nextUrl.searchParams.get('text') ?? 'Hello! Main MIA hoon — aapki apni AI voice. Jo bhi text doge, main bol dungi. Try karo!').slice(0, 2000);
+      const voice = req.nextUrl.searchParams.get('voice') ?? undefined;
+      const t0 = Date.now();
+      const out = await synthesizeLocalPcm(text, 1.0, voice);
+      const pcm = out.pcm;
+      const n = pcm.length / 2;
+      const sr = 24000;
+      // RMS per 20ms frame + silence runs
+      const frame = Math.round(sr * 0.02);
+      const silences: number[] = [];
+      let run = 0; let sumSq = 0; let maxAbs = 0;
+      for (let i = 0; i + 1 < n * 2; i += 2) {
+        const v = pcm.readInt16LE(i) / 32768;
+        sumSq += v * v;
+        const a = Math.abs(v);
+        if (a > maxAbs) maxAbs = a;
+      }
+      for (let f = 0; f + frame <= n; f += frame) {
+        let e = 0;
+        for (let i = f; i < f + frame; i++) { const v = pcm.readInt16LE(i * 2) / 32768; e += v * v; }
+        const rms = Math.sqrt(e / frame);
+        if (rms < 0.012) { run += 20; } else { if (run >= 120) silences.push(run); run = 0; }
+      }
+      if (run >= 120) silences.push(run);
+      const dur = n / sr;
+      return NextResponse.json({
+        ok: true, voice: out.voice, ms: Date.now() - t0, text,
+        durationSec: Math.round(dur * 100) / 100,
+        tokensApprox: n, rms: Math.round(Math.sqrt(sumSq / Math.max(1, n)) * 1000) / 1000,
+        peak: Math.round(maxAbs * 1000) / 1000,
+        longSilences: silences, silenceCount: silences.length,
+        speechRatio: Math.round((1 - silences.reduce((a, b) => a + b, 0) / 1000 / dur) * 100) / 100,
+      });
+    } catch (err) {
+      return NextResponse.json({ ok: false, error: String((err as Error)?.message ?? err) });
+    }
+  }
   if (req.nextUrl.searchParams.get('g2ptest')) {
     try {
       const { hinglishToPhonemes } = await import('@/lib/voice/hinglishG2p');
