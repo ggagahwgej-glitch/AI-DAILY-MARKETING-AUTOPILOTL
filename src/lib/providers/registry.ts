@@ -308,7 +308,7 @@ export const PROVIDERS: ProviderInfo[] = [
     docs: '',
     requiresKey: false,
     keyEnv: [],
-    accessNotes: 'Our OWN bundled TTS engine (Kokoro-82M + espeak wasm + ONNX runtime) — nothing borrowed. ONE female voice (af_bella, "MIA"), human-grade prosody with sentence-wise breaths. Model weights live in OUR Supabase storage (self-hosted, nothing can be lost). English + Hinglish (Roman).',
+    accessNotes: 'Our OWN bundled TTS engine (Kokoro-82M + espeak wasm + ONNX runtime) — nothing borrowed. MIA\'s OWN signature surili voice af_mia (sweet young female — our blend of af_heart + af_nicole + af_sky), prosody engine v2 with real breaths, pitch contours and dynamic emphasis. Model weights live in OUR Supabase storage (self-hosted, nothing can be lost). English + Hinglish (Roman).',
     cost: 'free',
     watermark: 'No watermark on audio output',
     resolutionLimits: '192k polished MP3, 24kHz PCM synthesis',
