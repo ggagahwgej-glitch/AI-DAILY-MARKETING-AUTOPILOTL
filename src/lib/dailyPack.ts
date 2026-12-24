@@ -955,7 +955,7 @@ export async function getDailyPack(date = todayStr()): Promise<DailyPack | null>
  * carries an older signature is stale and rebuilds automatically (same
  * product selection) on the next trigger.
  */
-export const AUDIO_SIG = 'mia-local+sfx-scriptsync-v7-58s-fast';
+export const AUDIO_SIG = 'mia-prosody-v8-58s-natural'; // Task-37: our own voice rebuilt (real breaths + pitch contours + dynamics) — all packs regenerate
 
 export async function ensureDailyPack(opts: { force?: boolean; date?: string } = {}): Promise<DailyPack> {
   const date = opts.date ?? todayStr();

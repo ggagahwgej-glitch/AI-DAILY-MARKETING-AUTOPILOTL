@@ -383,7 +383,69 @@ export function splitSentences(script: string): string[] {
     .filter(Boolean);
 }
 
-const SILENCE_16K = (ms: number) => Buffer.alloc(Math.round(24000 * 2 * (ms / 1000))); // 24 kHz s16le silence
+/**
+ * Task-37 — PROSODY ENGINE ("Humare voice ko unke jesa hi ekdum realistic aur
+ * badhiya banao jese unhonne banaya hai"). ElevenLabs' realism = neural prosody,
+ * real breaths, pitch contours, dynamic emphasis — so we BUILD all of that
+ * into OUR OWN voice layer, sentence by sentence:
+ *   1. real INHALE breaths between sentences (shaped noise, not dead silence)
+ *   2. per-sentence pitch contour (questions rise, punches lift, gentle arc)
+ *   3. dynamic emphasis (exclamations +1.2 dB, questions +0.5 dB)
+ *   4. natural rhythm — never two gaps or sentences alike
+ */
+
+/** A real human INHALE — band-limited shaped noise (~-27 dB) with a natural
+ *  fast-rise/slow-decay envelope. Dead silence between sentences is one of
+ *  the biggest tells of a synthetic voice; real people BREATHE. */
+function breathPcm(ms: number): Buffer {
+  const n = Math.max(1, Math.round(24000 * (ms / 1000)));
+  const out = Buffer.alloc(n * 2);
+  let seed = ((ms * 2654435761) >>> 0) || 12345;
+  let lp = 0;
+  let lp2 = 0;
+  for (let i = 0; i < n; i++) {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    const white = (seed / 0xffffffff) * 2 - 1;
+    lp = lp * 0.82 + white * 0.18; // low-pass -> breathy, not hiss
+    lp2 = lp2 * 0.9 + white * 0.1; // keep some air in it
+    const t = i / n;
+    const env = Math.min(1, t / 0.22) * Math.pow(1 - t, 1.25); // inhale shape
+    const s = (lp2 * 0.7 + lp * 0.3) * env * 0.05;
+    out.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(s * 32767))), i * 2);
+  }
+  return out;
+}
+
+/** Per-sentence prosody plan — deterministic micro-variation so no two
+ *  sentences sound identical, questions rise, punch lines lift, and the whole
+ *  script has a gentle natural arc (higher at the start, settled at the end). */
+function prosodyFor(sentence: string, i: number, total: number): { pitch: number; gain: number } {
+  const s = sentence.trim();
+  const micro = 1 + (((i * 37) % 7) - 3) * 0.004; // +-1.2% — never robotic sameness
+  const arc = 1 - 0.006 * (i / Math.max(1, total - 1)); // gentle descent like real speech
+  if (/\?\s*$/.test(s)) return { pitch: micro * arc + 0.03, gain: 1.05 }; // question — rise + lift
+  if (/!\s*$/.test(s)) return { pitch: micro * arc + 0.018, gain: 1.12 }; // punch line — energy
+  return { pitch: micro * arc, gain: 1.0 }; // statement — natural settle
+}
+
+/** Apply a sentence's prosody: pitch WITHOUT tempo change (asetrate+atempo),
+ *  dynamic gain, and a soft fade-in so seams never click. */
+async function prosodyShapeSentence(pcm: Buffer, pitch: number, gain: number): Promise<Buffer> {
+  if (Math.abs(pitch - 1) < 0.002 && Math.abs(gain - 1) < 0.01) return pcm;
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pros-'));
+  try {
+    const inp = path.join(dir, 'in.pcm');
+    const outp = path.join(dir, 'out.pcm');
+    await fs.writeFile(inp, pcm);
+    const af = `asetrate=${Math.round(24000 * pitch)},atempo=${(1 / pitch).toFixed(4)},aresample=24000,volume=${gain.toFixed(3)},afade=t=in:st=0:d=0.03`;
+    const res = await runFfmpeg(['-y', '-f', 's16le', '-ar', '24000', '-ac', '1', '-i', inp, '-af', af, '-f', 's16le', '-ar', '24000', '-ac', '1', outp]);
+    if (res.code !== 0) return pcm; // never fail the voice for a prosody nicety
+    const shaped = await fs.readFile(outp);
+    return shaped.length > 512 ? shaped : pcm;
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
 
 async function synthPcmSegmented(
   text: string,
@@ -391,14 +453,18 @@ async function synthPcmSegmented(
 ): Promise<Buffer> {
   const sentences = splitSentences(text);
   const parts: Buffer[] = [];
+  parts.push(breathPcm(150)); // a tiny inhale before speaking — humans do this
   for (let i = 0; i < sentences.length; i++) {
     const seg = await engine(sentences[i], i);
     if (!seg || seg.length < 512) throw new Error(`segment ${i + 1} produced no audio`);
-    parts.push(seg);
+    // Task-37: every sentence gets its OWN prosody (pitch + emphasis) —
+    // this is the "banana" (building) part of a realistic human voice.
+    const p = prosodyFor(sentences[i], i, sentences.length);
+    parts.push(await prosodyShapeSentence(seg, p.pitch, p.gain));
     if (i < sentences.length - 1) {
-      // Natural breathing: slightly different pause before each next sentence
-      // (170–320 ms) — the "saas lene jesa" feel the owner asked for.
-      parts.push(SILENCE_16K(170 + ((i * 97) % 150)));
+      // Real breathing between sentences — rhythm varies (170-300 ms) like a
+      // real person, and the breath itself is audible like a real inhale.
+      parts.push(breathPcm(170 + ((i * 97) % 130)));
     }
   }
   return Buffer.concat(parts);
@@ -459,7 +525,32 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
   shieldProcess();
   const causes: string[] = [];
 
-  // 0-ELEVEN) ElevenLabs — the owner's explicit pick ("Eleven lab jesa
+  // 0) MIA LOCAL CORE — OUR OWN voice, BUILT (Task-37). The owner was clear:
+  //    "Mene voice use karane nahi bola. Humare voice ko unke jesa hi ekdum
+  //    realistic aur badhiya banao jese unhonne banaya hai. Use karna aur
+  //    banana. Dono me bohot farak hai." — so the DAILY voice is OUR engine
+  //    (Kokoro-82M neural core + our own PROSODY ENGINE: real inhale breaths,
+  //    per-sentence pitch contours, dynamic emphasis, natural rhythm) — this
+  //    is us BUILDING a realistic human voice, not renting someone else's.
+  //    The network voices below are EMERGENCY fallbacks only — used solely
+  //    when our own engine cannot synthesize at all.
+  if (!opts.only || opts.only === 'local') {
+    try {
+      const speeds = [1.02, 1.0, 1.01, 0.99, 1.0];
+      const pcm = await withDeadline(
+        synthPcmSegmented(text, (seg, i) => synthesizeLocalPcm(seg, speeds[i % speeds.length]).then((o) => o.pcm)),
+        180000,
+        'mia-local-core',
+      );
+      return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'local-core (our own — prosody engine v2)', voice: MIA_LOCAL.voice, causes };
+    } catch (err) {
+      const msg = `local-core: ${(err as Error)?.message ?? err}`;
+      if (opts.only === 'local') throw new Error(msg);
+      causes.push(msg);
+    }
+  }
+
+  // 0-ELEVEN) EMERGENCY fallback — ElevenLabs — the owner's explicit pick ("Eleven lab jesa
   //    human"). Premium human voice; the key is pasted in the Providers page.
   //    Section rhythm + pacing shaping still apply on top.
   if (!opts.only || opts.only === 'eleven') {
@@ -469,7 +560,7 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
         // so we never burn credits sentence-by-sentence; ElevenLabs' own
         // sentence prosody is more human than stitched segments anyway.
         const pcm = await withDeadline(elevenTtsPcm(text), 120000, 'elevenlabs');
-        return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'elevenlabs (human premium)', voice: 'ElevenLabs', causes };
+        return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'elevenlabs (emergency fallback)', voice: 'ElevenLabs', causes };
       } catch (err) {
         causes.push(`elevenlabs: ${(err as Error)?.message ?? err}`);
       }
@@ -488,7 +579,7 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
         // prosody (owner: ElevenLabs has a limit, so every human engine call
         // counts).
         const pcm = await withDeadline(geminiTtsPcm(text), 60000, 'gemini-tts');
-        return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'gemini-tts (human)', voice: VOICE_PACK.geminiVoice, causes };
+        return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'gemini-tts (emergency fallback)', voice: VOICE_PACK.geminiVoice, causes };
       } catch (err) {
         causes.push(`gemini: ${(err as Error)?.message ?? err}`);
       }
@@ -502,7 +593,7 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
     if (await speechifyKey()) {
       try {
         const pcm = await withDeadline(speechifyTtsPcm(text), 120000, 'speechify');
-        return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'speechify (human premium)', voice: 'Speechify', causes };
+        return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'speechify (emergency fallback)', voice: 'Speechify', causes };
       } catch (err) {
         causes.push(`speechify: ${(err as Error)?.message ?? err}`);
       }
@@ -549,26 +640,6 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
     // fall through — the chain below runs as the LAST resort (local core etc.)
   }
 
-  // 0) MIA LOCAL CORE — our own in-app engine (Kokoro-82M + espeak + ONNX,
-  //    Apache-2.0). Like a game engine's built-in voice: no speech service
-  //    involved. This is the pack's real identity voice. Sentence-wise
-  //    synthesis with natural breaths + micro rate variation — the same human
-  //    prosody treatment the network engines get.
-  if (!opts.only || opts.only === 'local') {
-    try {
-      const speeds = [1.02, 1.0, 1.01, 0.99, 1.0];
-      const pcm = await withDeadline(
-        synthPcmSegmented(text, (seg, i) => synthesizeLocalPcm(seg, speeds[i % speeds.length]).then((o) => o.pcm)),
-        180000,
-        'mia-local-core',
-      );
-      return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'local-core (our own)', voice: MIA_LOCAL.voice, causes };
-    } catch (err) {
-      const msg = `local-core: ${(err as Error)?.message ?? err}`;
-      if (opts.only === 'local') throw new Error(msg);
-      causes.push(msg);
-    }
-  }
 
   // 1) Gemini TTS — the premium engine when the key exists.
   if (!opts.only || opts.only === 'gemini') {
