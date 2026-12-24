@@ -2,13 +2,15 @@
  * Prebuild: everything the MIA Local Core runtime needs at run time that
  * webpack/file-tracing cannot see:
  *   1. ONNX Runtime WASM -> /public/ai (served from our own origin).
- *   2. The Kokoro voice embedding for the ONE pack voice (af_bella) extracted
- *      from the open voices-v1.0.bin (downloaded once from the Kokoro-ONNX
- *      GitHub release, cached in models/) into node_modules/kokoro-js/voices/,
- *      where kokoro-js's Node fs loader looks for it. postbuild-ai.mjs copies
- *      it into .next/server/voices/ so the bundled runtime finds it.
+ *   2. Kokoro voice embeddings. kokoro-js ships ALL stock voices in
+ *      node_modules/kokoro-js/voices/ (ground truth). Task-38: MIA's OWN
+ *      signature voice — af_mia, a sweet young female ("Ladki ki surili awaaz")
+ *      BLENDED by us from the open female voices (0.55 af_heart [A-grade] +
+ *      0.25 af_nicole [soft] + 0.20 af_sky [young, bright]) — built
+ *      deterministically on every build. af_bella stays as the safe fallback.
+ *      postbuild-ai.mjs copies every voice into .next/server/voices/.
  */
-import { copyFileSync, mkdirSync, readdirSync, existsSync, statSync, openSync, readSync, closeSync, writeFileSync } from 'fs';
+import { copyFileSync, mkdirSync, readdirSync, existsSync, statSync, readFileSync, writeFileSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -27,47 +29,42 @@ for (const f of readdirSync(src)) {
 }
 console.log(`prepare-ai-runtime: ${copied} wasm file(s) -> public/ai`);
 
-// 2) Kokoro voice embedding for the pack voice. kokoro-js ships all voices in
-//    node_modules/kokoro-js/voices/ — use the package's own file when present
-//    (ground truth). Only if a pruned install lacks it do we download the open
-//    voices-v1.0.bin and extract the canonical slice.
-const VOICE = 'af_bella';
-const VOICE_INDEX = 3; // canonical Kokoro voice order (af_heart, af_alloy, af_aoede, af_bella, …)
+// 2) Voices — af_mia (our own signature blend) + af_bella (classic fallback).
+const VOICE = 'af_mia';
+const BLEND = [
+  ['af_heart', 0.55],
+  ['af_nicole', 0.25],
+  ['af_sky', 0.2],
+];
 const VOICE_STRIDE = 510 * 256 * 4; // rows × style-dim × float32
-const VOICES_BIN_URL =
-  'https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/voices-v1.0.bin';
-
 const voicesDir = join(root, 'node_modules', 'kokoro-js', 'voices');
 const outBin = join(voicesDir, `${VOICE}.bin`);
+
+// 2a) Build af_mia — our own signature voice — from the shipped sweet voices.
+if (!existsSync(outBin) || statSync(outBin).size < VOICE_STRIDE) {
+  const srcPaths = BLEND.map(([n]) => join(voicesDir, `${n}.bin`));
+  if (srcPaths.every((p) => existsSync(p) && statSync(p).size >= VOICE_STRIDE)) {
+    const acc = new Float32Array(510 * 256);
+    for (const [name, w] of BLEND) {
+      const buf = readFileSync(join(voicesDir, `${name}.bin`));
+      const f32 = new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + VOICE_STRIDE));
+      for (let i = 0; i < acc.length; i++) acc[i] += f32[i] * w;
+    }
+    mkdirSync(voicesDir, { recursive: true });
+    writeFileSync(outBin, Buffer.from(acc.buffer.slice(0, VOICE_STRIDE)));
+    console.log(`prepare-ai-runtime: ${VOICE}.bin BUILT (blend: ${BLEND.map(([n, w]) => `${n}×${w}`).join(' + ')})`);
+  } else {
+    console.warn(`prepare-ai-runtime: blend sources missing — ${VOICE}.bin not built`);
+  }
+}
 if (existsSync(outBin) && statSync(outBin).size >= VOICE_STRIDE) {
-  console.log(`prepare-ai-runtime: ${VOICE}.bin already shipped with kokoro-js ✓`);
-  // Serve it from our own statics — the bundled runtime fetches it here.
   copyFileSync(outBin, join(dst, `${VOICE}.bin`));
   console.log(`prepare-ai-runtime: ${VOICE}.bin -> public/ai/`);
-} else {
-  const models = join(root, 'models');
-  mkdirSync(models, { recursive: true });
-  const binPath = join(models, 'voices-v1.0.bin');
-  if (!existsSync(binPath) || statSync(binPath).size < VOICE_STRIDE) {
-    console.log('prepare-ai-runtime: downloading voices-v1.0.bin …');
-    try {
-      const res = await fetch(VOICES_BIN_URL);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      writeFileSync(binPath, Buffer.from(await res.arrayBuffer()));
-    } catch (err) {
-      // Non-fatal: offline/dev builds proceed without the local-core voice; the
-      // runtime falls back to the network engines. Build machines (Vercel) have
-      // network access and will fetch it.
-      console.warn(`prepare-ai-runtime: voices download skipped (${err})`);
-      process.exit(0);
-    }
-  }
-  const fd = openSync(binPath, 'r');
-  const slice = Buffer.alloc(VOICE_STRIDE);
-  readSync(fd, slice, 0, VOICE_STRIDE, VOICE_INDEX * VOICE_STRIDE);
-  closeSync(fd);
-  mkdirSync(voicesDir, { recursive: true });
-  writeFileSync(outBin, slice);
-  copyFileSync(outBin, join(dst, `${VOICE}.bin`));
-  console.log(`prepare-ai-runtime: ${VOICE}.bin (${slice.length}B) -> node_modules/kokoro-js/voices/ + public/ai/`);
+}
+
+// 2b) af_bella — the classic fallback voice (also served from our statics).
+const BELLA_BIN = join(voicesDir, 'af_bella.bin');
+if (existsSync(BELLA_BIN) && statSync(BELLA_BIN).size >= VOICE_STRIDE) {
+  copyFileSync(BELLA_BIN, join(dst, 'af_bella.bin'));
+  console.log('prepare-ai-runtime: af_bella.bin -> public/ai/ (fallback)');
 }

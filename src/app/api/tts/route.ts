@@ -17,6 +17,7 @@ export async function GET(req: NextRequest) {
   // ?engine=polly|edge|gemini → force one engine (diagnostics).
   const text = (req.nextUrl.searchParams.get('text') ?? '').slice(0, 5000);
   const only = (req.nextUrl.searchParams.get('engine') ?? '').trim() || undefined;
+  const voice = (req.nextUrl.searchParams.get('voice') ?? '').trim() || undefined;
   if (req.nextUrl.searchParams.get('probe') === 'engines') {
     // Task-36: call EVERY voice engine once with a tiny line and report the
     // exact result — so the owner (and we) can SEE why a premium engine fails.
@@ -50,7 +51,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ ok: true, pack: voicePackStatus() });
   }
   try {
-    const out = await synthesizeVoicePack(text, { only });
+    const out = await synthesizeVoicePack(text, { only, voiceOverride: voice });
     return new NextResponse(new Uint8Array(out.audio), {
       status: 200,
       headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store', 'x-mia-engine': out.engine, 'x-mia-voice': out.voice },

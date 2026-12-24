@@ -421,11 +421,15 @@ function breathPcm(ms: number): Buffer {
  *  script has a gentle natural arc (higher at the start, settled at the end). */
 function prosodyFor(sentence: string, i: number, total: number): { pitch: number; gain: number } {
   const s = sentence.trim();
-  const micro = 1 + (((i * 37) % 7) - 3) * 0.004; // +-1.2% — never robotic sameness
-  const arc = 1 - 0.006 * (i / Math.max(1, total - 1)); // gentle descent like real speech
-  if (/\?\s*$/.test(s)) return { pitch: micro * arc + 0.03, gain: 1.05 }; // question — rise + lift
-  if (/!\s*$/.test(s)) return { pitch: micro * arc + 0.018, gain: 1.12 }; // punch line — energy
-  return { pitch: micro * arc, gain: 1.0 }; // statement — natural settle
+  // Task-38 "SURILI" tuning (owner: "Ladki ki surili awaaz honi chahiye"):
+  // a bright base lift (+2.5% — younger, sweeter timbre), WIDER melodic
+  // variation (±2.1%) so the melody of the voice is actually heard, a gentler
+  // overall arc, livelier questions and brighter punch lines.
+  const micro = 1.025 + (((i * 37) % 7) - 3) * 0.007; // never two sentences alike — melodic, not flat
+  const arc = 1 - 0.004 * (i / Math.max(1, total - 1)); // gentle descent like real speech
+  if (/\?\s*$/.test(s)) return { pitch: micro * arc + 0.045, gain: 1.07 }; // question — clear sweet rise
+  if (/!\s*$/.test(s)) return { pitch: micro * arc + 0.028, gain: 1.14 }; // punch line — bright energy
+  return { pitch: micro * arc, gain: 1.02 }; // statement — warm, natural settle
 }
 
 /** Apply a sentence's prosody: pitch WITHOUT tempo change (asetrate+atempo),
@@ -496,7 +500,7 @@ async function polishPcmToMp3(pcm: Buffer): Promise<Buffer> {
       [
         'highpass=f=70',                      // kill rumble
         'bass=g=1.9:f=120:width_type=q',      // warmth
-        'treble=g=1.1:f=3200:width_type=q',   // gentle presence (soft = human)
+        'treble=g=1.6:f=3400:width_type=q',   // Task-38: brighter air — surili (sweet & clear), never harsh
         'acompressor=threshold=-18dB:ratio=2.5:attack=12:release=160:makeup=2',
         'adeclip',
         'aresample=44100',
@@ -519,7 +523,7 @@ async function polishPcmToMp3(pcm: Buffer): Promise<Buffer> {
  * reachable — callers treat that as a voiceless video, which the owner
  * prefers over anything synthetic-sounding.
  */
-export async function synthesizeVoicePack(script: string, opts: { only?: string; language?: 'en' | 'hi' } = {}): Promise<VoicePackOutput> {
+export async function synthesizeVoicePack(script: string, opts: { only?: string; language?: 'en' | 'hi'; voiceOverride?: string } = {}): Promise<VoicePackOutput> {
   const text = script.trim();
   if (!text) throw new Error('empty voiceover script');
   shieldProcess();
@@ -538,11 +542,11 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
     try {
       const speeds = [1.02, 1.0, 1.01, 0.99, 1.0];
       const pcm = await withDeadline(
-        synthPcmSegmented(text, (seg, i) => synthesizeLocalPcm(seg, speeds[i % speeds.length]).then((o) => o.pcm)),
+        synthPcmSegmented(text, (seg, i) => synthesizeLocalPcm(seg, speeds[i % speeds.length], opts.voiceOverride).then((o) => o.pcm)),
         180000,
         'mia-local-core',
       );
-      return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'local-core (our own — prosody engine v2)', voice: MIA_LOCAL.voice, causes };
+      return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'local-core (MIA surili voice — prosody v2)', voice: opts.voiceOverride || MIA_LOCAL.voice, causes };
     } catch (err) {
       const msg = `local-core: ${(err as Error)?.message ?? err}`;
       if (opts.only === 'local') throw new Error(msg);

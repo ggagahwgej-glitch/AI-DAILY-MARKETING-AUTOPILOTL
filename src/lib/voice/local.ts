@@ -20,8 +20,15 @@ import os from 'os';
 
 export const MIA_LOCAL = {
   id: 'local-core',
-  /** The ONE voice of the pack (female — non-negotiable). */
-  voice: 'af_bella',
+  /**
+   * Task-38 — MIA's OWN signature voice: af_mia, a SWEET YOUNG FEMALE
+   * ("Ladki ki surili awaaz honi chahiye") BLENDED by us from Kokoro's open
+   * female voices (0.55 af_heart [A-grade, warm & sweet] + 0.25 af_nicole
+   * [soft 🎧] + 0.20 af_sky [young & bright]) — built deterministically on
+   * every build by scripts/copy-ai-wasm.mjs. Exists nowhere else — it is
+   * OURS. Override with MIA_VOICE_NAME env to try any stock voice.
+   */
+  voice: process.env.MIA_VOICE_NAME || 'af_mia',
   modelId: 'onnx-community/Kokoro-82M-v1.0-ONNX',
   dtype: 'q8' as const,
   sampleRate: 24000,
@@ -35,7 +42,7 @@ export interface LocalVoiceOutput {
 }
 
 let ttsPromise: Promise<unknown> | null = null;
-let voiceCache: Buffer | null = null;
+const voiceCache = new Map<string, Buffer>();
 
 /**
  * kokoro-js loads its voice embeddings with fs.readFile from
@@ -53,13 +60,24 @@ function patchVoiceLoading(): void {
   fsp.readFile = async (...args: unknown[]) => {
     const p = args[0];
     if (typeof p === 'string' && p.includes('voices') && p.endsWith('.bin')) {
-      if (!voiceCache) {
-        const origin = process.env.MIA_WASM_PATHS || 'https://ai-daily-marketing-autopilot.vercel.app/ai/';
-        const res = await fetch(`${origin}af_bella.bin`, { cache: 'no-store' });
-        if (!res.ok) throw new Error(`voice fetch failed (${res.status})`);
-        voiceCache = Buffer.from(await res.arrayBuffer());
+      // Task-38: serve the REQUESTED voice by name (af_mia is our own blend)
+      // from our /public/ai statics; fall back to classic af_bella.
+      const name = ((p.split('/').pop() ?? 'af_bella').replace(/\.bin$/, '') || 'af_bella') as string;
+      const cached = voiceCache.get(name);
+      if (cached) return cached;
+      const origin = process.env.MIA_WASM_PATHS || 'https://ai-daily-marketing-autopilot.vercel.app/ai/';
+      for (const tryName of [name, 'af_bella']) {
+        try {
+          const res = await fetch(`${origin}${tryName}.bin`, { cache: 'no-store' });
+          if (!res.ok) throw new Error(`${res.status}`);
+          const buf = Buffer.from(await res.arrayBuffer());
+          voiceCache.set(name, buf);
+          return buf;
+        } catch {
+          /* try the fallback voice */
+        }
       }
-      return voiceCache;
+      throw new Error('voice fetch failed');
     }
     return orig(...args);
   };
@@ -113,10 +131,18 @@ async function loadEngine(): Promise<{
         /* transformers.js not present — kokoro-js will fail and fall through */
       }
       const src = process.env.MIA_MODEL_ID || modelDir;
-      return await kmod.KokoroTTS.from_pretrained(src, {
+      const tts = await kmod.KokoroTTS.from_pretrained(src, {
         dtype: MIA_LOCAL.dtype,
         device: 'cpu',
       });
+      // Task-38: kokoro-js validates voice names against its STOCK list and
+      // throws for our own signature voice (af_mia). Accept any af_* name —
+      // the patched loader above serves our blended embedding.
+      const anyTts = tts as unknown as { _validate_voice?: (v: string) => string };
+      if (typeof anyTts._validate_voice === 'function') {
+        anyTts._validate_voice = (v: string) => v.at(0) ?? 'a';
+      }
+      return tts;
     })();
   }
   return (await ttsPromise) as Awaited<ReturnType<typeof loadEngine>>;
@@ -136,14 +162,15 @@ function floatTo16le(f: Float32Array): Buffer {
  * Throws on failure (callers fall through to the network engines — never a
  * robot voice).
  */
-export async function synthesizeLocalPcm(text: string, speed = 1.0): Promise<LocalVoiceOutput> {
+export async function synthesizeLocalPcm(text: string, speed = 1.0, voiceOverride?: string): Promise<LocalVoiceOutput> {
   const engine = await loadEngine();
-  const audio = await engine.generate(text, { voice: MIA_LOCAL.voice, speed });
+  const voice = voiceOverride || MIA_LOCAL.voice;
+  const audio = await engine.generate(text, { voice, speed });
   if (!audio?.audio || audio.audio.length < 2400) throw new Error('local engine returned empty audio');
   return {
     pcm: floatTo16le(audio.audio),
     sampleRate: audio.sampling_rate || MIA_LOCAL.sampleRate,
-    voice: MIA_LOCAL.voice,
+    voice,
   };
 }
 
