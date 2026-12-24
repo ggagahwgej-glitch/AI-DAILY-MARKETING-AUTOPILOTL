@@ -595,6 +595,31 @@ async function polishPcmToMp3(pcm: Buffer): Promise<Buffer> {
  * reachable — callers treat that as a voiceless video, which the owner
  * prefers over anything synthetic-sounding.
  */
+/** Task-41f diagnostic: the SAME full pipeline (sentence split + prosody +
+ *  gaps) as synthesizeVoicePack, but returns the final PCM so ?fullstat=1 can
+ *  measure exactly what the owner hears (before mp3 encoding). */
+export async function synthesizeVoicePackPcm(script: string, opts: { only?: string; language?: 'en' | 'hi'; voiceOverride?: string } = {}): Promise<{ pcm: Buffer; voice: string }> {
+  const text = script.trim();
+  if (!text) throw new Error('empty voiceover script');
+  shieldProcess();
+  const speeds = [1.0, 1.005, 0.995, 1.01, 0.99, 1.0];
+  const englishVoice = 'af_heart';
+  const hindiVoice = 'hf_beta';
+  const isPureEnglish = (t: string): boolean => {
+    const words = t.toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(Boolean);
+    if (!words.length) return false;
+    const hindiHints = /[\u0900-\u097f]/.test(t) || /\b(hai|hain|ho|ka|ki|ke|me|mein|se|ko|aur|ya|ye|yeh|wo|woh|kya|nahi|nahin|bahut|bohot|bhi|toh|hi|na|par|pe|wala|wali|kar|karo|karna|denge|dungi|dunga|hoon|hun|main|aap|aapka|aapki|tum|tumhara|hum|jo|so|isliye|lekin|magar|phir|ab|jab|tab|kab|kyunki|ekdum|badhiya|accha|achha|theek|paisa|vasool|zindagi|dost|yaar|bhai|sirf|keval|bas|aaj|kal|yaad|dil|jaan|sapna|khush|pyaar|pyar|masti|dhamaal|shandar|kamaal|lajawab|behtareen|sahi|galat|asli|nakli|poora|naya|purana|bada|chhota|sundar|mast|zabardast|tagda|khaas|bilkul|zaroor|jarur|waqt|din|raat|ghar|kaam|cheez|daam|kimat|dil|mauka|fayda|nuksaan|saal|mahina|hafta|pal|lamha|umeed|hausla|himmat|junoon|rang|roshni|hawaa|aasmaan|zameen|nazar|andaaz|shaan|swag)\b/.test(t.toLowerCase());
+    return !hindiHints;
+  };
+  const voiceForSegment = (seg: string): string => (opts.voiceOverride ? opts.voiceOverride : isPureEnglish(seg) ? englishVoice : hindiVoice);
+  const pcm = await withDeadline(
+    synthPcmSegmented(text, (seg, i) => synthesizeLocalPcm(seg, speeds[i % speeds.length], voiceForSegment(seg)).then((o) => o.pcm)),
+    180000,
+    'mia-bilingual-v5',
+  );
+  return { pcm, voice: voiceForSegment(text) };
+}
+
 export async function synthesizeVoicePack(script: string, opts: { only?: string; language?: 'en' | 'hi'; voiceOverride?: string } = {}): Promise<VoicePackOutput> {
   const text = script.trim();
   if (!text) throw new Error('empty voiceover script');

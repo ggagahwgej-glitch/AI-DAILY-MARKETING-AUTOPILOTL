@@ -49,6 +49,37 @@ export async function GET(req: NextRequest) {
   }
   // Task-40 diagnostic: return OUR bilingual G2P's phoneme string for the
   // text — hard proof the native-Hindi G2P is live in production.
+  // Task-41f: ?fullstat=1 — stats of the FULL owner-facing pipeline
+  // (synthesizeVoicePackPcm: sentence split + prosody + gaps — EXACTLY what
+  // the voice page and auditions produce, before mp3 encoding).
+  if (req.nextUrl.searchParams.get('fullstat')) {
+    try {
+      const { synthesizeVoicePackPcm } = await import('@/lib/voice/pack');
+      const text = (req.nextUrl.searchParams.get('text') ?? 'Hello! Main MIA hoon — aapki apni AI voice. Jo bhi text doge, main bol dungi. Try karo!').slice(0, 2000);
+      const voice = req.nextUrl.searchParams.get('voice') ?? undefined;
+      const t0 = Date.now();
+      const { pcm, voice: usedVoice } = await synthesizeVoicePackPcm(text, { voiceOverride: voice });
+      const n = pcm.length / 2; const sr = 24000;
+      const frame = Math.round(sr * 0.02);
+      const silences: number[] = []; const silenceStarts: number[] = []; const fineSilences: number[] = [];
+      let run = 0; let runStart = 0; let sumSq = 0; let maxAbs = 0;
+      for (let i = 0; i + 1 < n * 2; i += 2) { const v = pcm.readInt16LE(i) / 32768; sumSq += v * v; const a = Math.abs(v); if (a > maxAbs) maxAbs = a; }
+      for (let f = 0; f + frame <= n; f += frame) {
+        let e = 0;
+        for (let i = f; i < f + frame; i++) { const v = pcm.readInt16LE(i * 2) / 32768; e += v * v; }
+        if (Math.sqrt(e / frame) < 0.012) { if (run === 0) runStart = f / sr; run += 20; } else {
+          if (run >= 120) { silences.push(run); silenceStarts.push(Math.round(runStart * 100) / 100); }
+          if (run >= 40 && run < 120) fineSilences.push(run);
+          run = 0;
+        }
+      }
+      if (run >= 120) { silences.push(run); silenceStarts.push(Math.round(runStart * 100) / 100); }
+      const dur = n / sr;
+      return NextResponse.json({ ok: true, path: 'FULL owner pipeline', voice: usedVoice, ms: Date.now() - t0, text, durationSec: Math.round(dur * 100) / 100, rms: Math.round(Math.sqrt(sumSq / Math.max(1, n)) * 1000) / 1000, peak: Math.round(maxAbs * 1000) / 1000, longSilences: silences, silenceStartsSec: silenceStarts, silenceCount: silences.length, microSilences40to120ms: fineSilences, microSilenceCount: fineSilences.length, speechRatio: Math.round((1 - silences.reduce((a, b) => a + b, 0) / 1000 / dur) * 100) / 100 });
+    } catch (err) {
+      return NextResponse.json({ ok: false, error: String((err as Error)?.message ?? err) });
+    }
+  }
   // Task-41e: ?stockstat=1 — run kokoro-js's OWN stock generate() path
   // (English phonemizer -> tokenizer -> model) on a pure-English sentence and
   // return the SAME audio stats. If stock English is ALSO broken, the model/
