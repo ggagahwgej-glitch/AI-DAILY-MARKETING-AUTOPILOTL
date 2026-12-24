@@ -86,7 +86,13 @@ if (existsSync(ESPEAK_JS)) {
   const raw = readFileSync(ESPEAK_JS, 'utf8');
   const patched = raw
     .replace(/import\.meta\.url/g, '"file:///tmp/espeak-ng/espeak-ng.mjs"')
-    .replace("Module['locateFile'] = function (path, prefix)", "Module['locateFile'] = Module['locateFile'] || function (path, prefix)");
+    .replace("Module['locateFile'] = function (path, prefix)", "Module['locateFile'] = Module['locateFile'] || function (path, prefix)")
+    // 3. webpack mis-compiles `await import("module")` (references a module id
+    //    that does not exist in the server chunk) -> createRequire undefined ->
+    //    "a is not a function" during G2P init. Replace it with a universal
+    //    require that works in the bundled CJS chunk AND in dev.
+    .replace('if(ENVIRONMENT_IS_NODE){const{createRequire}=await import("module");let dirname="file:///tmp/espeak-ng/espeak-ng.mjs";if(dirname.startsWith("data:")){dirname="/"}var require=createRequire(dirname)}',
+             'var __miaReq=(typeof require==="function")?require:(typeof process!=="undefined"&&process.mainModule?process.mainModule.require.bind(process.mainModule):undefined);if(ENVIRONMENT_IS_NODE){var require=__miaReq}');
   if (patched !== raw) {
     writeFileSync(ESPEAK_JS, patched);
     console.log('prepare-ai-runtime: espeak-ng.js PATCHED (bundleable + locateFile config honored)');

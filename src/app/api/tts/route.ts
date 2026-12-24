@@ -55,7 +55,7 @@ export async function GET(req: NextRequest) {
       const sample = text.trim() || 'Glow game level up karna hai kya? Pehle number pe, yeh lipstick, ekdum badhiya glow, bilkul asli paisa vasool.';
       return NextResponse.json({ ok: true, text: sample, phonemes: await hinglishToPhonemes(sample) });
     } catch (err) {
-      return NextResponse.json({ ok: false, error: String((err as Error)?.message ?? err) });
+      return NextResponse.json({ ok: false, error: String((err as Error)?.message ?? err), stack: String((err as Error)?.stack ?? '').slice(0, 1200) });
     }
   }
   if (!text.trim()) {
