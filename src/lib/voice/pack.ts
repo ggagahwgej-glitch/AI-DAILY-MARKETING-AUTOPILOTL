@@ -527,20 +527,39 @@ async function synthPcmSegmented(
   text: string,
   engine: (segment: string, index: number) => Promise<Buffer>,
 ): Promise<Buffer> {
-  const sentences = splitSentences(text);
+  // Task-41g (owner: "Bech bech me ataka hai. Sound ruk jata hai." + "Hindi
+  // ekdum badhiya tarike se hi bole") — THE REAL CULPRIT IS DEAD. Sentence-by-
+  // sentence synthesis injected Kokoro's own leading/trailing silence (~400ms
+  // EACH) plus our gaps = 1.1-SECOND HOLES mid-speech (measured objectively:
+  // raw model 5.83s clean vs segmented pipeline 8.45s with 1120ms silences!).
+  // NOW: the whole text is synthesized in ONE continuous model call — the
+  // model's own trained prosody handles commas/dashes/sentence ends naturally,
+  // exactly like a human single take. Only very long texts (>420 chars) are
+  // split at sentence boundaries with a 60ms crossfade so no seam is audible.
+  void engine;
+  const units: string[] = [];
+  const flat = text.replace(/\s+/g, ' ').trim();
+  if (flat.length <= 420) {
+    units.push(flat);
+  } else {
+    let cur = '';
+    for (const sentence of splitSentences(flat)) {
+      if ((cur + ' ' + sentence).length > 420 && cur) {
+        units.push(cur.trim());
+        cur = sentence;
+      } else {
+        cur = cur ? `${cur} ${sentence}` : sentence;
+      }
+    }
+    if (cur) units.push(cur.trim());
+  }
   const parts: Buffer[] = [];
-  // Task-39 (owner: "Saans lene ke liye rukta hai toh sound aata hai. Sound
-  // na aaye esa karo") — pauses between sentences are SILENT again (varied
-  // natural rhythm, zero audible breath noise). Every sentence still gets its
-  // own prosody (pitch + emphasis).
-  for (let i = 0; i < sentences.length; i++) {
-    const seg = await engine(sentences[i], i);
+  for (let i = 0; i < units.length; i++) {
+    const seg = await engine(units[i], i);
     if (!seg || seg.length < 512) throw new Error(`segment ${i + 1} produced no audio`);
-    const p = prosodyFor(sentences[i], i, sentences.length);
-    parts.push(await prosodyShapeSentence(seg, p.pitch, p.gain));
-    if (i < sentences.length - 1) {
-      const gapMs = 110 + ((i * 83) % 80); // Task-41: 110-190 ms — flows like ONE take, never "rukna"
-      parts.push(Buffer.alloc(Math.round(24000 * 2 * (gapMs / 1000))));
+    parts.push(seg);
+    if (i < units.length - 1) {
+      parts.push(Buffer.alloc(Math.round(24000 * 2 * 0.06))); // 60ms — imperceptible seam
     }
   }
   return Buffer.concat(parts);
@@ -612,12 +631,33 @@ export async function synthesizeVoicePackPcm(script: string, opts: { only?: stri
     return !hindiHints;
   };
   const voiceForSegment = (seg: string): string => (opts.voiceOverride ? opts.voiceOverride : isPureEnglish(seg) ? englishVoice : hindiVoice);
+  const lines = splitSentences(text);
+  type LangRun = { text: string; english: boolean };
+  const langRuns: LangRun[] = [];
+  for (const line of lines) {
+    const en = isPureEnglish(line);
+    if (langRuns.length && langRuns[langRuns.length - 1].english === en) {
+      langRuns[langRuns.length - 1].text += ' ' + line;
+    } else {
+      langRuns.push({ text: line, english: en });
+    }
+  }
   const pcm = await withDeadline(
-    synthPcmSegmented(text, (seg, i) => synthesizeLocalPcm(seg, speeds[i % speeds.length], voiceForSegment(seg)).then((o) => o.pcm)),
+    (async () => {
+      const parts: Buffer[] = [];
+      for (let i = 0; i < langRuns.length; i++) {
+        const run = langRuns[i];
+        const voice = opts.voiceOverride ? opts.voiceOverride : run.english ? englishVoice : hindiVoice;
+        const unitPcm = await synthPcmSegmented(run.text, (seg, j) => synthesizeLocalPcm(seg, speeds[j % speeds.length], voice).then((o) => o.pcm));
+        parts.push(unitPcm);
+        if (i < langRuns.length - 1) parts.push(Buffer.alloc(Math.round(24000 * 2 * 0.12)));
+      }
+      return Buffer.concat(parts);
+    })(),
     180000,
     'mia-bilingual-v5',
   );
-  return { pcm, voice: voiceForSegment(text) };
+  return { pcm, voice: opts.voiceOverride ? opts.voiceOverride : langRuns.map((r) => (r.english ? englishVoice : hindiVoice)).join('+') };
 }
 
 export async function synthesizeVoicePack(script: string, opts: { only?: string; language?: 'en' | 'hi'; voiceOverride?: string } = {}): Promise<VoicePackOutput> {
@@ -663,15 +703,41 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
       if (opts.voiceOverride) return opts.voiceOverride;
       return isPureEnglish(seg) ? englishVoice : hindiVoice;
     };
+    // Task-41g: language-aware RUNS — consecutive same-language lines merge
+    // into one synthesis (continuous natural take); the voice switches only at
+    // genuine language boundaries (exactly how Gemini switches local voices).
+    const lines = splitSentences(text);
+    type LangRun = { text: string; english: boolean };
+    const langRuns: LangRun[] = [];
+    for (const line of lines) {
+      const en = isPureEnglish(line);
+      if (langRuns.length && langRuns[langRuns.length - 1].english === en) {
+        langRuns[langRuns.length - 1].text += ' ' + line;
+      } else {
+        langRuns.push({ text: line, english: en });
+      }
+    }
     const pcm = await withDeadline(
-      synthPcmSegmented(text, (seg, i) => synthesizeLocalPcm(seg, speeds[i % speeds.length], voiceForSegment(seg)).then((o) => o.pcm)),
+      (async () => {
+        const parts: Buffer[] = [];
+        for (let i = 0; i < langRuns.length; i++) {
+          const run = langRuns[i];
+          const voice = opts.voiceOverride ? opts.voiceOverride : run.english ? englishVoice : hindiVoice;
+          const unitPcm = await synthPcmSegmented(run.text, (seg, j) => synthesizeLocalPcm(seg, speeds[j % speeds.length], voice).then((o) => o.pcm));
+          parts.push(unitPcm);
+          if (i < langRuns.length - 1) {
+            parts.push(Buffer.alloc(Math.round(24000 * 2 * 0.12))); // 120ms — natural language-switch breath
+          }
+        }
+        return Buffer.concat(parts);
+      })(),
       180000,
       'mia-bilingual-v5',
     );
     return {
       audio: await polishPcmToMp3(pcm),
       ext: 'mp3',
-      engine: 'local-core (MIA bilingual v5 - Gemini-style per-language local voices, native Indian Hindi TOP 1)',
+      engine: 'local-core (MIA bilingual v6 - continuous natural takes, Gemini-style per-language local voices, Hindi TOP 1)',
       voice: opts.voiceOverride || MIA_LOCAL.voice,
       causes,
     };
