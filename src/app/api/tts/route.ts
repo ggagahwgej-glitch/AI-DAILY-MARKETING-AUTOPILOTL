@@ -52,6 +52,20 @@ export async function GET(req: NextRequest) {
   // Task-41f: ?fullstat=1 — stats of the FULL owner-facing pipeline
   // (synthesizeVoicePackPcm: sentence split + prosody + gaps — EXACTLY what
   // the voice page and auditions produce, before mp3 encoding).
+  // Task-41i diagnostic: ?devtest=1&text=… — show the EXACT Devanagari
+  // script MIA speaks for the text (proof: "Hello! Main MIA hoon" →
+  // "हैलो! मैं मिया हूँ" — 100% Indian) + the final phoneme string.
+  if (req.nextUrl.searchParams.get('devtest')) {
+    try {
+      const text = (req.nextUrl.searchParams.get('text') ?? 'Hello! Main MIA hoon — aapki apni AI voice. Jo bhi text doge, main bol dungi. Try karo!').slice(0, 2000);
+      const { textToIndianScript, hinglishToPhonemes } = await import('@/lib/voice/hinglishG2p');
+      const devanagari = textToIndianScript(text);
+      const phonemes = await hinglishToPhonemes(text);
+      return NextResponse.json({ ok: true, text, devanagari, phonemes });
+    } catch (err) {
+      return NextResponse.json({ ok: false, error: String((err as Error)?.message ?? err) });
+    }
+  }
   if (req.nextUrl.searchParams.get('fullstat')) {
     try {
       const { synthesizeVoicePackPcm } = await import('@/lib/voice/pack');

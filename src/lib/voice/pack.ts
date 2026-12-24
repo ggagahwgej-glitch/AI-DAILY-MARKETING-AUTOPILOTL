@@ -622,19 +622,12 @@ export async function synthesizeVoicePackPcm(script: string, opts: { only?: stri
   if (!text) throw new Error('empty voiceover script');
   shieldProcess();
   const speeds = [1.0, 1.005, 0.995, 1.01, 0.99, 1.0];
-  const englishVoice = 'af_heart';
-  const hindiVoice = 'hf_beta';
-  const isPureEnglish = (t: string): boolean => {
-    const words = t.toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(Boolean);
-    if (!words.length) return false;
-    const hindiHints = /[\u0900-\u097f]/.test(t) || /\b(hai|hain|ho|ka|ki|ke|me|mein|se|ko|aur|ya|ye|yeh|wo|woh|kya|nahi|nahin|bahut|bohot|bhi|toh|hi|na|par|pe|wala|wali|kar|karo|karna|denge|dungi|dunga|hoon|hun|main|aap|aapka|aapki|tum|tumhara|hum|jo|so|isliye|lekin|magar|phir|ab|jab|tab|kab|kyunki|ekdum|badhiya|accha|achha|theek|paisa|vasool|zindagi|dost|yaar|bhai|sirf|keval|bas|aaj|kal|yaad|dil|jaan|sapna|khush|pyaar|pyar|masti|dhamaal|shandar|kamaal|lajawab|behtareen|sahi|galat|asli|nakli|poora|naya|purana|bada|chhota|sundar|mast|zabardast|tagda|khaas|bilkul|zaroor|jarur|waqt|din|raat|ghar|kaam|cheez|daam|kimat|dil|mauka|fayda|nuksaan|saal|mahina|hafta|pal|lamha|umeed|hausla|himmat|junoon|rang|roshni|hawaa|aasmaan|zameen|nazar|andaaz|shaan|swag)\b/.test(t.toLowerCase());
-    return !hindiHints;
-  };
-  const voiceForSegment = (seg: string): string => (opts.voiceOverride ? opts.voiceOverride : isPureEnglish(seg) ? englishVoice : hindiVoice);
-  const lines = splitSentences(text);
-  const englishLines = lines.filter((l) => isPureEnglish(l)).length;
-  const dominantEnglish = lines.length > 0 && englishLines / lines.length > 0.6;
-  const voice = opts.voiceOverride ? opts.voiceOverride : dominantEnglish ? englishVoice : hindiVoice;
+  // Task-41i (owner: "Tumhe 3 Model nahi cahiye. Serf ek pe hi focus karo.
+  // Serf Mia ke upar hi" + "Full Indian nahi") — ONE voice ONLY: MIA (hf_beta,
+  // Kokoro's INDIAN female). No language switching, no second voice — every
+  // script is spoken by MIA, and the G2P makes EVERY word Indian ("Hello" =
+  // हैलो, "MIA" = मिया, "AI" = एआई, "text" = टेक्स्ट) — full Indian sound.
+  const voice = opts.voiceOverride || MIA_LOCAL.voice;
   const pcm = await withDeadline(
     synthPcmSegmented(text, (seg, j) => synthesizeLocalPcm(seg, speeds[j % speeds.length], voice).then((o) => o.pcm)),
     180000,
@@ -666,39 +659,18 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
   try {
     // Wider micro speed variation — never two phrases at the same pace (energy).
     const speeds = [1.0, 1.005, 0.995, 1.01, 0.99, 1.0]; // steady human pace — energy from emotion, not speed
-    // Task-41f — GEMINI-STYLE PER-LANGUAGE LOCAL VOICE (owner: "Jese Gemini
-    // har language me local voice me badal jata hai. Wesa hi hamare esai bhi
-    // aur ache se train karo. Hindi eske top 1 hona cahiye"):
-    //   · pure-English line  -> af_heart (Kokoro's A-grade English — perfect
-    //     native English, the audience's "English word ekdum badhiya")
-    //   · Hindi/mixed line   -> hf_beta (Kokoro's INDIAN female, trained on
-    //     Hindi — native local Hindi, TOP 1 quality)
-    // A caller-forced voiceOverride still wins everywhere (auditions).
-    const englishVoice = 'af_heart';
-    const hindiVoice = 'hf_beta';
-    const isPureEnglish = (t: string): boolean => {
-      const words = t.toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(Boolean);
-      if (!words.length) return false;
-      const hindiHints = /[\u0900-\u097f]/.test(t) || /\b(hai|hain|ho|ka|ki|ke|me|mein|se|ko|aur|ya|ye|yeh|wo|woh|kya|nahi|nahin|bahut|bohot|bhi|toh|hi|na|par|pe|wala|wali|kar|karo|karna|denge|dungi|dunga|hoon|hun|main|aap|aapka|aapki|tum|tumhara|hum|jo|so|isliye|lekin|magar|phir|ab|jab|tab|kab|kyunki|ekdum|badhiya|accha|achha|theek|paisa|vasool|zindagi|dost|yaar|bhai|sirf|keval|bas|aaj|kal|yaad|dil|jaan|sapna|khush|pyaar|pyar|masti|dhamaal|shandar|kamaal|lajawab|behtareen|sahi|galat|asli|nakli|poora|naya|purana|bada|chhota|sundar|mast|zabardast|tagda|khaas|bilkul|zaroor|jarur|waqt|din|raat|ghar|kaam|cheez|daam|kimat|dil|mauka|fayda|nuksaan|saal|mahina|hafta|pal|lamha|umeed|hausla|himmat|junoon|rang|roshni|hawaa|aasmaan|zameen|nazar|andaaz|shaan|swag)\b/.test(t.toLowerCase());
-      return !hindiHints;
-    };
-    const voiceForSegment = (seg: string): string => {
-      if (opts.voiceOverride) return opts.voiceOverride;
-      return isPureEnglish(seg) ? englishVoice : hindiVoice;
-    };
-    // Task-41h (owner: "Bech bech me ataka hai. Sound ruk jata hai.") — THE LAST
-    // STUTTER SOURCE IS GONE TOO. Measured objectively: EVERY separate model
-    // call carries its own ~400ms leading+trailing silence, so even language
-    // runs re-injected 1.1s holes. NOW: THE WHOLE SCRIPT IS ONE CONTINUOUS
-    // MODEL CALL (split ONLY when longer than 420 chars). The voice is chosen
-    // by the script's DOMINANT language — Hindi/Hinglish scripts -> hf_beta
-    // (Kokoro's Indian female: native local Hindi, TOP 1), pure-English
-    // scripts -> af_heart (A-grade English) — exactly Gemini's per-language
-    // local voice, without a single artificial seam inside the take.
-    const lines = splitSentences(text);
-    const englishLines = lines.filter((l) => isPureEnglish(l)).length;
-    const dominantEnglish = lines.length > 0 && englishLines / lines.length > 0.6;
-    const voice = opts.voiceOverride ? opts.voiceOverride : dominantEnglish ? englishVoice : hindiVoice;
+    // Task-41i (owner: "Tumhe 3 Model nahi cahiye. Serf ek pe hi focus karo.
+    // Serf Mia ke upar hi" + "Full Indian nahi. Esa sound ata hai: Hello me
+    // meai hu. Aapki aap ne Ai voice. Mujhe jo bhi tesxt doge me bol dunjiii"):
+    //   · ONE voice ONLY — MIA (hf_beta, Kokoro's INDIAN female). No second
+    //     voice, no language switching (the American af_heart on English
+    //     lines was exactly the "Full Indian nahi" complaint).
+    //   · The whole script is ONE continuous model call (no seams — stutter
+    //     stays dead), and OUR Indian G2P speaks EVERY word the Indian way:
+    //     "Hello" = हैलो, "Main" = मैं, "MIA" = मिया, "apni" = अपनी,
+    //     "AI" = एआई, "voice" = वॉइस, "text" = टेक्स्ट, "dungi" = दूँगी,
+    //     "Try" = ट्राय — 100% full Indian sound.
+    const voice = opts.voiceOverride || MIA_LOCAL.voice;
     const pcm = await withDeadline(
       synthPcmSegmented(text, (seg, j) => synthesizeLocalPcm(seg, speeds[j % speeds.length], voice).then((o) => o.pcm)),
       180000,
@@ -707,8 +679,8 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
     return {
       audio: await polishPcmToMp3(pcm),
       ext: 'mp3',
-      engine: 'local-core (MIA bilingual v7 - ONE continuous natural take per script, Gemini-style per-language local voice, Hindi TOP 1)',
-      voice: opts.voiceOverride || MIA_LOCAL.voice,
+      engine: 'local-core (MIA v8 SHUDDH BHARATIYA - ONE Indian female voice, every word spoken the Indian way - Hello=हैलो AI=एआई text=टेक्स्ट - full Indian)',
+      voice,
       causes,
     };
   } catch (err) {
@@ -743,5 +715,5 @@ async function polishMp3ToMp3(mp3: Buffer): Promise<Buffer> {
 export function voicePackStatus(): { identity: VoicePackIdentity; engine: string } {
   // Task-39b/40: OUR OWN voice engine only — no external voices, no quota.
   const base = localEngineStatus();
-  return { identity: VOICE_PACK, engine: `${base} — MIA bilingual v5 (native Indian Hindi + perfect English, emotional flow, our own engine only)` };
+  return { identity: VOICE_PACK, engine: `${base} — MIA v8 SHUDDH BHARATIYA (one Indian female voice, every word spoken the Indian way, full Indian sound, our own engine only)` };
 }

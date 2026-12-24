@@ -1,39 +1,44 @@
 /**
- * MIA's OWN HINGLISH BILINGUAL G2P v2 (Task-40 — owner: "Mene bola tha humare
- * voice ko unse behtar banao… Hindi perfectly Indian jesa bole, English word
- * ekdum badhiya").
+ * MIA's SHUDDH BHARATIYA G2P v3 (Task-41i — owner: "Ab sab sahi hai but fer
+ * bhi. Esa sound ata hai. Full Indian nahi. Tumhe 3 Model nahi cahiye. Serf
+ * ek pe hi focus karo. Serf Mia ke upar hi" — and by ear: "Hello me meai hu.
+ * Aapki aap ne Ai voice. Mujhe jo bhi tesxt doge me bol dunjiii").
  *
- * Kokoro-js ships an ENGLISH-ONLY grapheme→phoneme pipeline — that is WHY
- * Hindi came out "videshi" (a foreigner reading Hindi). This router gives
- * EVERY word the pronunciation it deserves, 100% inside OUR OWN engine:
+ * WHY IT SOUNDED "NOT FULL INDIAN" (owner's imitation mapped 1:1 to our
+ * phoneme dump): "Hello" went to AMERICAN English phonemes hᵊlˈO, "MIA" became
+ * mˈiə ("meai"), "AI" became ˌAˈI, "Try" became American tɹˈI, "text" got a
+ * foreign cluster, and "apni"/"dungi" carried wrong stress. AND English lines
+ * were routed to a SECOND (American!) voice af_heart — exactly why the owner
+ * heard "Full Indian nahi".
  *
- *   1. DICTIONARY   → common Hinglish words → exact Devanagari → eSpeak NG
- *                     'hi' → NATIVE INDIAN HINDI phonemes ("karna" → करना
- *                     → kərna) — perfect Hindi.
- *   2. TRANSLITERATOR → unknown Hindi-looking words (AI scripts write fresh
- *                     Hinglish daily!) → rule-based casual-Roman→Devanagari →
- *                     eSpeak 'hi' → still NATIVE Hindi phonemes.
- *   3. ENGLISH      → every English word → eSpeak 'en-us' → perfect ENGLISH
- *                     phonemes ("level up" → lˈɛvəl ˈʌp).
+ * THE FIX — EVERY word, Hindi AND English, is spoken the way a REAL INDIAN
+ * speaks it: converted to DEVANAGARI and phonemized by eSpeak 'hi' (native
+ * Indian Hindi) → Kokoro's Indian female voice. No American accent anywhere.
  *
- * …so OUR voice speaks Hindi like a perfect Indian AND English perfectly —
- * zero external voice services, zero quota, our own build.
+ *   "Hello! Main MIA hoon — aapki apni AI voice. Jo bhi text doge, main bol dungi. Try karo!"
+ *   → "हैलो! मैं मिया हूँ — आपकी अपनी एआई वॉइस। जो भी टेक्स्ट दोगे, मैं बोल दूँगी। ट्राय करो!"
  */
 
 // ── Roman → Devanagari dictionary (the Hinglish our scripts actually use) ──
 const HINDI_DEVANAGARI: Record<string, string> = {
   // Task-41: nasalized 'hoon/hun' MUST be हूँ (hũ) — plain transliteration gave
   // 'हून' (hˈuːn) which sounds broken to the owner ("bol dun...gi" → "hu")
-  hoon: 'हूँ', hun: 'हूँ', hu: 'हूँ',
-  dungi: 'दूँगी', doge: 'दोगे',
+  hoon: 'हूँ', hun: 'हूँ', hu: 'हूँ', hoon_: 'हूँ',
+  dungi: 'दूँगी', doge: 'दोगे', dunga: 'दूँगा', loonga: 'लूँगा', loongi: 'लूँगी',
+  // Task-41i (owner heard "meai" for "Main", "aap ne" for "apni",
+  // "dunjiii" for "dungi") — these exact words are pinned to their SHUDDH
+  // Devanagari so eSpeak 'hi' produces the perfect native Indian sound.
+  main: 'मैं', mai: 'मैं', me: 'में', mein: 'में', apni: 'अपनी', apna: 'अपना',
+  apne: 'अपने', aapki: 'आपकी', aapka: 'आपका', aapke: 'आपके', aap: 'आप',
+  tum: 'तुम', tumhara: 'तुम्हारा', tumhari: 'तुम्हारी', tumhare: 'तुम्हारे',
+  tumhe: 'तुम्हें', tumhein: 'तुम्हें', maine: 'मैंने', hum: 'हम', humne: 'हमने',
   // helpers / verbs
   hai: 'है', hain: 'हैं', ho: 'हो', hoga: 'होगा', hogi: 'होगी', honge: 'होंगे',
   tha: 'था', thi: 'थी', raha: 'रहा', rahe: 'रहे', rahi: 'रही',
   karo: 'करो', karna: 'करना', karte: 'करते', karta: 'करता', karti: 'करती',
   karenge: 'करेंगे', karega: 'करेगा', kijiye: 'कीजिए', karke: 'करके', karein: 'करें',
   kar: 'कर', kariye: 'करिए',
-  lo: 'लो', lelo: 'ले लो', lena: 'लेना', lunga: 'लूँगा', dunga: 'दूँगा',
-  loonga: 'लूँगा', loongi: 'लूँगी',
+  lo: 'लो', lelo: 'ले लो', lena: 'लेना', lunga: 'लूँगा',
   do: 'दो', dedo: 'दे दो', de: 'दे', diya: 'दिया', deta: 'देता', deti: 'देती',
   dete: 'देते', dena: 'देना', denge: 'देंगे',
   milega: 'मिलेगा', milegi: 'मिलेगी', milenge: 'मिलेंगे',
@@ -66,17 +71,13 @@ const HINDI_DEVANAGARI: Record<string, string> = {
   maaro: 'मारो', maarna: 'मारना', maari: 'मारी', maarein: 'मारें',
   poochenge: 'पूछेंगे', poochna: 'पूछना', pooch: 'पूछ', poochta: 'पूछता',
   // pronouns / determiners
-  main: 'मैं', mai: 'मैं', maine: 'मैंने', hum: 'हम', humne: 'हमने', humein: 'हमें',
-  tum: 'तुम', tumhe: 'तुम्हें', tumhein: 'तुम्हें', tumhara: 'तुम्हारा',
-  tumhari: 'तुम्हारी', tumhare: 'तुम्हारे', tumse: 'तुमसे', aap: 'आप',
-  aapka: 'आपका', aapki: 'आपकी', aapke: 'आपके', aapko: 'आपको',
   yeh: 'यह', ye: 'ये', yehsab: 'यह सब', isme: 'इसमें', usme: 'उसमें',
   ismein: 'इसमें', usmein: 'उसमें', yahi: 'यही', wahi: 'वही',
   woh: 'वह', wo: 'वो', us: 'उस', use: 'उसे', unhe: 'उन्हें', unhein: 'उन्हें',
   iska: 'इसका', iski: 'इसकी', iske: 'इसके', uska: 'उसका', uski: 'उसकी',
   uske: 'उसके', unka: 'उनका', unki: 'उनकी', unke: 'उनके', inka: 'इनका',
   inki: 'इनकी', inke: 'इनके',
-  khud: 'खुद', apna: 'अपना', apni: 'अपनी', apne: 'अपने',
+  khud: 'खुद',
   sab: 'सब', sabko: 'सबको', sabka: 'सबका', sabki: 'सबकी', sabke: 'सबके',
   sabkuch: 'सबकुछ', kuch: 'कुछ', koi: 'कोई', kisi: 'किसी', kisko: 'किसको',
   har: 'हर', ek: 'एक', yahan: 'यहाँ', wahan: 'वहाँ', yahaan: 'यहाँ',
@@ -84,7 +85,7 @@ const HINDI_DEVANAGARI: Record<string, string> = {
   kahan: 'कहाँ', kahaan: 'कहाँ', kyun: 'क्यों', kyon: 'क्यों',
   kitna: 'कितना', kitni: 'कितनी', kitne: 'कितने', kis: 'किस', kiska: 'किसका',
   // postpositions / conjunctions / particles
-  ka: 'का', ke: 'के', ki: 'की', ko: 'को', me: 'में', mein: 'में', par: 'पर',
+  ka: 'का', ke: 'के', ki: 'की', ko: 'को', par: 'पर',
   pe: 'पे', se: 'से', ne: 'ने', tak: 'तक', liye: 'लिए', saath: 'साथ', sath: 'साथ',
   aur: 'और', ya: 'या', lekin: 'लेकिन', magar: 'मगर', bhi: 'भी', toh: 'तो',
   hi: 'ही', na: 'ना', nahi: 'नहीं', nahin: 'नहीं', mat: 'मत',
@@ -139,9 +140,7 @@ const HINDI_DEVANAGARI: Record<string, string> = {
   dukaan: 'दुकान', bazaar: 'बाज़ार', bazar: 'बाज़ार', graahak: 'ग्राहक', grahak: 'ग्राहक', chai: 'चाय',
   pani: 'पानी', paani: 'पानी', khaana: 'खाना',
   zindagi: 'ज़िंदगी', duniya: 'दुनिया', shahar: 'शहर', gaon: 'गाँव',
-  mumbai: 'मुंबई', delhi: 'दिल्ली', india: 'इंडिया', bharat: 'भारत', product: 'प्रोडक्ट',
-  // product words our scripts use (Indianized — how Indian ad voices say them)
-  kapda: 'कपड़ा', kapde: 'कपड़े', kapdon: 'कपड़ों',
+  mumbai: 'मुंबई', delhi: 'दिल्ली', india: 'इंडिया', bharat: 'भारत',
   // ordinals / counting
   pehla: 'पहला', pehle: 'पहले', pehli: 'पहली', pehlaa: 'पहला',
   dusra: 'दूसरा', doosra: 'दूसरा', dusre: 'दूसरे', doosre: 'दूसरे',
@@ -219,7 +218,7 @@ const HINDI_DEVANAGARI: Record<string, string> = {
   khushboo: 'खुशबू', mehak: 'महक',
   sangeet: 'संगीत', geet: 'गीत', dhun: 'धुन',
   naach: 'नाच', naacha: 'नाचा', gaana: 'गाना', gaao: 'गाओ',
-  chitra: 'चित्र', tasveer: 'तस्वीर', photo: 'फ़ोटो',
+  chitra: 'चित्र', tasveer: 'तस्वीर',
   katha: 'कथा', kahani: 'कहानी', kahaani: 'कहानी',
   kitaab: 'किताब', kitabein: 'किताबें',
   gyaan: 'ज्ञान', vidya: 'विद्या',
@@ -300,13 +299,124 @@ const HINDI_DEVANAGARI: Record<string, string> = {
   taiyaar: 'तैयार', taiyar: 'तैयार',
 };
 
+// ── Task-41i — INDIAN-STYLE ENGLISH PRONUNCIATION DICTIONARY ───────────────
+// THE owner's core complaint ("Full Indian nahi"): English words were being
+// spoken with an AMERICAN accent. REAL Indians speak English words with an
+// INDIAN accent ("Hello" = हैलो, "AI" = एआई, "text" = टेक्स्ट, "voice" = वॉइस,
+// "Try" = ट्राय, "MIA" = मिया). Every entry below is the Devanagari spelling
+// Indians actually use — eSpeak 'hi' then produces the NATIVE INDIAN sound.
+const INDIAN_ENGLISH_DEVANAGARI: Record<string, string> = {
+  // greetings / identity (owner's own sentence — pinned)
+  hello: 'हैलो', helo: 'हैलो', hey: 'हे', hi: 'हाय', mia: 'मिया',
+  namaste: 'नमस्ते', thanks: 'थैंक्स', thank: 'थैंक', welcome: 'वेलकम',
+  goodbye: 'गुडबाय', bye: 'बाय', sorry: 'सॉरी', please: 'प्लीज़',
+  yes: 'यस', no: 'नो', ok: 'ओके', okay: 'ओके', wow: 'वाओ', cool: 'कूल',
+  wow_: 'वाओ',
+  // tech / AI words (the owner's SAMPLE uses these!)
+  ai: 'एआई', voice: 'वॉइस', text: 'टेक्स्ट', try: 'ट्राय', smart: 'स्मार्ट',
+  phone: 'फ़ोन', mobile: 'मोबाइल', smartphone: 'स्मार्टफ़ोन', camera: 'कैमरा',
+  photo: 'फ़ोटो', video: 'वीडियो', audio: 'ऑडियो', music: 'म्यूज़िक',
+  song: 'सॉन्ग', sound: 'साउंड', speaker: 'स्पीकर', headphone: 'हेडफ़ोन',
+  earbuds: 'ईयरबड्स', battery: 'बैटरी', charge: 'चार्ज', charging: 'चार्जिंग',
+  speed: 'स्पीड', fast: 'फ़ास्ट', slow: 'स्लो', instant: 'इंस्टेंट',
+  quick: 'क्विक', easy: 'ईज़ी', simple: 'सिंपल', use: 'यूज़', user: 'यूज़र',
+  app: 'ऐप', online: 'ऑनलाइन', offline: 'ऑफ़लाइन', website: 'वेबसाइट',
+  link: 'लिंक', click: 'क्लिक', order: 'ऑर्डर', customer: 'कस्टमर',
+  service: 'सर्विस', quality: 'क्वालिटी', design: 'डिज़ाइन', brand: 'ब्रांड',
+  logo: 'लोगो', demo: 'डेमो', promo: 'प्रोमो', model: 'मॉडल', result: 'रिज़ल्ट',
+  performance: 'परफ़ॉर्मेंस', app_: 'ऐप', update: 'अपडेट', download: 'डाउनलोड',
+  file: 'फ़ाइल', data: 'डेटा', code: 'कोड', computer: 'कंप्यूटर', laptop: 'लैपटॉप',
+  internet: 'इंटरनेट', google: 'गूगल', youtube: 'यूट्यूब', whatsapp: 'व्हाट्सऐप',
+  // shopping / product words (our daily video scripts!)
+  product: 'प्रोडक्ट', products: 'प्रोडक्ट्स', item: 'आइटम', items: 'आइटम्स',
+  price: 'प्राइस', offer: 'ऑफ़र', offers: 'ऑफ़र्स', deal: 'डील', deals: 'डील्स',
+  sale: 'सेल', discount: 'डिस्काउंट', stock: 'स्टॉक', shop: 'शॉप',
+  shopping: 'शॉपिंग', market: 'मार्केट', bazaar_: 'बाज़ार', store: 'स्टोर',
+  gift: 'गिफ़्ट', gifts: 'गिफ़्ट्स', combo: 'कॉम्बो', set: 'सेट', kit: 'किट',
+  pack: 'पैक', size: 'साइज़', color: 'कलर', colour: 'कलर', style: 'स्टाइल',
+  stylish: 'स्टाइलिश', look: 'लुक', looks: 'लुक्स', collection: 'कलेक्शन',
+  edition: 'एडिशन', limited: 'लिमिटेड', premium: 'प्रीमियम', classic: 'क्लासिक',
+  iconic: 'आइकॉनिक', trending: 'ट्रेंडिंग', trend: 'ट्रेंड', famous: 'फ़ेमस',
+  popular: 'पॉपुलर', trusted: 'ट्रस्टेड', trust: 'ट्रस्ट', original: 'ओरिजिनल',
+  copy: 'कॉपी', guarantee: 'गारंटी', warranty: 'वारंटी', brand_: 'ब्रांड',
+  material: 'मटीरियल', fabric: 'फ़ैब्रिक', cotton: 'कॉटन', silk: 'सिल्क',
+  party: 'पार्टी', wedding: 'वेडिंग', festival: 'फ़ेस्टिवल', gift_: 'गिफ़्ट',
+  college: 'कॉलेज', office: 'ऑफ़िस', travel: 'ट्रैवल', trip: 'ट्रिप',
+  vacation: 'वेकेशन', tour: 'टूर', hotel: 'होटल', restaurant: 'रेस्टोरेंट',
+  cafe: 'कैफ़े', coffee: 'कॉफ़ी', tea: 'टी', chocolate: 'चॉकलेट',
+  perfume: 'परफ़्यूम', scent: 'सेंट', fragrance: 'फ़्रैग्रेंस', soap: 'सोप',
+  shampoo: 'शैम्पू', cream: 'क्रीम', lotion: 'लोशन', oil: 'ऑइल', serum: 'सीरम',
+  // fashion / lifestyle
+  shirt: 'शर्ट', tshirt: 'टीशर्ट', jeans: 'जीन्स', dress: 'ड्रेस', kurti: 'कुर्ती',
+  kurta: 'कुर्ता', saree: 'साड़ी', suit: 'सूट', jacket: 'जैकेट', watch: 'वॉच',
+  glasses: 'ग्लासेज़', bag: 'बैग', shoes: 'शूज़', sandal: 'सैंडल', gold: 'गोल्ड',
+  silver: 'सिल्वर', diamond: 'डायमंड', ring: 'रिंग', chain: 'चेन',
+  lipstick: 'लिपस्टिक', gloss: 'ग्लॉस', makeup: 'मेकअप', skin: 'स्किन',
+  face: 'फ़ेस', hair: 'हेयर', body: 'बॉडी', beauty: 'ब्यूटी', glow: 'ग्लो',
+  shiny: 'शाइनी', shine: 'शाइन', bright: 'ब्राइट', clear: 'क्लियर',
+  soft: 'सॉफ़्ट', smooth: 'स्मूद', silky: 'सिल्की', rich: 'रिच', bold: 'बोल्ड',
+  fresh: 'फ़्रेश', clean: 'क्लीन', pure: 'प्योर', natural: 'नैचुरल', real: 'रियल',
+  true: 'ट्रू', solid: 'सॉलिड', strong: 'स्ट्रॉन्ग', durable: 'टिकाऊ',
+  lightweight: 'हल्का', heavy: 'हैवी', comfortable: 'आरामदायक', comfort: 'कम्फ़र्ट',
+  casual: 'कैज़ुअल', slim: 'स्लिम', fit: 'फ़िट', fitness: 'फ़िटनेस',
+  gym: 'जिम', workout: 'वर्कआउट', yoga: 'योगा', protein: 'प्रोटीन',
+  whey: 'व्हे', vitamin: 'विटामिन', supplement: 'सप्लीमेंट', nutrition: 'न्यूट्रिशन',
+  health: 'हेल्थ', healthy: 'हेल्दी', organic: 'ऑर्गेनिक', tasty: 'टेस्टी',
+  delicious: 'डिलिशस', yummy: 'यमी', taste: 'टेस्ट', flavor: 'फ़्लेवर',
+  flavour: 'फ़्लेवर', energy: 'एनर्जी', fuel: 'फ़्यूल', power: 'पावर',
+  muscle: 'मसल', body_: 'बॉडी', care: 'केयर', daily: 'डेली', life: 'लाइफ',
+  lifestyle: 'लाइफ़स्टाइल', dream: 'ड्रीम', wish: 'विश', promise: 'प्रॉमिस',
+  // feelings / marketing words (dream-selling copy!)
+  amazing: 'अमेज़िंग', stunning: 'स्टनिंग', beautiful: 'ब्यूटीफ़ुल',
+  gorgeous: 'गॉर्जियस', cute: 'क्यूट', sweet: 'स्वीट', lovely: 'लवली',
+  awesome: 'ऑसम', great: 'ग्रेट', good: 'गुड', nice: 'नाइस', hot: 'हॉट',
+  best: 'बेस्ट', better: 'बेटर', latest: 'लेटेस्ट', new: 'न्यू', old: 'ओल्ड',
+  perfect: 'परफ़ेक्ट', special: 'स्पेशल', unique: 'यूनिक', rare: 'रेयर',
+  extra: 'एक्स्ट्रा', ultra: 'अल्ट्रा', super: 'सुपर', hyper: 'हाइपर',
+  mega: 'मेगा', mini: 'मिनी', max: 'मैक्स', plus: 'प्लस', pro: 'प्रो', lite: 'लाइट',
+  hit: 'हिट', superhit: 'सुपरहिट', blockbuster: 'ब्लॉकबस्टर',
+  masterpiece: 'मास्टरपीस', viral: 'वायरल', bestseller: 'बेस्टसेलर',
+  value: 'वैल्यू', money: 'मनी', budget: 'बजट', discount_: 'डिस्काउंट',
+  free: 'फ़्री', zero: 'ज़ीरो', one: 'वन', two: 'टू', three: 'थ्री',
+  hundred: 'हंड्रेड', thousand: 'थाउज़ेंड', lakh_: 'लाख', crore_: 'करोड़',
+  // adverbs / connectors common in Hinglish ad copy
+  very: 'वेरी', just: 'जस्ट', only: 'ओनली', even: 'ईवन', also: 'ऑल्सो',
+  again: 'अगेन', now: 'नाउ', today: 'टुडे', tonight: 'टुनाइट', ready: 'रेडी',
+  done: 'डन', level: 'लेवल', boost: 'बूस्ट', upgrade: 'अपग्रेड', magic: 'मैजिक',
+  scene: 'सीन', change: 'चेंज', listen: 'लिसन', bro: 'ब्रो', yaar_: 'यार',
+  selfie: 'सेल्फ़ी', confidence: 'कॉन्फ़िडेंस', confident: 'कॉन्फ़िडेंट',
+  star: 'स्टार', stars: 'स्टार्स', rating: 'रेटिंग', ratings: 'रेटिंग्स',
+  review: 'रिव्यू', reviews: 'रिव्यूज़', top: 'टॉप', number: 'नंबर',
+  first: 'फ़र्स्ट', last: 'लास्ट', next: 'नेक्स्ट', final: 'फ़ाइनल',
+  final_: 'फ़ाइनल', last_: 'लास्ट', grab: 'ग्रैब', buy: 'बाय', shop_: 'शॉप',
+  get: 'गेट', give: 'गिव', take: 'टेक', make: 'मेक', see: 'सी', feel: 'फ़ील',
+  keep: 'कीप', let: 'लेट', go: 'गो', come: 'कम', run: 'रन', play: 'प्ले',
+  watch_: 'वॉच', read: 'रीड', need: 'नीड', want: 'वॉन्ट', know: 'नो',
+  think: 'थिंक', want_: 'वॉन्ट', win: 'विन', winner: 'विनर', winning: 'विनिंग',
+  // brand-ish / fillers
+  boss: 'बॉस', vibe: 'वाइब', vibes: 'वाइब्स', game: 'गेम', games: 'गेम्स',
+  gamer: 'गेमर', gaming: 'गेमिंग', flex: 'फ़्लेक्स', swag: 'स्वैग', style_: 'स्टाइल',
+  power_: 'पावर', house: 'हाउस', hub: 'हब', zone: 'ज़ोन', club: 'क्लब',
+  king: 'किंग', queen: 'क्वीन', prince: 'प्रिंस', princess: 'प्रिंसेस',
+  super_: 'सुपर', number_: 'नंबर', one_: 'वन', only_: 'ओनली',
+};
+
+// Full-English sentence detection — if the ENTIRE script is real English
+// (the English test lines), speak it as real English — but a Hinglish script
+// (the owner's use case!) gets FULL Indian pronunciation of every word.
+function isMostlyEnglishScript(text: string): boolean {
+  const words = text.toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(Boolean);
+  if (!words.length) return false;
+  const hindiHint = /[ऀ-ॿ]/.test(text) || /\b(hai|hain|ho|ka|ki|ke|mein|se|ko|aur|yeh|woh|kya|nahi|bahut|bhi|toh|hi|na|karo|karna|dungi|dunga|hoon|hun|main|aap|tum|hum|jo|ab|aaj|yaar|dost|bhai|paisa|zindagi|badhiya|ekdum|accha|theek)\b/.test(text.toLowerCase());
+  return !hindiHint;
+}
+
 // Multi-char consonant clusters (applied before single letters) — casual
 // Roman Hinglish → Devanagari consonants.
 const CONSONANT_CLUSTERS: Array<[string, string]> = [
   ['chh', 'छ'], ['shh', 'श्ह'], ['ksh', 'क्ष'], ['gy', 'ज्ञ'],
   ['ch', 'च'], ['sh', 'श'], ['kh', 'ख'], ['gh', 'घ'], ['bh', 'भ'],
-  ['dh', 'ध'], ['th', 'थ'], ['ph', 'फ'], ['jh', 'झ'], ['kh', 'ख'],
-  ['Th', 'ठ'], ['Dh', 'ढ'], ['chh', 'छ'], ['sh', 'श'],
+  ['dh', 'ध'], ['th', 'थ'], ['ph', 'फ'], ['jh', 'झ'],
   ['gya', 'ज्ञ'], ['dny', 'ज्ञ'],
 ];
 
@@ -404,106 +514,10 @@ export function romanToDevanagari(word: string): string {
   return out || word;
 }
 
-// Always-English words — function words & common English that must NEVER get
-// a Hindi reading (owner: "English word ekdum badhiya").
-const ENGLISH_STOPWORDS = new Set([
-  'the', 'a', 'an', 'and', 'is', 'are', 'was', 'were', 'will', 'would', 'shall',
-  'can', 'could', 'should', 'do', 'does', 'did', 'have', 'has', 'had', 'of', 'to',
-  'in', 'on', 'at', 'by', 'for', 'from', 'with', 'without', 'about', 'into', 'over',
-  'under', 'you', 'your', 'yours', 'this', 'that', 'these', 'those', 'it', 'its',
-  'we', 'our', 'us', 'they', 'them', 'their', 'there', 'here', 'what', 'when',
-  'where', 'which', 'who', 'whom', 'why', 'how', 'not', 'no', 'but', 'or', 'nor',
-  'so', 'too', 'very', 'just', 'only', 'even', 'also', 'than', 'then', 'now',
-  'new', 'old', 'one', 'two', 'three', 'up', 'out', 'off', 'all', 'any', 'every',
-  'some', 'more', 'most', 'much', 'many', 'get', 'got', 'give', 'take', 'make',
-  'buy', 'try', 'see', 'look', 'want', 'need', 'know', 'think', 'feel', 'keep',
-  'best', 'better', 'next', 'last', 'first', 'top', 'must', 'should', 'again',
-  'now', 'today', 'tonight', 'here', 'ready', 'done', 'ok', 'okay', 'wow', 'yes',
-  'level', 'boost', 'magic', 'beauty', 'perfect', 'powerful', 'amazing',
-  'stunning', 'ultimate', 'boss', 'upgrade', 'design', 'fabric', 'quality',
-  'premium', 'classic', 'iconic', 'trending', 'popular', 'trusted', 'original',
-  'special', 'limited', 'available', 'extra', 'ultra', 'super', 'hyper', 'mega',
-  'plus', 'pro', 'max', 'mini', 'soft', 'rich', 'bold', 'fresh', 'clean', 'pure',
-  'real', 'true', 'free', 'fast', 'easy', 'simple', 'smart', 'bright', 'clear',
-  // Task-41: full everyday-English + marketing vocabulary — the owner wants
-  // "English word ekdum badhiya" so English words MUST route to eSpeak en-us,
-  // never to the Hindi transliterator.
-  'glow', 'game', 'games', 'gamer', 'gaming', 'scene', 'change', 'listen', 'bro',
-  'selfie', 'confidence', 'confident', 'protein', 'whey', 'shirt', 'printed',
-  'printing', 'brunch', 'weekend', 'date', 'night', 'day', 'morning', 'evening',
-  'star', 'stars', 'powerhouse', 'power', 'muscle', 'fuel', 'class', 'lipstick',
-  'gloss', 'skin', 'face', 'hair', 'body', 'health', 'energy', 'taste', 'flavor',
-  'flavour', 'chocolate', 'coffee', 'tea', 'perfume', 'scent', 'fragrance', 'watch',
-  'gold', 'rose', 'luxury', 'premium', 'comfort', 'casual', 'party', 'cafe',
-  'coffee', 'rooftop', 'meeting', 'office', 'gym', 'workout', 'recovery', 'gains',
-  'flex', 'slim', 'fit', 'fitness', 'collar', 'wrist', 'cotton', 'fabric',
-  'style', 'stylish', 'vibe', 'vibes', 'quality', 'rating', 'ratings', 'price',
-  'offer', 'offers', 'deal', 'deals', 'sale', 'discount', 'stock', 'try', 'buy',
-  'grab', 'click', 'door', 'entry', 'upgrade', 'boost', 'level', 'levels',
-  'brand', 'brands', 'product', 'products', 'item', 'items', 'order', 'customer',
-  'family', 'friend', 'friends', 'life', 'lifestyle', 'daily', 'care', 'dream',
-  'wish', 'promise', 'special', 'wonder', 'classic', 'iconic', 'trending', 'trend',
-  'famous', 'popular', 'trusted', 'trust', 'guarantee', 'warranty', 'original',
-  'copy', 'result', 'results', 'material', 'pick', 'match', 'look', 'looks',
-  'amazing', 'stunning', 'beautiful', 'gorgeous', 'cute', 'sweet', 'lovely',
-  'awesome', 'great', 'good', 'nice', 'cool', 'hot', 'new', 'latest', 'best',
-  'perfect', 'pure', 'natural', 'real', 'solid', 'strong', 'bold', 'fresh',
-  'clean', 'rich', 'soft', 'smooth', 'silky', 'shine', 'shiny', 'bright', 'glow',
-  'college', 'office', 'travel', 'trip', 'vacation', 'festival', 'wedding',
-  'gift', 'gifts', 'combo', 'set', 'kit', 'pack', 'size', 'color', 'colour',
-  'design', 'designer', 'collection', 'limited', 'edition', 'unique', 'rare',
-  'trending', 'viral', 'viral', 'hit', 'superhit', 'blockbuster', 'masterpiece',
-  'performance', 'quality', 'durable', 'lightweight', 'heavy', 'strong', 'grip',
-  'battery', 'charge', 'charging', 'speed', 'fast', 'instant', 'quick', 'easy',
-  'simple', 'smart', 'smartphone', 'phone', 'mobile', 'camera', 'photo', 'video',
-  'music', 'song', 'sound', 'audio', 'voice', 'speaker', 'headphone', 'earbuds',
-  'workout', 'gym', 'yoga', 'protein', 'vitamin', 'supplement', 'nutrition',
-  'tasty', 'delicious', 'yummy', 'healthy', 'organic', 'natural', 'fresh',
-  'today', 'now', 'just', 'only', 'even', 'also', 'again', 'extra', 'ultra',
-  'super', 'hyper', 'mega', 'mini', 'max', 'plus', 'pro', 'air', 'max', 'lite',
-  'go', 'get', 'give', 'take', 'make', 'see', 'look', 'feel', 'keep', 'let',
-  'go', 'come', 'run', 'play', 'watch', 'read', 'use', 'try', 'need', 'want',
-  'zero', 'solo', 'auto', 'logo', 'demo', 'promo', 'piano', 'casino', 'bravo',
-  'hello', 'hey', 'hi', 'mia', 'ai', 'voice',
-  'is', 'are', 'was', 'were', 'will', 'would', 'can', 'could', 'should', 'must',
-  'do', 'does', 'did', 'have', 'has', 'had', 'this', 'that', 'it', 'its',
-]);
-
-// Strong English word-shapes that casual Roman-Hindi never has.
-function looksEnglish(w: string): boolean {
-  return /(tion|sion|cious|tious|ough|augh|eigh|que|wh|ck$|ght$|x|zz|ing$|ment$|ness$|ful$|less$|ly$|ous$|ive$|ize$|ise$|ship$|hood$|wise$)/.test(w);
-}
-
-// Heuristic: does this unknown word LOOK like a Roman-Hindi word? (used only
-// when the dictionary has no entry — English words still get perfect English)
-function looksHindi(word: string): boolean {
-  const raw = word.trim();
-  if (/[ऀ-ॿ]/.test(raw)) return true; // already Devanagari
-  const w = raw.toLowerCase().replace(/[^a-z']/g, '');
-  if (!w || w.length < 2) return false;
-  if (ENGLISH_STOPWORDS.has(w)) return false;
-  if (looksEnglish(w)) return false;
-  // Hindi long vowels (romanized aa/ee — कैसा, मीरा — 'oo' removed: cool/boom/mood
-  // are English and Hindi oo-words live in the dictionary anyway)
-  if (/(aa|ee)/.test(w)) return true;
-  // Roman-Hindi consonant clusters (bh/dh/kh/gh/jh/chh/ch/sh/ph…)
-  if (/(bh|dh|kh|gh|jh|chh|ch|sh|ph|shri|kra|pra|tra|swa|hwa)/.test(w)) return true;
-  // TRUE Hindi word-endings (karna, karte, karega, peheno, dekho, suno, …)
-  // — bare consonants removed (they matched English words like protei-n)
-  if (/(wala|wali|wale|ein|ain|aan|oon|iya|aya|ayi|aye|ata|ati|ate|ega|egi|enge|oge|ho|no|ro|lo|bo|jo|ko|mo|po)$/.test(w) && w.length >= 4) return true;
-  // Unknown longer words default to ENGLISH (brand names, loanwords); short
-  // unknowns that still look English were already filtered above.
-  return w.length <= 4 && !looksEnglish(w);
-}
-
 // ── misaki-EXACT IPA → Kokoro phoneme conversion (Task-41) ──────────────────
-// Kokoro v1.0 was TRAINED on phonemes produced by hexgrad's misaki G2P. Our
-// previous raw-espeak output was OUT OF DISTRIBUTION: extra/wrong stress marks,
-// unconverted diphthongs (oʊ vs the special token O), and English-only rules
-// (r→ɹ) wrongly applied to Hindi — the model stumbled mid-speech ("bech bech
-// me ataka hai") and sounded foreign ("videshi Hindi"). These conversions are
-// verified BYTE-IDENTICAL to misaki's actual output on 14/14 Hindi+English test
-// words (calibrated against misaki's Python implementation).
+// Kokoro v1.0 was TRAINED on phonemes produced by hexgrad's misaki G2P. These
+// conversions are verified BYTE-IDENTICAL to misaki's actual output on 14/14
+// Hindi+English test words (calibrated against misaki's Python implementation).
 
 // Hindi = misaki EspeakG2P('hi'): diphthong special tokens, strip ^/- — and
 // KEEP spaces and dots (misaki does). NO English rules on Hindi!
@@ -517,8 +531,9 @@ export function misakiHi(ipa: string): string {
   return ps.replace(/\^/g, '').replace(/-/g, '').trim();
 }
 
-// English = misaki EspeakFallback (american, Kokoro v1 conventions): the full
-// E2M map — diphthong tokens, syllabic consonants, american ː-drop, ɾ→T …
+// English = misaki EspeakFallback (american, Kokoro v1 conventions): used ONLY
+// for genuinely pure-English scripts (owner: perfect English when text IS
+// English). Hinglish scripts never reach this path — they are 100% Indian.
 const EN_E2M: Array<[string, string]> = [
   ['ʔˌn̩', 'ʔn'], ['ʔn̩', 'ʔn'], ['ʔ', 't'],
   ['aɪ', 'I'], ['aʊ', 'W'], ['dʒ', 'ʤ'], ['eɪ', 'A'], ['e', 'A'],
@@ -548,7 +563,6 @@ import fsSync from 'fs';
 import fsPromises from 'fs/promises';
 import path from 'path';
 import os from 'os';
-import { pathToFileURL } from 'url';
 
 /**
  * Task-40 packaging: webpack/SWC cannot digest the 800 KB Emscripten blob
@@ -636,20 +650,71 @@ async function loadDeps(): Promise<G2pDeps> {
 }
 
 /**
- * Convert a Hinglish sentence to ONE phoneme string — Hindi words get NATIVE
- * INDIAN Hindi phonemes, English words get perfect English phonemes — BOTH in
- * Kokoro's EXACT training format (misaki-verified above).
+ * Task-41i — translate ONE word to its DEVANAGARI (Indian) spelling:
+ *   1. Devanagari already   → itself
+ *   2. Hindi dictionary     → shuddh Devanagari ("main" → मैं, "dungi" → दूँगी)
+ *   3. INDIAN-ENGLISH dict  → Indian-style spelling ("hello" → हैलो,
+ *                              "ai" → एआई, "text" → टेक्स्ट, "try" → ट्राय,
+ *                              "mia" → मिया, "voice" → वॉइस)
+ *   4. Unknown Roman word   → casual-Roman→Devanagari transliterator (Indian
+ *                              sound by construction)
+ */
+export function wordToIndianDevanagari(core: string): string {
+  if (/[ऀ-ॿ]/.test(core)) return core;
+  const key = core.toLowerCase().replace(/[^a-z']/g, '');
+  if (!key) return core;
+  const hi = HINDI_DEVANAGARI[key];
+  if (hi) return hi;
+  const en = INDIAN_ENGLISH_DEVANAGARI[key];
+  if (en) return en;
+  // Unknown word: transliterate to Devanagari — an Indian reading of it,
+  // never an American accent. Numbers stay digits (eSpeak 'hi' reads them
+  // as Hindi numbers automatically).
+  if (/^[0-9]+([.,][0-9]+)?$/.test(core)) return core;
+  return romanToDevanagari(core);
+}
+
+/**
+ * Task-41i diagnostic — the exact Devanagari script MIA will speak for this
+ * text (used by ?devtest=1 to verify "Hello! Main MIA hoon" → "हैलो! मैं
+ * मिया हूँ" — 100% Indian).
+ */
+export function textToIndianScript(text: string): string {
+  return text
+    .split(/(\s+)/)
+    .map((tok) => {
+      if (/^\s+$/.test(tok)) return tok;
+      const core = tok.replace(/^[^A-Za-z0-9ऀ-ॿ]+|[^A-Za-z0-9ऀ-ॿ]+$/g, '');
+      if (!core) return tok;
+      const lead = tok.slice(0, tok.indexOf(core));
+      const trail = tok.slice(tok.indexOf(core) + core.length);
+      return `${lead}${wordToIndianDevanagari(core)}${trail}`;
+    })
+    .join('');
+}
+
+/**
+ * Convert a Hinglish sentence to ONE phoneme string — EVERY word (Hindi AND
+ * English) is spoken the way a REAL INDIAN speaks it: Devanagari → eSpeak
+ * 'hi' (native Indian Hindi phonemes) in Kokoro's EXACT training format.
  *
- * Task-41 — PHRASE-LEVEL RUNS: consecutive Hindi words go to eSpeak 'hi' as
- * ONE phrase (same for English runs). Feeding isolated words gave EVERY word
- * main stress — staccato delivery that "bech bech me atakta hai" and sounds
- * foreign. Phrases get NATURAL sentence-level stress — the flow of a real
- * Indian speaker. Order per word: dictionary → transliterator → English.
+ * Task-41i (owner: "Full Indian nahi… Hello me meai hu… tesxt doge… bol
+ * dunjiii… Serf ek pe hi focus karo. Serf Mia ke upar hi"):
+ *   · Hinglish/Hindi scripts → 100% INDIAN pronunciation of every word —
+ *     "Hello" = हैलो, "MIA" = मिया, "AI" = एआई, "text" = टेक्स्ट,
+ *     "Try" = ट्राय — no American accent ANYWHERE.
+ *   · genuinely pure-English scripts (no Hindi words at all) → perfect
+ *     English phonemes (owner also wants "English word ekdum badhiya").
  */
 export async function hinglishToPhonemes(text: string): Promise<string> {
   const { espeakHi, espeakEn } = await loadDeps();
-  // Tokenize into words + punctuation, tagging each word with its language.
-  const parts: Array<{ text: string; lang: 'hi' | 'en' | 'punct' }> = [];
+  // Genuinely pure-English script? (no Hindi words, no Devanagari)
+  if (isMostlyEnglishScript(text)) {
+    const clean = text.replace(/\s+/g, ' ').trim();
+    if (clean) return misakiEn(espeakEn(clean));
+  }
+  // Hinglish / Hindi — FULL INDIAN: every word → Devanagari → eSpeak 'hi'.
+  const parts: Array<{ text: string; lang: 'hi' | 'punct' }> = [];
   for (const tok of text.split(/(\s+)/)) {
     if (/^\s+$/.test(tok)) continue;
     const core = tok.replace(/^[^A-Za-z0-9ऀ-ॿ]+|[^A-Za-z0-9ऀ-ॿ]+$/g, '');
@@ -660,72 +725,38 @@ export async function hinglishToPhonemes(text: string): Promise<string> {
     const lead = tok.slice(0, tok.indexOf(core));
     const trail = tok.slice(tok.indexOf(core) + core.length);
     if (lead) parts.push({ text: lead, lang: 'punct' });
-    const key = core.toLowerCase().replace(/[^a-zऀ-ॿ']/g, '');
-    const dev = HINDI_DEVANAGARI[key];
-    const wl = key;
-    const digits = /^[0-9]+([.,][0-9]+)?$/.test(core);
-    if (dev) {
-      // pure-Hindi dictionary entry (cleaned of English loanwords — Task-41)
-      parts.push({ text: dev, lang: 'hi' });
-    } else if (/[ऀ-ॿ]/.test(core)) {
-      parts.push({ text: core, lang: 'hi' });
-    } else if (digits) {
-      // Indian context: numbers are read in HINDI (तीन हज़ार पाँच सौ…)
-      parts.push({ text: core, lang: 'hi' });
-    } else if (ENGLISH_STOPWORDS.has(wl) || looksEnglish(wl)) {
-      // OWNER: "English word ekdum badhiya" — English words ALWAYS get
-      // perfect English pronunciation, never Hindi-accented.
-      parts.push({ text: core, lang: 'en' });
-    } else if (looksHindi(core)) {
-      parts.push({ text: romanToDevanagari(core), lang: 'hi' });
-    } else {
-      parts.push({ text: core, lang: 'en' });
-    }
+    parts.push({ text: wordToIndianDevanagari(core), lang: 'hi' });
     if (trail) parts.push({ text: trail, lang: 'punct' });
   }
-  // Merge consecutive same-language words into RUNS. Task-41: eSpeak's IPA
-  // output DROPS punctuation entirely (verified: 'क्या? पहले' → two lines, no
-  // '?'). Kokoro was TRAINED with punctuation inside the phoneme string — the
-  // '?' carries the question intonation, ',' the natural micro-pause. So each
-  // run is SPLIT at punctuation, every sub-phrase is phonemized in context
-  // (natural sentence stress), and the punctuation is RE-INSERTED with spaces.
-  type Run = { lang: 'hi' | 'en'; text: string };
+  // Merge consecutive words into phrase runs; keep punctuation in place —
+  // Kokoro was TRAINED with punctuation inside the phoneme string (the '?'
+  // carries question intonation, ',' the natural micro-pause).
+  type Run = { lang: 'hi'; text: string };
   const runs: Array<Run | { punct: string }> = [];
   let cur: Run | null = null;
-  const PUNCT = /^[,;:!?\.\u0964\u2014\u2013]+$/;
   for (const part of parts) {
     if (part.lang === 'punct') {
       if (cur) { runs.push(cur); cur = null; }
       if (part.text.trim()) runs.push({ punct: part.text.trim() });
       continue;
     }
-    if (cur && cur.lang === part.lang) {
+    if (cur) {
       cur.text += ' ' + part.text;
     } else {
-      if (cur) runs.push(cur);
-      cur = { lang: part.lang, text: part.text };
+      cur = { lang: 'hi', text: part.text };
     }
   }
   if (cur) runs.push(cur);
   const out: string[] = [];
   for (const r of runs) {
     if ('punct' in r) {
-      // keep the mark itself — it shapes the prosody inside Kokoro
       out.push(r.punct);
       continue;
     }
     try {
-      if (r.lang === 'hi') {
-        out.push(misakiHi(espeakHi(r.text)));
-      } else {
-        out.push(misakiEn(espeakEn(r.text)));
-      }
+      out.push(misakiHi(espeakHi(r.text)));
     } catch {
-      try {
-        out.push(misakiEn(espeakEn(r.text.replace(/[^A-Za-z0-9' ]/g, ''))));
-      } catch {
-        /* never fail the voice */
-      }
+      /* never fail the voice */
     }
   }
   return out.join(' ').replace(/\s+/g, ' ').replace(/\s+([,;:!?.])/g, '$1').trim();
