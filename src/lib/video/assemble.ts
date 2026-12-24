@@ -972,13 +972,16 @@ export async function assembleVideo(
     const mixParts: string[] = [];
     if (hasVoice && hasMusic) {
       // Voice rides above the bed; sidechain ducking drops the bed under speech.
-      filters.push(`[0:a]aresample=44100,volume=1.7[vo]`);
+      // Task-41j (owner: "eska volume thoda down lag raha hai. Energetic banao.
+      // Jisse log sunne") — the video voice rides LOUDER (1.7 -> 1.9) behind a
+      // brickwall limiter so it can never clip.
+      filters.push(`[0:a]aresample=44100,volume=1.9,alimiter=limit=0.95:level=0[vo]`);
       filters.push(`[1:a]aresample=44100,volume=0.30[mu]`);
       filters.push(`[mu][vo]sidechaincompress=threshold=0.06:ratio=10:attack=25:release=350[mud]`);
       filters.push(`[vo][mud]amix=inputs=2:duration=first:dropout_transition=3[aout]`);
       mixParts.push('[aout]');
     } else if (hasVoice) {
-      filters.push(`[0:a]aresample=44100,volume=1.7,apad[aout]`);
+      filters.push(`[0:a]aresample=44100,volume=1.9,alimiter=limit=0.95:level=0,apad[aout]`);
       mixParts.push('[aout]');
     } else if (hasMusic) {
       filters.push(`[0:a]aresample=44100,volume=0.30,afade=t=out:st=${fadeStart.toFixed(2)}:d=0.3[aout]`);

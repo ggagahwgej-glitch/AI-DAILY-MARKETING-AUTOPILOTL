@@ -89,7 +89,26 @@ export async function GET(req: NextRequest) {
       }
       if (run >= 120) { silences.push(run); silenceStarts.push(Math.round(runStart * 100) / 100); }
       const dur = n / sr;
-      return NextResponse.json({ ok: true, path: 'FULL owner pipeline', voice: usedVoice, ms: Date.now() - t0, text, durationSec: Math.round(dur * 100) / 100, rms: Math.round(Math.sqrt(sumSq / Math.max(1, n)) * 1000) / 1000, peak: Math.round(maxAbs * 1000) / 1000, longSilences: silences, silenceStartsSec: silenceStarts, silenceCount: silences.length, microSilences40to120ms: fineSilences, microSilenceCount: fineSilences.length, speechRatio: Math.round((1 - silences.reduce((a, b) => a + b, 0) / 1000 / dur) * 100) / 100 });
+      // Task-41j — FINAL MP3 LOUDNESS METER (owner: "eska volume thoda down
+      // lag raha hai") — run the EXACT owner-facing master (polishPcmToMp3)
+      // and measure the real mp3 the owner hears: mean/max volume + loudness.
+      let mp3MeanDb: string | null = null; let mp3MaxDb: string | null = null; let mp3Bytes = 0;
+      try {
+        const { polishPcmToMp3 } = await import('@/lib/voice/pack');
+        const mp3 = await polishPcmToMp3(pcm);
+        mp3Bytes = mp3.length;
+        const fsp = await import('fs/promises');
+        const os = await import('os');
+        const pth = await import('path');
+        const tmp = pth.join(os.tmpdir(), `volstat-${Date.now().toString(36)}.mp3`);
+        await fsp.writeFile(tmp, mp3);
+        const { runFfmpeg } = await import('@/lib/video/ffmpeg');
+        const vr = await runFfmpeg(['-i', tmp, '-af', 'volumedetect', '-f', 'null', '-']);
+        mp3MeanDb = /mean_volume: ([-\d.]+) dB/.exec(vr.stderr ?? '')?.[1] ?? null;
+        mp3MaxDb = /max_volume: ([-\d.]+) dB/.exec(vr.stderr ?? '')?.[1] ?? null;
+        await fsp.rm(tmp, { force: true }).catch(() => undefined);
+      } catch { /* meter is diagnostic only */ }
+      return NextResponse.json({ ok: true, path: 'FULL owner pipeline', voice: usedVoice, ms: Date.now() - t0, text, durationSec: Math.round(dur * 100) / 100, rms: Math.round(Math.sqrt(sumSq / Math.max(1, n)) * 1000) / 1000, peak: Math.round(maxAbs * 1000) / 1000, longSilences: silences, silenceStartsSec: silenceStarts, silenceCount: silences.length, microSilences40to120ms: fineSilences, microSilenceCount: fineSilences.length, speechRatio: Math.round((1 - silences.reduce((a, b) => a + b, 0) / 1000 / dur) * 100) / 100, mp3Bytes, mp3MeanDb, mp3MaxDb });
     } catch (err) {
       return NextResponse.json({ ok: false, error: String((err as Error)?.message ?? err) });
     }

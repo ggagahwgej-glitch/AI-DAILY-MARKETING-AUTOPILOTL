@@ -578,7 +578,7 @@ async function synthWhole(
 
 // ── Studio polish — the difference between "TTS" and "voiceover" ──────────
 
-async function polishPcmToMp3(pcm: Buffer): Promise<Buffer> {
+export async function polishPcmToMp3(pcm: Buffer): Promise<Buffer> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mia-'));
   const inPcm = path.join(dir, 'in.pcm');
   const outMp3 = path.join(dir, 'out.mp3');
@@ -589,13 +589,20 @@ async function polishPcmToMp3(pcm: Buffer): Promise<Buffer> {
       '-f', 's16le', '-ar', '24000', '-ac', '1', '-i', inPcm,
       '-af',
       [
-        'highpass=f=70',                      // kill rumble
-        'bass=g=1.9:f=120:width_type=q',      // warmth
-        'treble=g=1.6:f=3400:width_type=q',   // Task-38: brighter air — surili (sweet & clear), never harsh
-        'acompressor=threshold=-18dB:ratio=2.5:attack=12:release=160:makeup=2',
+        'highpass=f=75',                      // kill rumble
+        'bass=g=2.4:f=120:width_type=q',      // warm body
+        // Task-41j (owner: "eska volume thoda down lag raha hai. Energetic
+        // banao. Jisse log sunne") — PRESENCE: 3.2kHz lift makes the voice CUT
+        // THROUGH phone speakers, exactly what makes ad voices "sunne layak".
+        'equalizer=f=3200:t=q:w=1.2:g=2.4',
+        'treble=g=2.2:f=3600:width_type=q',   // bright surili air — energetic, never harsh
+        'acompressor=threshold=-20dB:ratio=3:attack=10:release=140:makeup=3', // punchy dense energy
         'adeclip',
         'aresample=44100',
-        'loudnorm=I=-16:TP=-1.5:LRA=11',      // broadcast loudness
+        // Task-41j: LOUD social-media loudness. -16 LUFS broadcast was the
+        // "volume down" the owner heard — -13 LUFS + tight LRA=7 = clearly
+        // louder with CONSISTENT energy, TP -1.0dB = guaranteed never clips.
+        'loudnorm=I=-13:TP=-1.0:LRA=7',
       ].join(','),
       '-ac', '1', '-ar', '44100', '-b:a', '192k', outMp3,
     ]);
@@ -621,7 +628,7 @@ export async function synthesizeVoicePackPcm(script: string, opts: { only?: stri
   const text = script.trim();
   if (!text) throw new Error('empty voiceover script');
   shieldProcess();
-  const speeds = [1.0, 1.005, 0.995, 1.01, 0.99, 1.0];
+  const speeds = [1.03, 1.035, 1.025, 1.04, 1.02, 1.03];
   // Task-41i (owner: "Tumhe 3 Model nahi cahiye. Serf ek pe hi focus karo.
   // Serf Mia ke upar hi" + "Full Indian nahi") — ONE voice ONLY: MIA (hf_beta,
   // Kokoro's INDIAN female). No language switching, no second voice — every
@@ -658,7 +665,7 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
 
   try {
     // Wider micro speed variation — never two phrases at the same pace (energy).
-    const speeds = [1.0, 1.005, 0.995, 1.01, 0.99, 1.0]; // steady human pace — energy from emotion, not speed
+    const speeds = [1.03, 1.035, 1.025, 1.04, 1.02, 1.03]; // steady human pace — energy from emotion, not speed
     // Task-41i (owner: "Tumhe 3 Model nahi cahiye. Serf ek pe hi focus karo.
     // Serf Mia ke upar hi" + "Full Indian nahi. Esa sound ata hai: Hello me
     // meai hu. Aapki aap ne Ai voice. Mujhe jo bhi tesxt doge me bol dunjiii"):
@@ -679,7 +686,7 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
     return {
       audio: await polishPcmToMp3(pcm),
       ext: 'mp3',
-      engine: 'local-core (MIA v8 SHUDDH BHARATIYA - ONE Indian female voice, every word spoken the Indian way - Hello=हैलो AI=एआई text=टेक्स्ट - full Indian)',
+      engine: 'local-core (MIA v9 SHUDDH BHARATIYA + LOUD ENERGETIC master - ONE Indian female voice, every word spoken the Indian way, -13 LUFS punchy presence, full Indian)',
       voice,
       causes,
     };
@@ -701,7 +708,7 @@ async function polishMp3ToMp3(mp3: Buffer): Promise<Buffer> {
   try {
     const res = await runFfmpeg([
       '-y', '-i', inMp3,
-      '-af', 'highpass=f=75,bass=g=1.6:f=140:width_type=q,treble=g=2.4:f=3200:width_type=q,acompressor=threshold=-19dB:ratio=3:attack=8:release=120:makeup=2.5,adeclip,aresample=44100,loudnorm=I=-16:TP=-1.5:LRA=11',
+      '-af', 'highpass=f=75,bass=g=2.4:f=120:width_type=q,equalizer=f=3200:t=q:w=1.2:g=2.4,treble=g=2.2:f=3600:width_type=q,acompressor=threshold=-20dB:ratio=3:attack=10:release=140:makeup=3,adeclip,aresample=44100,loudnorm=I=-13:TP=-1.0:LRA=7',
       '-ac', '1', '-ar', '44100', '-b:a', '192k', outMp3,
     ]);
     if (res.code !== 0) throw new Error(`polish ffmpeg failed (${res.code})`);
@@ -715,5 +722,5 @@ async function polishMp3ToMp3(mp3: Buffer): Promise<Buffer> {
 export function voicePackStatus(): { identity: VoicePackIdentity; engine: string } {
   // Task-39b/40: OUR OWN voice engine only — no external voices, no quota.
   const base = localEngineStatus();
-  return { identity: VOICE_PACK, engine: `${base} — MIA v8 SHUDDH BHARATIYA (one Indian female voice, every word spoken the Indian way, full Indian sound, our own engine only)` };
+  return { identity: VOICE_PACK, engine: `${base} — MIA v9 SHUDDH BHARATIYA + LOUD ENERGETIC (one Indian female voice, every word Indian way, -13 LUFS punchy master, our own engine only)` };
 }
