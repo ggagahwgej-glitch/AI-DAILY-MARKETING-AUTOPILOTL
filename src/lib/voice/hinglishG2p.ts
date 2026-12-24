@@ -569,46 +569,26 @@ function espeakPaths(): { js: string; data: string } {
 }
 
 async function ensureEspeakData(): Promise<string> {
+  // 1) next to the package (dev) or the postbuild copy (local .next)
   const paths = espeakPaths();
   try {
     const st = fsSync.statSync(paths.data);
-    if (st.size > 20_000_000) return paths.data; // on disk (dev or lambda copy)
+    if (st.size > 20_000_000) return paths.data;
   } catch { /* not on disk — fetch below */ }
-  const tmp = path.join(os.tmpdir(), 'mia-espeak-ng.data');
+  // 2) /tmp cache inside the lambda — the EXACT name the Emscripten module's
+  //    own locateFile fallback looks for next to the JS blob.
+  const dir = path.join(os.tmpdir(), 'espeak-ng');
+  const tmp = path.join(dir, 'espeak-ng.data');
   try {
     const st = fsSync.statSync(tmp);
-    if (st.size > 20_000_000) return tmp; // warm lambda
+    if (st.size > 20_000_000) return tmp;
   } catch { /* first use */ }
   const origin = process.env.MIA_WASM_PATHS || 'https://ai-daily-marketing-autopilot.vercel.app/ai/';
   const res = await fetch(`${origin}espeak-ng.data`, { cache: 'no-store' });
   if (!res.ok) throw new Error(`espeak data fetch failed (${res.status})`);
   const buf = Buffer.from(await res.arrayBuffer());
   if (buf.length < 20_000_000) throw new Error('espeak data truncated');
-  await fsPromises.writeFile(tmp, buf);
-  return tmp;
-}
-
-/**
- * The Emscripten JS blob itself: on disk in dev, fetched once from our own
- * /ai statics into /tmp inside the lambda (Vercel only packages traced files —
- * the exact reason the ORT wasm + voice bins are fetched the same way).
- */
-async function ensureEspeakJs(): Promise<string> {
-  const { js } = espeakPaths();
-  try {
-    const st = fsSync.statSync(js);
-    if (st.size > 400_000) return js; // dev / self-hosted
-  } catch { /* not on disk — fetch below */ }
-  const tmp = path.join(os.tmpdir(), 'mia-espeak-ng.mjs');
-  try {
-    const st = fsSync.statSync(tmp);
-    if (st.size > 400_000) return tmp; // warm lambda
-  } catch { /* first use */ }
-  const origin = process.env.MIA_WASM_PATHS || 'https://ai-daily-marketing-autopilot.vercel.app/ai/';
-  const res = await fetch(`${origin}espeak-ng.js`, { cache: 'no-store' });
-  if (!res.ok) throw new Error(`espeak js fetch failed (${res.status})`);
-  const buf = Buffer.from(await res.arrayBuffer());
-  if (buf.length < 400_000) throw new Error('espeak js truncated');
+  await fsPromises.mkdir(dir, { recursive: true });
   await fsPromises.writeFile(tmp, buf);
   return tmp;
 }
@@ -616,9 +596,13 @@ async function ensureEspeakJs(): Promise<string> {
 async function loadDeps(): Promise<G2pDeps> {
   if (deps) return deps;
   const dataPath = await ensureEspeakData();
-  const jsPath = await ensureEspeakJs();
-  // Absolute-path ESM import — invisible to webpack on purpose.
-  const espeakMod = (await import(/* webpackIgnore: true */ pathToFileURL(jsPath).href)) as { default?: unknown };
+  // The Emscripten blob is bundled by webpack (prebuild PATCHES its
+  // import.meta.url -> a literal so the SWC minifier and the wasm-URL branch
+  // both survive, and makes its locateFile honour OUR config — see
+  // scripts/copy-ai-wasm.mjs). kokoro-style runtime data path: on disk in dev,
+  // /tmp (fetched once from our own /ai statics) inside the lambda.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const espeakMod = require('@echogarden/espeak-ng-emscripten') as { default?: unknown };
   const factory = (espeakMod.default ?? espeakMod) as (cfg?: Record<string, unknown>) => Promise<Record<string, unknown>>;
   const Module = (await factory({
     locateFile: (f: string) => (f.includes('espeak-ng.data') ? dataPath : f),

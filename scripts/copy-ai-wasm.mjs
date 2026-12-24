@@ -73,6 +73,27 @@ if (existsSync(BELLA_BIN) && statSync(BELLA_BIN).size >= VOICE_STRIDE) {
 //    Our bilingual G2P (native Indian Hindi + perfect English) loads it at
 //    runtime from our own origin via locateFile — see src/lib/voice/hinglishG2p.ts.
 const ESPEAK_PKG = join(root, 'node_modules', '@echogarden', 'espeak-ng-emscripten');
+// Task-40: PATCH the Emscripten blob so Next can BUNDLE it:
+//   1. `import.meta.url` -> a literal URL (SWC's minifier cannot parse
+//      import.meta in 'unknown' module mode, and webpack tries to resolve the
+//      dead-code `new URL("espeak-ng.wasm", import.meta.url)` branch).
+//   2. The module's own `Module['locateFile'] = function…` UNCONDITIONALLY
+//      overwrites the locateFile config WE pass — change it to honour ours
+//      first (that bug made the lambda look for espeak-ng.data next to the
+//      wrong file and the G2P init hang forever).
+const ESPEAK_JS = join(ESPEAK_PKG, 'espeak-ng.js');
+if (existsSync(ESPEAK_JS)) {
+  const raw = readFileSync(ESPEAK_JS, 'utf8');
+  const patched = raw
+    .replace(/import\.meta\.url/g, '"file:///tmp/espeak-ng/espeak-ng.mjs"')
+    .replace("Module['locateFile'] = function (path, prefix)", "Module['locateFile'] = Module['locateFile'] || function (path, prefix)");
+  if (patched !== raw) {
+    writeFileSync(ESPEAK_JS, patched);
+    console.log('prepare-ai-runtime: espeak-ng.js PATCHED (bundleable + locateFile config honored)');
+  } else {
+    console.log('prepare-ai-runtime: espeak-ng.js already patched');
+  }
+}
 for (const [f, min] of [['espeak-ng.data', 20_000_000], ['espeak-ng.js', 400_000]]) {
   const srcPath = join(ESPEAK_PKG, f);
   if (existsSync(srcPath) && statSync(srcPath).size > min) {
