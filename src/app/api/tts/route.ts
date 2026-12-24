@@ -88,7 +88,7 @@ export async function POST(req: NextRequest) {
     if (body.voice && (Object.values(EDGE_VOICES) as string[]).includes(body.voice)) {
       // Task-39b OWNER MANDATE: external voices are disabled — our own engine
       // only (no Edge/Gemini/ElevenLabs/Speechify calls, zero quota).
-      return NextResponse.json({ ok: false, error: 'External voices disabled by owner mandate (Task-39b) — our own MIA engine only. Use ?engine=local&voice=af_mia|hf_beta|… to audition OUR voices.' }, { status: 400 });
+      return NextResponse.json({ ok: false, error: 'External voices disabled by owner mandate (Task-39b) — our own MIA engine only. Use ?engine=local&voice=hf_beta|hf_alpha|af_mia|… to audition OUR voices.' }, { status: 400 });
     }
     {
       // The voice pack — what the videos use.

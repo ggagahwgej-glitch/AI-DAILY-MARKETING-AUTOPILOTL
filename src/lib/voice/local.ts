@@ -21,14 +21,16 @@ import os from 'os';
 export const MIA_LOCAL = {
   id: 'local-core',
   /**
-   * Task-38 — MIA's OWN signature voice: af_mia, a SWEET YOUNG FEMALE
-   * ("Ladki ki surili awaaz honi chahiye") BLENDED by us from Kokoro's open
-   * female voices (0.55 af_heart [A-grade, warm & sweet] + 0.25 af_nicole
-   * [soft 🎧] + 0.20 af_sky [young & bright]) — built deterministically on
-   * every build by scripts/copy-ai-wasm.mjs. Exists nowhere else — it is
-   * OURS. Override with MIA_VOICE_NAME env to try any stock voice.
+   * Task-41 (owner: "Hindi pure natural hindi lage", "videshi hindi bol
+   * raha hai esa lagata hai") — THE DEFAULT IS NOW hf_beta, Kokoro's INDIAN
+   * female voice, trained on HINDI-English speech by Indian speakers. af_mia
+   * is an American-English-trained voice — its Hindi carries a foreign timbre
+   * (the exact complaint). hf_beta's Hindi is native-Indian by construction,
+   * and its English is the natural Indian-English of the audience itself.
+   * Audition any voice with ?engine=local&voice=hf_beta|hf_alpha|af_mia|
+   * af_heart|af_nicole|af_sky. Override with MIA_VOICE_NAME env.
    */
-  voice: process.env.MIA_VOICE_NAME || 'af_mia',
+  voice: process.env.MIA_VOICE_NAME || 'hf_beta',
   modelId: 'onnx-community/Kokoro-82M-v1.0-ONNX',
   dtype: 'q8' as const,
   sampleRate: 24000,

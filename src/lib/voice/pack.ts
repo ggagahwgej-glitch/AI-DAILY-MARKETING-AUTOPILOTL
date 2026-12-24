@@ -406,34 +406,26 @@ async function googleTranslatePcm(text: string, lang: 'hi' | 'en'): Promise<Buff
 // ── Prosody: sentence-wise synthesis with natural breaths ──────────────────
 
 export function splitSentences(script: string): string[] {
-  // Task-40 (owner: "Energy hai hi nahi") — prosody units get SMALLER: split
-  // at sentence ends AND at commas/dashes when the clause is long, so every
-  // phrase gets its own pitch contour and the delivery sounds LIVE, not read.
+  // Task-41 (owner: "Bech bech me ataka hai. Sound ruk jata hai.") — THE COMMA-
+  // SPLITTING IS GONE. Kokoro was TRAINED on FULL sentences WITH commas inside
+  // — the model itself gives commas their natural micro-pause. Splitting at
+  // commas injected a silent gap MID-SENTENCE = the exact "atakna/rukna" the
+  // owner hears. Now: sentence-level units only, and tiny fragments (fewer
+  // than 4 words) merge into their neighbour so the delivery FLOWS like one
+  // continuous human take. The ONLY breaks are the real section pauses the
+  // owner asked for (0.75 s, spoken hand-offs — handled upstream).
   const sentences = script
     .replace(/\s+/g, ' ')
-    .split(/(?<=[.!?…])\s+/)
+    .split(/(?<=[.!?…।])\s+/)
     .map((s) => s.trim())
     .filter(Boolean);
   const out: string[] = [];
   for (const s of sentences) {
     const words = s.split(/\s+/).length;
-    if (words >= 9) {
-      // long sentence — breathe it into clauses at , / — / ;
-      const clauses = s
-        .split(/(?<=[,;])\s+|\s+[—–-]\s+/)
-        .map((c) => c.trim())
-        .filter(Boolean);
-      let buf = '';
-      for (const c of clauses) {
-        buf = buf ? `${buf} ${c}` : c;
-        if (buf.split(/\s+/).length >= 3 || /[.!?…]$/.test(c)) {
-          out.push(buf);
-          buf = '';
-        }
-      }
-      if (buf) out.push(buf);
+    if (words < 4 && out.length && !/[!?…]$/.test(out[out.length - 1])) {
+      out[out.length - 1] += ' ' + s; // tiny sentence — glue to previous (no staccato)
     } else {
-      out.push(s);
+      out.push(s); // hook/hand-off fragments keep their own unit
     }
   }
   return out.length ? out : sentences;
@@ -477,16 +469,30 @@ function breathPcm(ms: number): Buffer {
  *  script has a gentle natural arc (higher at the start, settled at the end). */
 function prosodyFor(sentence: string, i: number, total: number): { pitch: number; gain: number } {
   const s = sentence.trim();
-  // Task-40 ENERGY tuning (owner: "Energy hai hi nahi… surili awaaz"):
-  // brighter base lift (+2.8% — young sweet timbre), WIDER melodic variation
-  // (±2.8%) so the melody is clearly heard, a livelier arc, questions rise
-  // more, punch lines hit harder, and the opening line has extra spark.
-  const micro = 1.028 + (((i * 41) % 9) - 4) * 0.007; // never two phrases alike — melodic, alive
-  const arc = 1 - 0.003 * (i / Math.max(1, total - 1));
-  const spark = i === 0 ? 0.012 : 0; // hook line — instant energy
-  if (/\?\s*$/.test(s)) return { pitch: micro * arc + 0.05 + spark, gain: 1.1 }; // question — clear sweet rise
-  if (/!\s*$/.test(s)) return { pitch: micro * arc + 0.032 + spark, gain: 1.18 }; // punch line — bright energy
-  return { pitch: micro * arc + spark, gain: 1.05 + (i === 0 ? 0.03 : 0) }; // statement — warm, lively
+  const lower = s.toLowerCase();
+  // Task-41 (owner: "Audience ko Information ke sath sath emotion, feel bhi
+  // cahiye") — EMOTION ENGINE: every line is classified by its ROLE in the
+  // script and delivered with the emotion a real Indian host would give it:
+  //   HOOK (line 0)        — excited, bright, leans in
+  //   DREAM/lifestyle      — warm, soft, melodic (the FEEL that sells the dream)
+  //   PROOF (numbers, star, rating, protein, price) — confident, clear, strong
+  //   CTA/punch (lo, grab, aakhri, aaj hi) — punchy, rising
+  //   plain statement      — warm, lively base
+  const micro = 1.03 + (((i * 41) % 11) - 5) * 0.007; // wide natural melody — alive, never flat
+  const arc = 1 - 0.004 * (i / Math.max(1, total - 1)); // gentle settle toward the end
+  const isHook = i === 0;
+  const isQuestion = /\?\s*$/.test(s);
+  const isPunch = /!\s*$/.test(s);
+  const isDream = /(sapna|sapne|zindagi|khush|khushi|dil|yaad|yaadein|dream|pal|lamha|mohabbat|pyaar|pyar|sukoon|chain)/.test(lower);
+  const isProof = /([0-9₹]|star|rating|protein|gram|warranty|guarantee|number|me |mein |rupaye)/.test(lower);
+  const isCta = /(\blo\b|le lo|lelo|grab|aakhri|last|aaj hi|abhi|jaldi|deri mat|mat socho|zaroor)/.test(lower);
+  if (isHook && !isDream) return { pitch: micro * arc + 0.045, gain: 1.14 };
+  if (isDream && !isPunch && !isProof) return { pitch: micro * arc + 0.012, gain: 1.0 };
+  if (isCta) return { pitch: micro * arc + 0.038, gain: 1.16 };
+  if (isProof && !isPunch) return { pitch: micro * arc + 0.006, gain: 1.12 };
+  if (isQuestion) return { pitch: micro * arc + 0.05, gain: 1.1 };
+  if (isPunch) return { pitch: micro * arc + 0.035, gain: 1.18 };
+  return { pitch: micro * arc + 0.015, gain: 1.06 };
 }
 
 /** Apply a sentence's prosody: pitch WITHOUT tempo change (asetrate+atempo),
@@ -524,7 +530,7 @@ async function synthPcmSegmented(
     const p = prosodyFor(sentences[i], i, sentences.length);
     parts.push(await prosodyShapeSentence(seg, p.pitch, p.gain));
     if (i < sentences.length - 1) {
-      const gapMs = 170 + ((i * 97) % 130); // 170-300 ms — natural varied rhythm, SILENT
+      const gapMs = 110 + ((i * 83) % 80); // Task-41: 110-190 ms — flows like ONE take, never "rukna"
       parts.push(Buffer.alloc(Math.round(24000 * 2 * (gapMs / 1000))));
     }
   }
@@ -602,16 +608,16 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
 
   try {
     // Wider micro speed variation — never two phrases at the same pace (energy).
-    const speeds = [1.03, 1.0, 1.015, 0.99, 1.01, 0.985];
+    const speeds = [1.0, 1.005, 0.995, 1.01, 0.99, 1.0]; // v5: steady human pace — energy from emotion, not speed
     const pcm = await withDeadline(
       synthPcmSegmented(text, (seg, i) => synthesizeLocalPcm(seg, speeds[i % speeds.length], opts.voiceOverride).then((o) => o.pcm)),
       180000,
-      'mia-bilingual-v4',
+      'mia-bilingual-v5',
     );
     return {
       audio: await polishPcmToMp3(pcm),
       ext: 'mp3',
-      engine: 'local-core (MIA bilingual v4 - native Indian Hindi + perfect English)',
+      engine: 'local-core (MIA bilingual v5 - native Indian Hindi + perfect English, emotional flow)',
       voice: opts.voiceOverride || MIA_LOCAL.voice,
       causes,
     };
@@ -647,5 +653,5 @@ async function polishMp3ToMp3(mp3: Buffer): Promise<Buffer> {
 export function voicePackStatus(): { identity: VoicePackIdentity; engine: string } {
   // Task-39b/40: OUR OWN voice engine only — no external voices, no quota.
   const base = localEngineStatus();
-  return { identity: VOICE_PACK, engine: `${base} — MIA bilingual v4 (native Indian Hindi + perfect English, our own engine only)` };
+  return { identity: VOICE_PACK, engine: `${base} — MIA bilingual v5 (native Indian Hindi + perfect English, emotional flow, our own engine only)` };
 }
