@@ -47,6 +47,17 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ ok: false, error: String(e) });
     }
   }
+  // Task-40 diagnostic: return OUR bilingual G2P's phoneme string for the
+  // text — hard proof the native-Hindi G2P is live in production.
+  if (req.nextUrl.searchParams.get('g2ptest')) {
+    try {
+      const { hinglishToPhonemes } = await import('@/lib/voice/hinglishG2p');
+      const sample = text.trim() || 'Glow game level up karna hai kya? Pehle number pe, yeh lipstick, ekdum badhiya glow, bilkul asli paisa vasool.';
+      return NextResponse.json({ ok: true, text: sample, phonemes: await hinglishToPhonemes(sample) });
+    } catch (err) {
+      return NextResponse.json({ ok: false, error: String((err as Error)?.message ?? err) });
+    }
+  }
   if (!text.trim()) {
     return NextResponse.json({ ok: true, pack: voicePackStatus() });
   }
