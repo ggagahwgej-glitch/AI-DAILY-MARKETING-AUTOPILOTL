@@ -250,8 +250,8 @@ async function speechifyTtsPcm(text: string): Promise<Buffer> {
   return await audioToPcm24k(wav); // → 24 kHz mono s16le (the shaping format)
 }
 
-async function geminiTtsPcm(text: string, voiceOverride?: string, stylePrefix?: string): Promise<Buffer> {
-  const key = await geminiKey();
+async function geminiTtsPcm(text: string, voiceOverride?: string, stylePrefix?: string, keyOverride?: string | null): Promise<Buffer> {
+  const key = keyOverride || (await geminiKey());
   if (!key) throw new Error('no GEMINI_API_KEY');
   // Model names drift — try the env override first, then current + recent
   // Gemini TTS model names, moving on only when a name is rejected (404/400).
@@ -727,14 +727,19 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
  *  (the shaping format). ElevenLabs / Edge / Speechify get DEVANAGARI text
  *  (shuddh Hindi female diction); Gemini speaks raw Roman Hinglish natively. */
 export type CloudSlotEngine = 'elevenlabs' | 'gemini' | 'edge' | 'speechify';
-export async function cloudTtsPcm(engine: CloudSlotEngine, script: string): Promise<{ pcm: Buffer; voiceLabel: string }> {
+export async function cloudTtsPcm(engine: CloudSlotEngine, script: string, secretName?: string | null): Promise<{ pcm: Buffer; voiceLabel: string }> {
   if (engine === 'elevenlabs') {
     const key = await elevenKey();
     if (!key) throw new Error('no ELEVENLABS_API_KEY');
     return { pcm: await elevenTtsPcm(script), voiceLabel: 'ElevenLabs — apni female voice' };
   }
   if (engine === 'gemini') {
-    return { pcm: await geminiTtsPcm(script, VOICE_PACK.geminiVoice, HINGLISH_STYLE), voiceLabel: `Gemini ${VOICE_PACK.geminiVoice} — Indian female` };
+    // Task-46 (owner: "gemini ka 4 slot aur banao, alag alag account ka api"):
+    // each Gemini slot carries its OWN key secret (GEMINI_API_KEY.._5) — a
+    // daily-quota wall on one Google account shifts to the next account.
+    const key = secretName ? await resolveSecret(secretName) : null;
+    if (secretName && !key) throw new Error(`no ${secretName}`);
+    return { pcm: await geminiTtsPcm(script, VOICE_PACK.geminiVoice, HINGLISH_STYLE, key), voiceLabel: `Gemini ${VOICE_PACK.geminiVoice} — Indian female${secretName && secretName !== 'GEMINI_API_KEY' ? ` (${secretName.replace('GEMINI_API_KEY_', 'account #')})` : ''}` };
   }
   if (engine === 'speechify') {
     return { pcm: await speechifyTtsPcm(script), voiceLabel: 'Speechify — simba female' };

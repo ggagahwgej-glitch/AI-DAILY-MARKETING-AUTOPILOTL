@@ -1,45 +1,31 @@
 /**
- * Task-44 — FREE-TIER VOICE SLOT ROTATION (owner, 12-25, verbatim:
- * "Understand. Esliye plan badlo. Free tire wale total 5-10 dhundho. Konsa
- * kitna credit deta hai dekho. Eleven lab se jitna bhi free me per month
- * banta hai utna bhi kafi hai hamare liye. ... Ek taraf hum unke voice use
- * karenge. Khatam hone se pehle hi hum dusre me shift karenge ... Main
- * problem hindi, hinglish ka hai. Ladki ka.")
+ * Task-44/46 — FREE-TIER VOICE SLOT ROTATION (owner, 12-25/26: "Free tire
+ * wale dhundho… Khatam hone se pehle hi hum dusre me shift karenge… Main
+ * problem hindi, hinglish ka hai. Ladki ka… YouTube, Instagram, Facebook pe
+ * koi copyright na aye… gemini ka 4 slot aur banao, alag alag account ka api
+ * dalunga").
  *
- * RESEARCH (Dec 2026, verified):
- *  SLOT 1  ElevenLabs  — free: 10,000 credits/mo; API Flash/Turbo = 0.5
- *                        credit/char → ~20,000 chars/mo ≈ 20 Hinglish videos.
- *                        Hindi ✓ (multilingual v2 / flash v2.5). Needs the
- *                        owner's OWN female voice (Voice Design — free plan
- *                        can't call library/premade voices via API, the 402).
- *                        ⚠ free plan = non-commercial + "elevenlabs.io"
- *                        attribution in the title (owner informed).
- *  SLOT 2  Gemini TTS  — free tier (AI Studio key, already saved): TTS models
- *                        free of charge, Hindi (hi-IN) GA, female voices
- *                        (Aoede…). Daily request quota — 1 call/day is plenty.
- *  SLOT 3  Edge TTS    — Microsoft neural voices via the keyless Read-aloud
- *                        endpoint, ₹0, NO signup: hi-IN-SwaraNeural = REAL
- *                        HINDI FEMALE neural voice. Effectively unlimited.
- *  SLOT 4  Speechify   — developer API free plan: 500,000 chars/month (largest
- *                        free allowance found), commercial use listed in the
- *                        plan; Hindi on simba-multilingual. Needs free signup
- *                        + SPEECHIFY_API_KEY pasted in Providers.
- *  FALLBACK MIA DESI   — our own Priyamvada native-Hindi female, UNLIMITED —
- *                        if every slot fails the video still gets a voice.
+ * COPYRIGHT-SAFE ROTATION ONLY (owner rule): every slot is a HINDI/HINGLISH
+ * FEMALE voice from a service whose terms ALLOW commercial use of the audio.
  *
- * Also researched (future slots, need owner signup): Azure Speech F0 (500K
- * chars/mo, hi-IN-SwaraNeural — but MS Product Terms grant commercial output
- * rights to PAID tier only), Amazon Polly free tier (5M std chars/mo 12
- * months, Aditi/Kajal Hindi female, commercial ✓), Google Cloud TTS (4M
- * Standard chars/mo free, hi-IN-Standard-A female, commercial ✓), Unreal
- * Speech (250K chars/mo, no card, commercial ✓ — Hindi to verify).
+ *  SLOT 1-5  Gemini TTS (Google) — FIVE FREE KEYS from FIVE different Google
+ *            accounts (GEMINI_API_KEY, _2, _3, _4, _5 — each account has its
+ *            own free daily quota on its own AI Studio project). Aoede =
+ *            Indian-styled female, Hindi (hi-IN) GA, Hinglish native.
+ *            Commercial output allowed, no attribution. When one account's
+ *            daily wall hits, the NEXT account takes the very next video.
+ *  SLOT 6    Speechify API — 500,000 chars/mo free, commercial use listed
+ *            in the plan (needs SPEECHIFY_API_KEY — free signup).
+ *  FALLBACK  MIA DESI — our own Priyamvada native-Hindi female, UNLIMITED —
+ *            if every cloud slot is spent/failing the video still speaks.
  *
- * ROTATION RULE (owner: "Khatam hone se pehle hi hum dusre me shift"): usage
- * is metered PER SLOT PER MONTH in our own db; a slot retires the moment the
- * next script would cross ~90% of its free quota, and the NEXT slot takes
- * over — credits are never exhausted mid-video.
+ * OUT (copyright-safe rule): ElevenLabs FREE plan (non-commercial license +
+ * mandatory attribution — un-pause only with a paid Starter plan) and Edge
+ * TTS (unofficial endpoint, Microsoft states no commercial-use terms — also
+ * crashed the Vercel lambda).
  *
- * EVERY slot is a HINDI/HINGLISH FEMALE voice (owner: "Ladki ka").
+ * Usage metered PER SLOT PER MONTH in our db; a slot retires the moment the
+ * next script would cross its soft quota — credits never exhaust mid-video.
  */
 
 import { readDB, updateDB, resolveSecret } from '../store';
@@ -64,50 +50,42 @@ export interface VoiceSlotStatus {
 }
 
 interface SlotDef {
-  id: CloudSlotEngine;
+  /** unique id — usage meter + UI key */
+  uid: string;
+  engine: CloudSlotEngine;
   label: string;
   voice: string;
   freeQuota: string;
   hindiFemale: string;
+  /** secret that holds THIS slot's API key (null = keyless) */
   needsKey: string | null;
-  /** soft monthly character budget — the slot retires at ~90% of the real free quota */
+  /** soft monthly character budget — the slot retires BEFORE the real free wall */
   monthlyLimitChars: number | null;
-  /** runtime pause — e.g. Edge TTS kills the serverless lambda from Vercel
-   *  (the keyless endpoint blocks Vercel egress → node-edge-tts process kill,
-   *  verified in prod 12-25). The slot stays on the board but is skipped. */
   paused?: string;
 }
 
-// Task-44c — OWNER RULE (12-26): "YouTube, Instagram, Facebook pe koi
-// copyright na aye. Esliye mene tumhe bola tha tum cuno."
-// COPYRIGHT-SAFE ROTATION ONLY. Published-video voices must come from
-// services whose terms ALLOW commercial use of generated audio:
-//   SAFE  Gemini TTS (Google API terms: output yours, commercial OK)
-//   SAFE  Speechify API (free plan LISTS commercial use)
-//   SAFE  MIA DESI (our own Piper engine — output is ours)
-//   OUT   ElevenLabs FREE plan = NON-COMMERCIAL license + mandatory
-//         attribution — owner's zero-copyright-risk rule DISQUALIFIES it
-//         from published videos. (Paid Starter ≈ $5/mo DOES include a
-//         commercial license — if the owner ever buys it, un-pause here.)
-//   OUT   Edge TTS = unofficial keyless endpoint, Microsoft states NO
-//         commercial-use terms for its output — gray = out (also paused
-//         for crashing the Vercel lambda).
-//   Future SAFE researched: Amazon Polly free tier (AWS terms: output is
-//   yours, commercial OK; 5M std + 1M neural chars/mo free 12 months,
-//   Aditi/Kajal Hindi female) and Google Cloud TTS (4M Standard chars/mo
-//   free, commercial OK) — both need owner signup, can be added as slots.
+const geminiSlot = (n: number): SlotDef => ({
+  uid: n === 1 ? 'gemini' : `gemini${n}`,
+  engine: 'gemini',
+  label: n === 1
+    ? 'Slot 1 · Gemini TTS (Google account #1) — COMMERCIAL SAFE'
+    : `Slot 1${'abcde'[n - 2]} · Gemini TTS (Google account #${n}) — COMMERCIAL SAFE`,
+  voice: 'Aoede — Indian-styled female',
+  freeQuota: 'free tier — is account ka apna daily quota (₹0)',
+  hindiFemale: 'Hindi (hi-IN) GA + Hinglish — female',
+  needsKey: n === 1 ? 'GEMINI_API_KEY' : `GEMINI_API_KEY_${n}`,
+  monthlyLimitChars: 240000, // sanity cap — the real wall is daily; 1 video/day is far below it
+});
+
 const SLOT_DEFS: SlotDef[] = [
+  geminiSlot(1),
+  geminiSlot(2),
+  geminiSlot(3),
+  geminiSlot(4),
+  geminiSlot(5),
   {
-    id: 'gemini',
-    label: 'Slot 1 · Gemini TTS (Google) — COMMERCIAL SAFE',
-    voice: 'Aoede — Indian-styled female',
-    freeQuota: 'free tier — TTS models ₹0, daily request quota',
-    hindiFemale: 'Hindi (hi-IN) GA + Hinglish — female',
-    needsKey: 'GEMINI_API_KEY',
-    monthlyLimitChars: 240000, // sanity cap — the real limit is daily, one video/day is far below it
-  },
-  {
-    id: 'speechify',
+    uid: 'speechify',
+    engine: 'speechify',
     label: 'Slot 2 · Speechify API — COMMERCIAL SAFE',
     voice: 'simba-multilingual female',
     freeQuota: '500,000 chars/mo free (commercial use listed in the plan)',
@@ -116,7 +94,8 @@ const SLOT_DEFS: SlotDef[] = [
     monthlyLimitChars: 450000, // shift BEFORE the 500,000-char free wall
   },
   {
-    id: 'elevenlabs',
+    uid: 'elevenlabs',
+    engine: 'elevenlabs',
     label: 'ElevenLabs — rotation se BAHAR (license risk)',
     voice: 'owner-designed female (Voice Design)',
     freeQuota: '10,000 credits/mo ≈ 20,000 API chars (Flash)',
@@ -126,7 +105,8 @@ const SLOT_DEFS: SlotDef[] = [
     paused: 'FREE plan NON-COMMERCIAL hai + attribution zaroori — YouTube/IG/FB copyright-safe rule ke liye published videos me band. Paid Starter (~$5/mo) me commercial license milta hai — tab chalu karenge.',
   },
   {
-    id: 'edge',
+    uid: 'edge',
+    engine: 'edge',
     label: 'Edge TTS — rotation se BAHAR (terms gray + Vercel crash)',
     voice: 'hi-IN-SwaraNeural',
     freeQuota: 'free — no key, no signup',
@@ -142,14 +122,15 @@ const monthKey = () => new Date().toISOString().slice(0, 7); // 'YYYY-MM'
 async function slotReady(def: SlotDef): Promise<boolean> {
   if (def.paused) return false;
   if (!def.needsKey) return true;
-  if (def.id === 'gemini') {
+  if (def.uid === 'gemini') {
+    // account #1 historically also accepted GOOGLE_API_KEY
     return Boolean((await resolveSecret('GEMINI_API_KEY')) ?? (await resolveSecret('GOOGLE_API_KEY')));
   }
   return Boolean(await resolveSecret(def.needsKey));
 }
 
-function usedChars(usage: Record<string, Record<string, number>> | undefined, id: string): number {
-  return usage?.[id]?.[monthKey()] ?? 0;
+function usedChars(usage: Record<string, Record<string, number>> | undefined, uid: string): number {
+  return usage?.[uid]?.[monthKey()] ?? 0;
 }
 
 /** The slot that would speak the NEXT video (first ready + quota-left), or
@@ -160,27 +141,28 @@ async function pickSlot(scriptChars: number): Promise<{ def: SlotDef; index: num
   for (let i = 0; i < SLOT_DEFS.length; i++) {
     const def = SLOT_DEFS[i];
     if (!(await slotReady(def))) continue;
-    if (def.monthlyLimitChars != null && usedChars(usage, def.id) + scriptChars > def.monthlyLimitChars) continue; // nearly spent — shift!
+    if (def.monthlyLimitChars != null && usedChars(usage, def.uid) + scriptChars > def.monthlyLimitChars) continue; // nearly spent — shift!
     return { def, index: i };
   }
   return null;
 }
 
-async function recordSlotUse(id: string, chars: number): Promise<void> {
+async function recordSlotUse(uid: string, chars: number): Promise<void> {
   await updateDB((db) => {
     if (!db.voiceSlots) db.voiceSlots = { usage: {} };
-    if (!db.voiceSlots.usage[id]) db.voiceSlots.usage[id] = {};
+    if (!db.voiceSlots.usage[uid]) db.voiceSlots.usage[uid] = {};
     const m = monthKey();
-    db.voiceSlots.usage[id][m] = (db.voiceSlots.usage[id][m] ?? 0) + chars;
+    db.voiceSlots.usage[uid][m] = (db.voiceSlots.usage[uid][m] ?? 0) + chars;
   });
 }
 
 /**
  * Synthesize the FULL script through the first usable cloud slot (single
  * take — the sacred stutter-free rule, and quota-efficient: one call per
- * video instead of one per line). Returns null when every cloud slot is
- * spent or failing — the caller then uses the unlimited local MIA DESI
- * engine, so the video NEVER loses its voice.
+ * video). A Gemini account that hits its daily wall throws and the NEXT
+ * account's key takes the same video immediately. Returns null when every
+ * cloud slot is spent/failing — the caller then uses the unlimited local
+ * MIA DESI engine, so the video NEVER loses its voice.
  */
 export async function cloudVoiceBySlots(script: string): Promise<{ pcm: Buffer; engineLabel: string; voiceLabel: string; slotId: string } | null> {
   const text = script.trim();
@@ -190,26 +172,26 @@ export async function cloudVoiceBySlots(script: string): Promise<{ pcm: Buffer; 
   const failures: string[] = [];
   for (let i = 0; i < SLOT_DEFS.length; i++) {
     const def = SLOT_DEFS[i];
-    if (!(await slotReady(def))) { failures.push(`${def.id}: no key`); continue; }
-    if (def.monthlyLimitChars != null && usedChars(usage, def.id) + text.length > def.monthlyLimitChars) {
-      failures.push(`${def.id}: free quota nearly spent this month — shifting`);
+    if (!(await slotReady(def))) { failures.push(`${def.uid}: no key`); continue; }
+    if (def.monthlyLimitChars != null && usedChars(usage, def.uid) + text.length > def.monthlyLimitChars) {
+      failures.push(`${def.uid}: free quota nearly spent this month — shifting`);
       continue;
     }
     try {
       // ElevenLabs / Edge / Speechify speak DEVANAGARI (shuddh Hindi diction,
       // English words transliterated the Indian way — our own G2P's trick);
       // Gemini speaks the raw Roman Hinglish natively.
-      const input = def.id === 'gemini' ? text : textToIndianScript(text);
-      const out = await cloudTtsPcm(def.id, input);
-      await recordSlotUse(def.id, text.length);
+      const input = def.engine === 'gemini' ? text : textToIndianScript(text);
+      const out = await cloudTtsPcm(def.engine, input, def.needsKey);
+      await recordSlotUse(def.uid, text.length);
       return {
         pcm: out.pcm,
         engineLabel: `${def.label} (${def.freeQuota}) — ${out.voiceLabel}`,
         voiceLabel: out.voiceLabel,
-        slotId: def.id,
+        slotId: def.uid,
       };
     } catch (err) {
-      failures.push(`${def.id}: ${String((err as Error)?.message ?? err).slice(0, 140)}`);
+      failures.push(`${def.uid}: ${String((err as Error)?.message ?? err).slice(0, 140)}`);
     }
   }
   // surfaced for diagnostics — the caller logs this when falling back
@@ -224,16 +206,16 @@ export async function slotStatuses(): Promise<{ activeSlot: string; note: string
   const pick = await pickSlot(0);
   const slots: VoiceSlotStatus[] = [];
   for (const def of SLOT_DEFS) {
-    const used = usedChars(usage, def.id);
+    const used = usedChars(usage, def.uid);
     slots.push({
-      id: def.id,
+      id: def.uid,
       label: def.label,
       voice: def.voice,
       freeQuota: def.freeQuota,
       hindiFemale: def.hindiFemale,
       needsKey: def.needsKey,
       ready: await slotReady(def),
-      active: pick?.def.id === def.id,
+      active: pick?.def.uid === def.uid,
       usedCharsThisMonth: used,
       monthlyLimitChars: def.monthlyLimitChars,
       usedPct: def.monthlyLimitChars ? Math.min(100, Math.round((used / def.monthlyLimitChars) * 100)) : null,
@@ -242,7 +224,7 @@ export async function slotStatuses(): Promise<{ activeSlot: string; note: string
   }
   return {
     activeSlot: pick ? pick.def.label : 'MIA DESI local (Priyamvada) — unlimited fallback',
-    note: 'COPYRIGHT-SAFE free-tier slot rotation (owner rule: YouTube/IG/FB pe koi copyright na aye): every slot is a HINDI/HINGLISH FEMALE voice from a service whose terms ALLOW commercial use of the audio — Gemini TTS (Aoede) -> Speechify API -> MIA DESI (our own, unlimited). ElevenLabs free (non-commercial license) and Edge TTS (gray terms) are OUT of published videos. The app shifts to the next slot BEFORE a free monthly quota runs out — the video voice never dies.',
+    note: 'COPYRIGHT-SAFE free-tier slot rotation (owner rule: YouTube/IG/FB pe koi copyright na aye): FIVE Gemini TTS slots (Aoede, Hindi/Hinglish female, COMMERCIAL SAFE) — each on its OWN Google account free key (GEMINI_API_KEY.._5), daily limit aane par agla account — phir Speechify API, phir MIA DESI (apni, unlimited). ElevenLabs free (non-commercial) aur Edge TTS (gray terms) published videos se BAHAR hain.',
     slots,
   };
 }

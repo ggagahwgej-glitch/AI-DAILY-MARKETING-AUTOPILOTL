@@ -46,7 +46,11 @@ export async function GET(req: NextRequest) {
       const { slotStatuses } = await import('@/lib/voice/slots');
       const { resolveSecret, maskKey } = await import('@/lib/store');
       const ALLOWED = [
-        { name: 'GEMINI_API_KEY', label: 'Gemini TTS (Google) — Slot 1, COMMERCIAL SAFE, free', hint: 'aistudio.google.com → Get API key' },
+        { name: 'GEMINI_API_KEY', label: 'Gemini TTS — Google account #1 (COMMERCIAL SAFE, free)', hint: 'aistudio.google.com → Get API key' },
+        { name: 'GEMINI_API_KEY_2', label: 'Gemini TTS — Google account #2 (COMMERCIAL SAFE, free)', hint: 'dusre account se aistudio.google.com → Get API key' },
+        { name: 'GEMINI_API_KEY_3', label: 'Gemini TTS — Google account #3 (COMMERCIAL SAFE, free)', hint: 'teesre account se aistudio.google.com → Get API key' },
+        { name: 'GEMINI_API_KEY_4', label: 'Gemini TTS — Google account #4 (COMMERCIAL SAFE, free)', hint: 'chauthe account se aistudio.google.com → Get API key' },
+        { name: 'GEMINI_API_KEY_5', label: 'Gemini TTS — Google account #5 (COMMERCIAL SAFE, free)', hint: 'paanchve account se aistudio.google.com → Get API key' },
         { name: 'SPEECHIFY_API_KEY', label: 'Speechify API — Slot 2, COMMERCIAL SAFE, 500K chars/mo free', hint: 'speechify.com/developer → free account → API key' },
         { name: 'ELEVENLABS_API_KEY', label: 'ElevenLabs (OPTIONAL — paid Starter plan se hi commercial license)', hint: 'elevenlabs.io → Profile → API key' },
         { name: 'KAGGLE_USERNAME', label: 'Kaggle username — MIA training ke liye free GPU', hint: 'kaggle.com → Settings → Username' },
@@ -334,7 +338,7 @@ export async function POST(req: NextRequest) {
     try {
       const name = (body.name ?? '').trim();
       const value = (body.value ?? '').trim();
-      const ALLOWED = ['GEMINI_API_KEY', 'SPEECHIFY_API_KEY', 'ELEVENLABS_API_KEY', 'KAGGLE_USERNAME', 'KAGGLE_KEY'];
+      const ALLOWED = ['GEMINI_API_KEY', 'GEMINI_API_KEY_2', 'GEMINI_API_KEY_3', 'GEMINI_API_KEY_4', 'GEMINI_API_KEY_5', 'SPEECHIFY_API_KEY', 'ELEVENLABS_API_KEY', 'KAGGLE_USERNAME', 'KAGGLE_KEY'];
       if (!ALLOWED.includes(name)) return NextResponse.json({ ok: false, error: `Unknown key name '${name}'` }, { status: 400 });
       if (!value) return NextResponse.json({ ok: false, error: 'value is required' }, { status: 400 });
       const { setSecret, maskKey } = await import('@/lib/store');
