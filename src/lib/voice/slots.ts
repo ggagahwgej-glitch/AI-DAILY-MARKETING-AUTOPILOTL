@@ -60,6 +60,7 @@ export interface VoiceSlotStatus {
   usedCharsThisMonth: number;
   monthlyLimitChars: number | null;
   usedPct: number | null;
+  pausedReason?: string;
 }
 
 interface SlotDef {
@@ -71,6 +72,10 @@ interface SlotDef {
   needsKey: string | null;
   /** soft monthly character budget — the slot retires at ~90% of the real free quota */
   monthlyLimitChars: number | null;
+  /** runtime pause — e.g. Edge TTS kills the serverless lambda from Vercel
+   *  (the keyless endpoint blocks Vercel egress → node-edge-tts process kill,
+   *  verified in prod 12-25). The slot stays on the board but is skipped. */
+  paused?: string;
 }
 
 const SLOT_DEFS: SlotDef[] = [
@@ -100,6 +105,7 @@ const SLOT_DEFS: SlotDef[] = [
     hindiFemale: 'Shuddh Hindi female (Swara) + Indian-English female',
     needsKey: null,
     monthlyLimitChars: null, // effectively unlimited
+    paused: 'Vercel se abhi block — endpoint connection fail karta hai (baad me dobara try karenge)',
   },
   {
     id: 'speechify',
@@ -115,6 +121,7 @@ const SLOT_DEFS: SlotDef[] = [
 const monthKey = () => new Date().toISOString().slice(0, 7); // 'YYYY-MM'
 
 async function slotReady(def: SlotDef): Promise<boolean> {
+  if (def.paused) return false;
   if (!def.needsKey) return true;
   if (def.id === 'gemini') {
     return Boolean((await resolveSecret('GEMINI_API_KEY')) ?? (await resolveSecret('GOOGLE_API_KEY')));
@@ -211,6 +218,7 @@ export async function slotStatuses(): Promise<{ activeSlot: string; note: string
       usedCharsThisMonth: used,
       monthlyLimitChars: def.monthlyLimitChars,
       usedPct: def.monthlyLimitChars ? Math.min(100, Math.round((used / def.monthlyLimitChars) * 100)) : null,
+      ...(def.paused ? { pausedReason: def.paused } : {}),
     });
   }
   return {

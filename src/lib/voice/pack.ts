@@ -677,8 +677,11 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
       return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'speechify (slot 4 — free 500,000 chars/mo)', voice: 'speechify-female', causes };
     }
     if (opts.only === 'edge') {
-      const mp3 = await edgeTtsSynth(devanagari, { voice: EDGE_VOICES.hindi });
-      return { audio: await polishMp3ToMp3(mp3), ext: 'mp3', engine: 'edge-tts (slot 3 — Microsoft Swara, HINDI female, free, no key)', voice: EDGE_VOICES.hindi, causes };
+      // Task-44: the keyless Edge endpoint kills the Vercel lambda (egress
+      // block -> node-edge-tts process death, prod-verified 12-25) — fail
+      // GRACEFULLY instead of crashing the request. Try again in a future
+      // deploy; Gemini's Aoede already speaks Hindi female today.
+      throw new Error('Edge TTS abhi Vercel se block hai (free endpoint connection fail karta hai) — abhi ke liye Gemini ki Aoede Hindi female suniye: ?engine=gemini&text=…');
     }
     throw new Error(`unknown engine '${opts.only}' — use local | mia | eleven | gemini | speechify | edge`);
   }
