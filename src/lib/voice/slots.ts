@@ -78,19 +78,28 @@ interface SlotDef {
   paused?: string;
 }
 
+// Task-44c — OWNER RULE (12-26): "YouTube, Instagram, Facebook pe koi
+// copyright na aye. Esliye mene tumhe bola tha tum cuno."
+// COPYRIGHT-SAFE ROTATION ONLY. Published-video voices must come from
+// services whose terms ALLOW commercial use of generated audio:
+//   SAFE  Gemini TTS (Google API terms: output yours, commercial OK)
+//   SAFE  Speechify API (free plan LISTS commercial use)
+//   SAFE  MIA DESI (our own Piper engine — output is ours)
+//   OUT   ElevenLabs FREE plan = NON-COMMERCIAL license + mandatory
+//         attribution — owner's zero-copyright-risk rule DISQUALIFIES it
+//         from published videos. (Paid Starter ≈ $5/mo DOES include a
+//         commercial license — if the owner ever buys it, un-pause here.)
+//   OUT   Edge TTS = unofficial keyless endpoint, Microsoft states NO
+//         commercial-use terms for its output — gray = out (also paused
+//         for crashing the Vercel lambda).
+//   Future SAFE researched: Amazon Polly free tier (AWS terms: output is
+//   yours, commercial OK; 5M std + 1M neural chars/mo free 12 months,
+//   Aditi/Kajal Hindi female) and Google Cloud TTS (4M Standard chars/mo
+//   free, commercial OK) — both need owner signup, can be added as slots.
 const SLOT_DEFS: SlotDef[] = [
   {
-    id: 'elevenlabs',
-    label: 'Slot 1 · ElevenLabs',
-    voice: 'owner-designed female (Voice Design)',
-    freeQuota: '10,000 credits/mo ≈ 20,000 API chars (Flash)',
-    hindiFemale: 'Hinglish female — apni design ki hui awaaz',
-    needsKey: 'ELEVENLABS_API_KEY',
-    monthlyLimitChars: 18000, // shift BEFORE the 20,000-char free wall
-  },
-  {
     id: 'gemini',
-    label: 'Slot 2 · Gemini TTS (Google)',
+    label: 'Slot 1 · Gemini TTS (Google) — COMMERCIAL SAFE',
     voice: 'Aoede — Indian-styled female',
     freeQuota: 'free tier — TTS models ₹0, daily request quota',
     hindiFemale: 'Hindi (hi-IN) GA + Hinglish — female',
@@ -98,23 +107,33 @@ const SLOT_DEFS: SlotDef[] = [
     monthlyLimitChars: 240000, // sanity cap — the real limit is daily, one video/day is far below it
   },
   {
+    id: 'speechify',
+    label: 'Slot 2 · Speechify API — COMMERCIAL SAFE',
+    voice: 'simba-multilingual female',
+    freeQuota: '500,000 chars/mo free (commercial use listed in the plan)',
+    hindiFemale: 'Hindi + Hinglish — female',
+    needsKey: 'SPEECHIFY_API_KEY',
+    monthlyLimitChars: 450000, // shift BEFORE the 500,000-char free wall
+  },
+  {
+    id: 'elevenlabs',
+    label: 'ElevenLabs — rotation se BAHAR (license risk)',
+    voice: 'owner-designed female (Voice Design)',
+    freeQuota: '10,000 credits/mo ≈ 20,000 API chars (Flash)',
+    hindiFemale: 'Hinglish female — apni design ki hui awaaz',
+    needsKey: 'ELEVENLABS_API_KEY',
+    monthlyLimitChars: 18000,
+    paused: 'FREE plan NON-COMMERCIAL hai + attribution zaroori — YouTube/IG/FB copyright-safe rule ke liye published videos me band. Paid Starter (~$5/mo) me commercial license milta hai — tab chalu karenge.',
+  },
+  {
     id: 'edge',
-    label: 'Slot 3 · Microsoft Edge (keyless)',
+    label: 'Edge TTS — rotation se BAHAR (terms gray + Vercel crash)',
     voice: 'hi-IN-SwaraNeural',
     freeQuota: 'free — no key, no signup',
     hindiFemale: 'Shuddh Hindi female (Swara) + Indian-English female',
     needsKey: null,
-    monthlyLimitChars: null, // effectively unlimited
-    paused: 'Vercel se abhi block — endpoint connection fail karta hai (baad me dobara try karenge)',
-  },
-  {
-    id: 'speechify',
-    label: 'Slot 4 · Speechify API',
-    voice: 'simba-multilingual female',
-    freeQuota: '500,000 chars/mo free (commercial use listed)',
-    hindiFemale: 'Hindi + Hinglish — female',
-    needsKey: 'SPEECHIFY_API_KEY',
-    monthlyLimitChars: 450000, // shift BEFORE the 500,000-char free wall
+    monthlyLimitChars: null,
+    paused: 'Microsoft is free endpoint ki commercial-use terms clearly nahi deta — copyright-safe rule ke liye band (plus Vercel lambda crash).',
   },
 ];
 
@@ -223,7 +242,7 @@ export async function slotStatuses(): Promise<{ activeSlot: string; note: string
   }
   return {
     activeSlot: pick ? pick.def.label : 'MIA DESI local (Priyamvada) — unlimited fallback',
-    note: 'Free-tier slot rotation: each slot is a HINDI/HINGLISH FEMALE voice; the app shifts to the next slot BEFORE a free monthly quota runs out. MIA DESI (our own) is the unlimited final fallback — the video voice never dies.',
+    note: 'COPYRIGHT-SAFE free-tier slot rotation (owner rule: YouTube/IG/FB pe koi copyright na aye): every slot is a HINDI/HINGLISH FEMALE voice from a service whose terms ALLOW commercial use of the audio — Gemini TTS (Aoede) -> Speechify API -> MIA DESI (our own, unlimited). ElevenLabs free (non-commercial license) and Edge TTS (gray terms) are OUT of published videos. The app shifts to the next slot BEFORE a free monthly quota runs out — the video voice never dies.',
     slots,
   };
 }
