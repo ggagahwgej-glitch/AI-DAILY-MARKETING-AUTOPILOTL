@@ -709,11 +709,24 @@ async function generatePackInner(
   // must refresh the video's voiceover too — otherwise future marketing videos
   // kept the OLD quiet voice forever. Computed BEFORE the voiceover decision.
   const staleVoiceAudio = (pack?.voiceAudioSig ?? pack?.audioSig ?? '') !== AUDIO_SIG;
-  if (force || rePicked || staleVoiceAudio || !voiceRel || !(await fileExists(absOf(voiceRel)))) {
+  // Task-41m (owner: "Taki baad me marking videos bane toh koi bhi problems
+  // na ho") — THE LAST STALL KILLER. force used to re-synthesize the voiceover
+  // EVERY pass -> each re-synth re-shapes the voice timeline (line counts and
+  // durations drift!) -> every scene's duration changed -> every scene clip's
+  // key changed -> ALL 8 scenes re-rendered -> the 300s lambda died at
+  // "scene 8/10" on every single force. NOW: the voiceover regenerates ONLY
+  // when the SCRIPT itself was rewritten (products changed / mismatch fix),
+  // the audio policy changed (voice engine upgrade), or the file is missing.
+  // A plain force/resume REUSES voiceover + timeline -> scene clip keys stay
+  // stable -> cached scenes are HIT -> the video assembles in one pass.
+  const prevHookFull = pack?.hookScript?.full ?? null;
+  const hookForVoice = await hookForPack(pack, products, db0.website.name || 'our store', date, force);
+  const hookRegenerated = (hookForVoice.full ?? null) !== prevHookFull;
+  if (hookRegenerated || staleVoiceAudio || !voiceRel || !(await fileExists(absOf(voiceRel)))) {
     voiceRel = null;
     try {
       const blueprint0 = buildPackBlueprint(products, db0.website.name || 'our store');
-      const hook = await hookForPack(pack, products, db0.website.name || 'our store', date, force);
+      const hook = hookForVoice;
       const vp = await synthesizeVoicePack(hook.full.slice(0, 1500) || blueprint0.voiceoverScript, { language: hook.language });
       // SCRIPT-DRIVEN VOICE: every line of the hook script lands in its own
       // window with its own pace (fast on punchy lines, slow on whispers).
