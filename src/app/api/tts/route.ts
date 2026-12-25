@@ -38,6 +38,31 @@ export async function GET(req: NextRequest) {
     }
     return NextResponse.json({ ok: true, sample, report });
   }
+  if (req.nextUrl.searchParams.get('voicekeys')) {
+    // Task-45: VOICE API key board — slot rotation + masked key status.
+    // (Lives inside /api/tts because the Hobby plan allows max 12 serverless
+    // functions per deployment — a dedicated route broke the build.)
+    try {
+      const { slotStatuses } = await import('@/lib/voice/slots');
+      const { resolveSecret, maskKey } = await import('@/lib/store');
+      const ALLOWED = [
+        { name: 'GEMINI_API_KEY', label: 'Gemini TTS (Google) — Slot 1, COMMERCIAL SAFE, free', hint: 'aistudio.google.com → Get API key' },
+        { name: 'SPEECHIFY_API_KEY', label: 'Speechify API — Slot 2, COMMERCIAL SAFE, 500K chars/mo free', hint: 'speechify.com/developer → free account → API key' },
+        { name: 'ELEVENLABS_API_KEY', label: 'ElevenLabs (OPTIONAL — paid Starter plan se hi commercial license)', hint: 'elevenlabs.io → Profile → API key' },
+        { name: 'KAGGLE_USERNAME', label: 'Kaggle username — MIA training ke liye free GPU', hint: 'kaggle.com → Settings → Username' },
+        { name: 'KAGGLE_KEY', label: 'Kaggle API key — MIA training ke liye free GPU (30h/week T4×2)', hint: 'kaggle.com → Settings → API → Create API Token' },
+      ];
+      const board = await slotStatuses();
+      const keys = [] as { name: string; label: string; hint: string; set: boolean; masked: string | null }[];
+      for (const k of ALLOWED) {
+        const v = await resolveSecret(k.name);
+        keys.push({ ...k, set: Boolean(v), masked: maskKey(v) });
+      }
+      return NextResponse.json({ ok: true, ...board, keys });
+    } catch (e) {
+      return NextResponse.json({ ok: false, error: String(e) });
+    }
+  }
   if (req.nextUrl.searchParams.get('probe') === 'slots') {
     // Task-44: the free-tier VOICE SLOT board — which Hindi/Hinglish female
     // slot speaks next, this month's usage per slot, free quotas, key status.
@@ -298,11 +323,26 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  let body: { text?: string; voice?: string; rate?: string };
+  let body: { text?: string; voice?: string; rate?: string; name?: string; value?: string };
   try {
     body = await req.json();
   } catch {
     return NextResponse.json({ ok: false, error: 'Invalid JSON body' }, { status: 400 });
+  }
+  // Task-45: voice API key save (same route — Hobby 12-function limit).
+  if (req.nextUrl.searchParams.get('voicekeys')) {
+    try {
+      const name = (body.name ?? '').trim();
+      const value = (body.value ?? '').trim();
+      const ALLOWED = ['GEMINI_API_KEY', 'SPEECHIFY_API_KEY', 'ELEVENLABS_API_KEY', 'KAGGLE_USERNAME', 'KAGGLE_KEY'];
+      if (!ALLOWED.includes(name)) return NextResponse.json({ ok: false, error: `Unknown key name '${name}'` }, { status: 400 });
+      if (!value) return NextResponse.json({ ok: false, error: 'value is required' }, { status: 400 });
+      const { setSecret, maskKey } = await import('@/lib/store');
+      await setSecret(name, value);
+      return NextResponse.json({ ok: true, name, masked: maskKey(value), note: 'Saved — agla video isi key se bolega, koi redeploy nahi chahiye.' });
+    } catch (err) {
+      return NextResponse.json({ ok: false, error: String((err as Error)?.message ?? err) }, { status: 500 });
+    }
   }
   const text = (body.text ?? '').slice(0, 5000);
   if (!text.trim()) {

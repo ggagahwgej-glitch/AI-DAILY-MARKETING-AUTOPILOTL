@@ -29,7 +29,7 @@ export default function VoiceSlotsCard() {
 
   const load = useCallback(async () => {
     try {
-      const r = await fetch('/api/voice/keys', { cache: 'no-store' });
+      const r = await fetch('/api/tts?voicekeys=1', { cache: 'no-store' });
       const j = await r.json();
       if (j.ok) { setSlots(j.slots ?? []); setActiveSlot(j.activeSlot ?? ''); setNote(j.note ?? ''); setKeys(j.keys ?? []); }
     } catch { /* board is informational */ }
@@ -41,7 +41,7 @@ export default function VoiceSlotsCard() {
     if (!value) return;
     setBusy(name); setMsg(null);
     try {
-      const r = await fetch('/api/voice/keys', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, value }) });
+      const r = await fetch('/api/tts?voicekeys=1', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, value }) });
       const j = await r.json();
       setMsg(j.ok ? `✅ ${name} saved — agla video isi se bolega!` : `❌ ${j.error}`);
       if (j.ok) { setDrafts((d) => ({ ...d, [name]: '' })); await load(); }
