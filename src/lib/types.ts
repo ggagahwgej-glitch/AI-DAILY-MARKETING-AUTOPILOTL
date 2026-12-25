@@ -500,6 +500,12 @@ export interface DailyPack {
    *  voiceover is (re)generated so later resume passes do NOT re-synthesize
    *  it (each re-synth ate 60-90s of the 300s budget and starved assembly). */
   voiceAudioSig?: string;
+  /** Task-41l: when today's selection was last re-picked (ISO time) — the
+   *  fresh-product promptness rule may unlock the lock AT MOST ONCE per day;
+   *  more than one re-pick and two product sets keep flip-flopping (each
+   *  flip rewrites the script -> new scene keys -> full re-render -> the
+   *  300s lambda dies at scene 8/10, forever). */
+  rePickedAt?: string;
   /** Task-28: how the voiceover was shaped to the script (line-by-line pacing). */
   voiceShape?: string;
   /** Task-36: WHICH engine actually spoke (elevenlabs / gemini-tts / speechify / local-core …). */

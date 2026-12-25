@@ -608,13 +608,28 @@ async function generatePackInner(
     [...keyHits.values()].every((n) => n <= 1) &&
     !(pack?.productIds ?? []).some((id) => priorUsed.has(id));
 
-  if (pack && pack.productIds.length > 0 && missingFresh.length === 0 && lockClean) {
+  // Task-41l (owner: "Esai ache se theek karo. Taki baad me marking videos
+  // bane toh koi bhi problems na ho") — THE RE-PICK FLIP-FLOP IS DEAD. When
+  // MORE products are fresh than PACK_SIZE, every run saw the other three as
+  // "missing fresh" and re-picked -> selection oscillated A<->B -> each flip
+  // rewrote the hook script (correctly!) -> new scene clip keys -> full
+  // re-render -> the 300s lambda died at scene 8/10 -> next run flipped again.
+  // The video could NEVER complete, so promotions were never recorded, so the
+  // products stayed "never promoted", so they stayed "fresh" — a perfect
+  // stall circle. NOW: the fresh-product promptness unlock fires AT MOST ONCE
+  // per day (rePickedAt). The other fresh products ship in the NEXT pack —
+  // still "the very next pack", exactly the owner's 3-per-day rule.
+  const alreadyRePickedToday = Boolean(pack?.rePickedAt && pack.rePickedAt.slice(0, 10) === date);
+  if (pack && pack.productIds.length > 0 && (alreadyRePickedToday || (missingFresh.length === 0 && lockClean))) {
     products = pack.productIds
       .map((id) => db0.products.find((p) => p.id === id))
       .filter((p): p is Product => Boolean(p));
   } else {
     if (pack && missingFresh.length > 0) {
       rePicked = true;
+      await persistPack((p) => {
+        p.rePickedAt = new Date().toISOString(); // Task-41l: today's ONE fresh-product unlock — no more flip-flopping
+      }, date);
       await persistPack((p) => {
         p.productIds = [];
         p.items = [];
@@ -623,6 +638,9 @@ async function generatePackInner(
     }
     if (pack && pack.productIds.length > 0 && !lockClean) {
       await log('pack', `Dirty selection lock (${(pack.productIds ?? []).join(', ').slice(0, 60)}…) — re-picking with strict never-served rotation.`, 'success');
+      await persistPack((p) => {
+        p.rePickedAt = new Date().toISOString(); // Task-41l: counts as today's one re-pick too
+      }, date);
     }
     products = pickFiveProducts(db0, date, everUsed);
     // APPEND-ONLY history: once a product's video is made it is DONE forever.
