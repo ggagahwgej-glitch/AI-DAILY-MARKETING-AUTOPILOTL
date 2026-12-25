@@ -78,7 +78,11 @@ export interface HookScript {
 
 export const lastAiErrors: string[] = [];
 
-async function chatText(system: string, user: string, timeoutMs: number): Promise<string> {
+/** Task-42: exported so the social-caption writer (publisher/captions.ts) can
+ *  reuse the PROVEN production chain — Gemini (header auth, live model list)
+ *  → Pollinations keyless fallback. The older ?key=-query Gemini call in
+ *  captions.ts never got a text back in prod; this one does. */
+export async function chatText(system: string, user: string, timeoutMs: number): Promise<string> {
   const deadline = Date.now() + Math.max(timeoutMs, 48000);
   lastAiErrors.length = 0;
 

@@ -10,6 +10,7 @@
  */
 import type { DailyPack } from '../types';
 import { resolveSecret } from '../store';
+import { chatText as aiChatText } from '../video/hookScript';
 
 const GUARDRAILS = `STRICT RULES:
 - Use ONLY the facts provided. NEVER invent prices, discounts, reviews, ratings, certifications, materials, benefits or features that are not explicitly present in the provided data.
@@ -183,7 +184,9 @@ export async function generatePackMeta(pack: DailyPack, prices: Map<string, stri
 - "tags": 8-12 short tags (lowercase, no #).`;
 
   const attempts: { label: string; fn: () => Promise<string> }[] = [
-    { label: 'ai:gemini', fn: () => geminiOnce(system, user) },
+    // Task-42: the PROVEN prod chain (Gemini via header-auth live models →
+    // Pollinations keyless) — same one that writes the video's hook script.
+    { label: 'ai:gemini', fn: () => aiChatText(system, user, 40000) },
     { label: 'ai:groq', fn: () => chatOnce('Groq', system, user, ['GROQ_API_KEY'], 'https://api.groq.com/openai/v1', 'llama-3.3-70b-versatile') },
     { label: 'ai:cerebras', fn: () => chatOnce('Cerebras', system, user, ['CEREBRAS_API_KEY'], 'https://api.cerebras.ai/v1', 'llama-3.3-70b') },
   ];
@@ -299,7 +302,9 @@ TASK: Return STRICT JSON only:
 Both captions must feel written FOR this specific video, never generic.`;
 
   const attempts: { label: string; fn: () => Promise<string> }[] = [
-    { label: 'ai:gemini', fn: () => geminiOnce(system, user) },
+    // Task-42: the PROVEN prod chain (Gemini via header-auth live models →
+    // Pollinations keyless) — same one that writes the video's hook script.
+    { label: 'ai:gemini', fn: () => aiChatText(system, user, 40000) },
     { label: 'ai:groq', fn: () => chatOnce('Groq', system, user, ['GROQ_API_KEY'], 'https://api.groq.com/openai/v1', 'llama-3.3-70b-versatile') },
     { label: 'ai:cerebras', fn: () => chatOnce('Cerebras', system, user, ['CEREBRAS_API_KEY'], 'https://api.cerebras.ai/v1', 'llama-3.3-70b') },
   ];
