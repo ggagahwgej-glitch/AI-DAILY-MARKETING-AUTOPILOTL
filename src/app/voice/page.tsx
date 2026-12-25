@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { useAppState, api, fileUrl, Card, StatusPill, Spinner, EmptyState } from '@/components/ui';
+import VoiceSlotsCard from '@/components/VoiceSlotsCard';
 
 const LANGS = [
   { id: 'en', label: 'English' },
@@ -131,6 +132,9 @@ export default function VoicePage() {
       </div>
 
       {toast && <div className="card border-accent/40 bg-accent/10 px-4 py-3 text-sm text-white">{toast}</div>}
+
+      {/* Task-45: free voice slot board + API key paste box (owner: website me api lagane ka option) */}
+      <VoiceSlotsCard />
 
       {/* ── Gemini key — paste once, then the vault locks & hides ─────────── */}
       <Card
