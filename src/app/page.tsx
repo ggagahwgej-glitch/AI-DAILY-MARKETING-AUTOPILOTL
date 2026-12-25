@@ -9,7 +9,7 @@ export default function DashboardPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [mon, setMon] = useState<{
-    monitor?: { lastRunAt: string | null; lastStatus: string; feedCount: number; trackedCount: number };
+    monitor?: { lastRunAt: string | null; lastStatus: string; feedCount: number; trackedCount: number; delisted?: number };
     events?: { at: string; type: string; productName: string; detail: string }[];
   } | null>(null);
   const [visits, setVisits] = useState<{
@@ -39,6 +39,17 @@ export default function DashboardPage() {
       .then((r) => r.json())
       .then((j) => setMon({ monitor: j.monitor, events: j.events }))
       .catch(() => undefined);
+    // Task-42: LIVE-TIME store watch — re-check the Machiavelli feed every 60s
+    // while the dashboard is open, so a product added OR removed on the store
+    // appears here within a minute ("add hota ya ghatta toh live time me pata
+    // cal jata. Esai sahi karo").
+    const t = setInterval(() => {
+      fetch('/api/monitor?run=1', { cache: 'no-store' })
+        .then((r) => r.json())
+        .then((j) => { if (j.ok) setMon({ monitor: j.monitor, events: j.events }); })
+        .catch(() => undefined);
+    }, 60_000);
+    return () => clearInterval(t);
   }, []);
 
   if (loading || !state) {
@@ -199,7 +210,7 @@ export default function DashboardPage() {
 
       {/* Agentic Machiavelli store monitor — what changed on the store, so the
           next poster/video always builds from fresh product data. */}
-      <Card title="🛒 Machiavelli Monitor" subtitle="Agentic watch — new products, price & rating changes">
+      <Card title="🛒 Machiavelli Monitor" subtitle="LIVE agentic watch — naye products, hatne wale products, price & rating changes (har 60s auto-check)">
         <div className="flex flex-wrap items-center gap-2">
           <StatusPill kind={mon?.monitor?.lastStatus === 'ok' ? 'ok' : 'idle'}>
             {mon?.monitor?.lastStatus === 'ok' ? 'Store connected' : mon?.monitor?.lastStatus === 'unreachable' ? 'Feed unreachable' : 'Checking…'}
@@ -208,6 +219,9 @@ export default function DashboardPage() {
             <>
               <StatusPill kind="ok">{mon.monitor.feedCount} on feed</StatusPill>
               <StatusPill kind="idle">{mon.monitor.trackedCount} tracked</StatusPill>
+              {(mon.monitor.delisted ?? 0) > 0 && (
+                <StatusPill kind="err">{mon.monitor.delisted} hat gaye</StatusPill>
+              )}
               <StatusPill kind="idle">
                 last check {mon.monitor.lastRunAt ? new Date(mon.monitor.lastRunAt).toLocaleString() : '—'}
               </StatusPill>
@@ -230,8 +244,8 @@ export default function DashboardPage() {
             .slice(0, 4)
             .map((e, i) => (
             <div key={i} className="flex items-start gap-2 text-sm">
-              <StatusPill kind={e.type === 'added' ? 'ok' : 'idle'}>
-                {e.type === 'added' ? 'NEW' : e.type === 'updated' ? 'CHANGED' : 'OFF'}
+              <StatusPill kind={e.type === 'added' || e.type === 'relisted' ? 'ok' : e.type === 'delisted' ? 'err' : 'idle'}>
+                {e.type === 'added' ? 'NEW' : e.type === 'updated' ? 'CHANGED' : e.type === 'relisted' ? 'BACK' : 'HATA'}
               </StatusPill>
               <div>
                 <strong>{e.productName}</strong>
@@ -241,7 +255,7 @@ export default function DashboardPage() {
             </div>
           ))}
           {(mon?.events ?? []).length === 0 && (
-            <p className="muted text-sm">Koi change nahi — main store ko continuously monitor kar raha hoon. Naya product add ya price/rating badalte hi yahan dikhega.</p>
+            <p className="muted text-sm">Koi change nahi — main store ko LIVE monitor kar raha hoon (har 60 second). Naya product ADD ho, product HAT jaye, ya price/rating badle — turant yahan dikhega.</p>
           )}
         </div>
       </Card>

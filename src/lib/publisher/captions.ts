@@ -206,3 +206,135 @@ export async function generatePackMeta(pack: DailyPack, prices: Map<string, stri
   }
   return templateMeta(pack, prices, siteUrl);
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Task-42 — per-video social captions + #hashtags. Owner: "Bas waha haar baar
+// video ke hisab se Acha captions, #Hastag lekh dega ek Facebook ke liye dusra
+// Instagram ke liye." The daily video gets its OWN ready-to-post copy for
+// Facebook AND Instagram — written by AI (Gemini → Groq → Cerebras) from the
+// real video script + real product facts, with punchy rotating templates as
+// the always-works fallback. The result is saved inside the pack record
+// (db.json → Supabase), so it is written once and never lost.
+// ─────────────────────────────────────────────────────────────────────────────
+import type { SocialCaptions } from '../types';
+
+export type { SocialCaptions };
+
+function scriptHook(pack: DailyPack): string {
+  const full = pack.hookScript?.full?.trim();
+  if (!full) return '';
+  // The opening 2 lines of the actual video script — the caption must sound
+  // like the video ("video ke hisab se"), not like a generic ad.
+  return full.split(/(?<=[.!?])\s+/).slice(0, 3).join(' ').slice(0, 280);
+}
+
+function fbTemplate(pack: DailyPack, prices: Map<string, string>, siteUrl: string): { caption: string; hashtags: string[] } {
+  const items = pack.items.slice(0, 5);
+  const list = items
+    .map((it, i) => {
+      const price = prices.get(it.productId);
+      return `${i + 1}. ${it.productName}${price ? ` — ${price}` : ''}`;
+    })
+    .join('\n');
+  const hook = scriptHook(pack);
+  const caption = [
+    hook || `Aaj ke ${items.length} best finds ek video mein 🔥`,
+    '',
+    list,
+    '',
+    'Video poora dekhiye — kaunsa pick aapko sabse best laga? Comment mein bataiye! 👇',
+    `Shop karein → ${siteUrl}`,
+  ].join('\n');
+  return { caption: caption.slice(0, 1800), hashtags: ['DailyFinds', 'Shopping', 'Machiavelli', 'TopPicks', 'Haul'] };
+}
+
+function igTemplate(pack: DailyPack, prices: Map<string, string>, siteUrl: string): { caption: string; hashtags: string[] } {
+  const items = pack.items.slice(0, 5);
+  const hook = scriptHook(pack);
+  const first = items[0]?.productName.split(',')[0] ?? 'aaj ka pick';
+  const caption = [
+    hook || `Ruk jaiye ✋ aaj ke ${items.length} finds dekh lijiye — ${first} se shuru 🔥`,
+    '',
+    items.map((it, i) => `${['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣'][i] ?? `${i + 1}.`} ${it.productName.split(',')[0]}${prices.get(it.productId) ? ` — sirf ${prices.get(it.productId)}` : ''}`).join('\n'),
+    '',
+    `Link bio mein 👉 ${siteUrl.replace(/^https?:\/\//, '')}`,
+    'Kaunsa favourite? Comment karein ❤️',
+  ].join('\n');
+  const tags = ['reels', 'instagramreels', 'shoppingfinds', 'dailyfinds', 'ootd', 'founditoninstagram', 'shoppingreel', 'trendingreels', 'indiashopping', 'bestfinds', 'machiavelli', 'salefinds', 'budgetfinds', 'toppicks', 'musthaves'];
+  return { caption: caption.slice(0, 2000), hashtags: tags };
+}
+
+function cleanTags(tags: unknown, max: number): string[] {
+  if (!Array.isArray(tags)) return [];
+  return tags
+    .map((t) => String(t).replace(/^#/, '').replace(/\s+/g, '').trim())
+    .filter((t) => t.length > 0 && t.length <= 30)
+    .slice(0, max);
+}
+
+/**
+ * Generate the pack video's Facebook + Instagram caption sets. AI first
+ * (Gemini → Groq → Cerebras, one call writes both), rotating honest
+ * templates as the fallback — this NEVER throws and NEVER blocks.
+ */
+export async function generateSocialCaptions(pack: DailyPack, prices: Map<string, string>, siteUrl: string): Promise<SocialCaptions> {
+  const hook = scriptHook(pack);
+  const system = `${GUARDRAILS}
+
+You write social-media captions for a daily shopping-finds video from an Indian store (Machiavelli). Voice: young, friendly Hinglish (Hindi in English letters) mixed with English, 1-3 emojis, zero cringe. You ONLY receive the real video script opening, product names${prices.size ? ' and real listed prices' : ''} — work only with those facts.`;
+
+  const user = `VIDEO SCRIPT OPENING (the actual voiceover — captions must match its vibe):
+${hook || '(no script available)'}
+
+PRODUCTS FEATURED IN TODAY'S VIDEO:
+${facts(pack, prices)}
+STORE LINK: ${siteUrl}
+
+TASK: Return STRICT JSON only:
+{"facebook": {"caption": string, "hashtags": string[]}, "instagram": {"caption": string, "hashtags": string[]}}
+- "facebook.caption": 3-6 lines, conversational, ends with a question that invites comments, includes the store link. Facebook style: full sentences, warm.
+- "facebook.hashtags": 3-5 tags (no #), CamelCase ok.
+- "instagram.caption": short punchy lines with emoji + CTA "link in bio". Instagram style: snappy, scroll-stopping first line.
+- "instagram.hashtags": 14-18 tags (no #), lowercase, mix of big (reels, shoppingfinds) and niche (product-category) tags.
+Both captions must feel written FOR this specific video, never generic.`;
+
+  const attempts: { label: string; fn: () => Promise<string> }[] = [
+    { label: 'ai:gemini', fn: () => geminiOnce(system, user) },
+    { label: 'ai:groq', fn: () => chatOnce('Groq', system, user, ['GROQ_API_KEY'], 'https://api.groq.com/openai/v1', 'llama-3.3-70b-versatile') },
+    { label: 'ai:cerebras', fn: () => chatOnce('Cerebras', system, user, ['CEREBRAS_API_KEY'], 'https://api.cerebras.ai/v1', 'llama-3.3-70b') },
+  ];
+
+  for (const a of attempts) {
+    try {
+      const raw = await a.fn();
+      const cleaned = raw.replace(/```json|```/g, '').trim();
+      const start = cleaned.indexOf('{');
+      const end = cleaned.lastIndexOf('}');
+      if (start < 0 || end <= start) continue;
+      const j = JSON.parse(cleaned.slice(start, end + 1)) as {
+        facebook?: { caption?: string; hashtags?: string[] };
+        instagram?: { caption?: string; hashtags?: string[] };
+      };
+      const fbCap = j.facebook?.caption?.trim();
+      const igCap = j.instagram?.caption?.trim();
+      if (fbCap && igCap) {
+        const fbTags = cleanTags(j.facebook?.hashtags, 6);
+        const igTags = cleanTags(j.instagram?.hashtags, 20);
+        return {
+          facebook: { caption: fbCap.slice(0, 1800), hashtags: fbTags.length ? fbTags : fbTemplate(pack, prices, siteUrl).hashtags },
+          instagram: { caption: igCap.slice(0, 2000), hashtags: igTags.length ? igTags : igTemplate(pack, prices, siteUrl).hashtags },
+          source: a.label,
+          generatedAt: new Date().toISOString(),
+        };
+      }
+    } catch {
+      /* next provider */
+    }
+  }
+  return {
+    facebook: fbTemplate(pack, prices, siteUrl),
+    instagram: igTemplate(pack, prices, siteUrl),
+    source: 'template',
+    generatedAt: new Date().toISOString(),
+  };
+}

@@ -56,6 +56,15 @@ export interface Product {
   rating?: string | null;
   /** Where the rating/price were synced from (store API / Google Sheet). */
   syncedFrom?: string | null;
+  /** Task-42: last time this product was SEEN on the live Machiavelli store
+   *  feed. Set = the store monitor knows it as a store product; when it stops
+   *  appearing in the feed the monitor fires a 'delisted' (ghat gaya) event —
+   *  previously delisting only fired for products NOT added by the monitor,
+   *  so real store removals were NEVER detected. */
+  lastSeenInFeedAt?: string | null;
+  /** Task-42: set when the product vanished from the store feed (cleared when
+   *  it comes back — that fires a 'relisted' event). */
+  delistedAt?: string | null;
 }
 
 export type PromotionStatus =
@@ -537,6 +546,11 @@ export interface DailyPack {
     source: 'ai' | 'template';
     aiNote?: string;
   } | null;
+  /** Task-42: per-video social captions + #hashtags — one set for Facebook,
+   *  one set for Instagram ("haar baar video ke hisab se Acha captions,
+   *  #Hastag lekh dega ek Facebook ke liye dusra Instagram ke liye"). Saved
+   *  inside the pack record → persisted to Supabase automatically. */
+  socialCaptions?: SocialCaptions | null;
   /** Edit Director AI output — per-scene edit plan the video engine executes. */
   editPlan?: {
     scenes: {
@@ -556,10 +570,20 @@ export interface DailyPack {
   } | null;
 }
 
+/** Task-42 — the daily video's ready-to-post captions: separate, optimized
+ *  copy for Facebook and Instagram (AI-written from the real video content,
+ *  deterministic template fallback — never blocks, never invents facts). */
+export interface SocialCaptions {
+  facebook: { caption: string; hashtags: string[] };
+  instagram: { caption: string; hashtags: string[] };
+  source: string; // 'ai:gemini' | 'ai:groq' | 'ai:cerebras' | 'template'
+  generatedAt: string;
+}
+
 /** A change the agentic Machiavelli monitor detected on the store feed. */
 export interface StoreEvent {
   at: string;
-  type: 'added' | 'updated' | 'delisted';
+  type: 'added' | 'updated' | 'delisted' | 'relisted';
   productId: string;
   productName: string;
   detail: string;
@@ -572,6 +596,8 @@ export interface MonitorState {
   trackedCount: number;
   added: number;
   updated: number;
+  /** Task-42: products that vanished from the store feed in the last pass. */
+  delisted?: number;
 }
 
 /** One dashboard visit (anonymised visitor id = first-party cookie uuid). */

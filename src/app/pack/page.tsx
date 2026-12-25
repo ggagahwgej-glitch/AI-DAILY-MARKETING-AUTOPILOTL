@@ -11,6 +11,13 @@ interface PackItem {
   captionVariants: { style: string; caption: string; hashtags: string[]; cta: string }[];
 }
 
+interface SocialCaptions {
+  facebook: { caption: string; hashtags: string[] };
+  instagram: { caption: string; hashtags: string[] };
+  source: string;
+  generatedAt: string;
+}
+
 interface Pack {
   date: string;
   status: 'generating' | 'ready' | 'failed';
@@ -23,12 +30,40 @@ interface Pack {
   errors: string[];
   progress?: string | null;
   heartbeatAt?: string | null;
+  socialCaptions?: SocialCaptions | null;
+}
+
+function CopyButton({ text, label }: { text: string; label: string }) {
+  const [done, setDone] = useState(false);
+  return (
+    <button
+      className="btn-ghost btn-sm"
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(text);
+        } catch {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          ta.remove();
+        }
+        setDone(true);
+        setTimeout(() => setDone(false), 2000);
+      }}
+    >
+      {done ? '✓ Copied!' : label}
+    </button>
+  );
 }
 
 export default function PackPage() {
   const [pack, setPack] = useState<Pack | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [capsBusy, setCapsBusy] = useState(false);
+  const [caps, setCaps] = useState<SocialCaptions | null>(null);
   const startedRef = useRef(false);
   const attemptsRef = useRef(0);
 
@@ -117,6 +152,31 @@ export default function PackPage() {
     return () => clearTimeout(t);
   }, [loading, busy, pack?.status, pack?.heartbeatAt, ensure]);
 
+  // Task-42: the video's Facebook + Instagram captions — auto-generated the
+  // moment the pack is ready ("haar baar video ke hisab se Acha captions,
+  // #Hastag lekh dega ek Facebook ke liye dusra Instagram ke liye").
+  const fetchCaptions = useCallback(async (regen = false) => {
+    setCapsBusy(true);
+    try {
+      const res = await fetch(`/api/pack?captions=1${regen ? '&regen=1' : ''}`, { cache: 'no-store' });
+      const data = await res.json();
+      if (data.ok && data.socialCaptions) setCaps(data.socialCaptions as SocialCaptions);
+    } catch {
+      /* transient — the button retries */
+    } finally {
+      setCapsBusy(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (pack?.status !== 'ready') return;
+    if (pack.socialCaptions) {
+      setCaps((cur) => cur ?? pack.socialCaptions ?? null);
+      return;
+    }
+    if (!caps && !capsBusy) void fetchCaptions(false);
+  }, [pack?.status, pack?.socialCaptions, caps, capsBusy, fetchCaptions]);
+
   const ready = pack?.status === 'ready';
   const hasDeliverables = Boolean(pack && (ready || pack.items?.length));
   const file = (kind: string, extra = '') => `/api/pack/file?kind=${kind}${extra}`;
@@ -184,12 +244,68 @@ export default function PackPage() {
                 <span className="text-xs text-gray-500">auto-retry ke saath ban jayega</span>
               </div>
             )}
-            <a className="card btn-ghost flex flex-col items-center gap-2 py-6 text-center" href="/api/pack?format=zip">
-              <span className="text-3xl">🗂</span>
-              <span className="font-semibold">Download All (ZIP)</span>
-              <span className="text-xs opacity-80">video + voiceover ek saath</span>
-            </a>
+            <div className="card flex flex-col items-center justify-center gap-2 py-6 text-center">
+              <span className="text-3xl">📣</span>
+              <span className="font-semibold text-white">Captions & #Hashtags</span>
+              <span className="text-xs opacity-80">Facebook + Instagram — neeche ready hain 👇</span>
+            </div>
           </div>
+
+          {/* Task-42: per-video captions + #hashtags — one set for Facebook,
+              one for Instagram. The Download ZIP was removed on request. */}
+          {ready && (
+            <Card
+              title="📣 Video ke Captions & #Hashtags"
+              subtitle="Har video ke liye alag — ek Facebook ke liye, ek Instagram ke liye (AI likhta hai, copy karke seedha post karein)"
+            >
+              {capsBusy && !caps ? (
+                <div className="flex items-center gap-3 py-3 text-sm text-white">
+                  <Spinner label="" /> Captions likhe ja rahe hain…
+                </div>
+              ) : caps ? (
+                <div className="grid gap-4 lg:grid-cols-2">
+                  {/* Facebook */}
+                  <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-4">
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <div className="font-semibold text-white">📘 Facebook</div>
+                      <CopyButton text={`${caps.facebook.caption}\n\n${caps.facebook.hashtags.map((h) => `#${h}`).join(' ')}`} label="Copy caption + #tags" />
+                    </div>
+                    <pre className="whitespace-pre-wrap font-sans text-sm text-gray-200">{caps.facebook.caption}</pre>
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {caps.facebook.hashtags.map((h) => (
+                        <span key={h} className="rounded-full bg-white/[0.06] px-2 py-0.5 text-xs text-mint">#{h}</span>
+                      ))}
+                    </div>
+                  </div>
+                  {/* Instagram */}
+                  <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-4">
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <div className="font-semibold text-white">📸 Instagram</div>
+                      <CopyButton text={`${caps.instagram.caption}\n.\n.\n${caps.instagram.hashtags.map((h) => `#${h}`).join(' ')}`} label="Copy caption + #tags" />
+                    </div>
+                    <pre className="whitespace-pre-wrap font-sans text-sm text-gray-200">{caps.instagram.caption}</pre>
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {caps.instagram.hashtags.map((h) => (
+                        <span key={h} className="rounded-full bg-white/[0.06] px-2 py-0.5 text-xs text-mint">#{h}</span>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="lg:col-span-2 flex items-center gap-3">
+                    <button className="btn-ghost btn-sm" disabled={capsBusy} onClick={() => void fetchCaptions(true)}>
+                      {capsBusy ? 'Likh raha hai…' : '↻ Naye captions likho'}
+                    </button>
+                    <span className="muted text-xs">
+                      {caps.source === 'template' ? 'smart template se' : `AI se (${caps.source})`} · har video ke hisab se · Supabase mein saved
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <button className="btn-primary btn-sm" disabled={capsBusy} onClick={() => void fetchCaptions(false)}>
+                  ✍️ Captions likhwao
+                </button>
+              )}
+            </Card>
+          )}
 
           {/* Today's picks — simple list (posters/captions removed on request) */}
           <Card title="Aaj ke 5 Products" subtitle="AI ne chune — video inhi par bana hai">
