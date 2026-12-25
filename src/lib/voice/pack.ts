@@ -686,7 +686,7 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
     return {
       audio: await polishPcmToMp3(pcm),
       ext: 'mp3',
-      engine: 'local-core (MIA v9 SHUDDH BHARATIYA + LOUD ENERGETIC master - ONE Indian female voice, every word spoken the Indian way, -13 LUFS punchy presence, full Indian)',
+      engine: 'local-core (MIA DESI v10 — Priyamvada NATIVE Indian Hindi female + LOUD ENERGETIC master - ONE Indian female voice, every word spoken the Indian way, -13 LUFS punchy presence, full Indian)',
       voice,
       causes,
     };
@@ -722,5 +722,5 @@ async function polishMp3ToMp3(mp3: Buffer): Promise<Buffer> {
 export function voicePackStatus(): { identity: VoicePackIdentity; engine: string } {
   // Task-39b/40: OUR OWN voice engine only — no external voices, no quota.
   const base = localEngineStatus();
-  return { identity: VOICE_PACK, engine: `${base} — MIA v9 SHUDDH BHARATIYA + LOUD ENERGETIC (one Indian female voice, every word Indian way, -13 LUFS punchy master, our own engine only)` };
+  return { identity: VOICE_PACK, engine: `${base} — MIA DESI v10 (Priyamvada native Indian Hindi female, one voice, every word Indian way, -13 LUFS punchy master, our own engine only)` };
 }

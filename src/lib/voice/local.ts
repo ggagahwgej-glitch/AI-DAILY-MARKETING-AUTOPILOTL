@@ -30,7 +30,14 @@ export const MIA_LOCAL = {
    * Audition any voice with ?engine=local&voice=hf_beta|hf_alpha|af_mia|
    * af_heart|af_nicole|af_sky. Override with MIA_VOICE_NAME env.
    */
-  voice: process.env.MIA_VOICE_NAME || 'hf_beta',
+  voice: process.env.MIA_VOICE_NAME || 'priyamvada',
+  // Task-43 (owner 2026-12-25: "Bye bye ko baby bol raha hai. Hindi kam nepali
+  // jada lag raha hai") — THE DEFAULT IS NOW MIA DESI (priyamvada), Piper's
+  // genuinely NATIVE Indian Hindi female speaker. Kokoro's hf_beta was C-grade
+  // (thin training data, community-reported Nepali tint) — the owner's ear
+  // caught it. priyamvada's Hindi is native by construction, and English
+  // words are spoken the Indian way via our Devanagari G2P. hf_beta stays as
+  // the automatic fallback + auditionable via ?voice=hf_beta.
   modelId: 'onnx-community/Kokoro-82M-v1.0-ONNX',
   dtype: 'q8' as const,
   sampleRate: 24000,
