@@ -697,10 +697,16 @@ async function generatePackInner(
   // Supabase — pull it instead of re-synthesizing on every resume pass. A
   // fresh TTS + shaping ate the WHOLE 300s pass budget each time, so the
   // render never advanced past scene 2.
-  if (voiceRel && !force && !rePicked && !(await fileExists(absOf(voiceRel)))) {
+  // Task-43c: the restore used to be SKIPPED on force passes — but a force
+  // pass on a FRESH serverless instance has an empty /tmp, so the local-only
+  // existence check below re-synthesized the voiceover EVERY instance switch
+  // (priyamvada 47.2s -> 46.0s) -> timeline drifted -> scene keys changed ->
+  // full re-render -> the old scene-8 stall, back again. The restore is
+  // harmless on force (it only hydrates the file), so it now ALWAYS runs.
+  if (voiceRel && !rePicked && !(await fileExists(absOf(voiceRel)))) {
     try {
-      await readDataFile(voiceRel);
-      await log('pack', 'Voiceover restored from Supabase (resume pass — no re-synthesis).', 'success');
+      const restored = await readDataFile(voiceRel);
+      if (restored) await log('pack', 'Voiceover restored from Supabase (fresh instance — no re-synthesis).', 'success');
     } catch {
       /* not in storage — regenerate below */
     }
@@ -722,7 +728,10 @@ async function generatePackInner(
   const prevHookFull = pack?.hookScript?.full ?? null;
   const hookForVoice = await hookForPack(pack, products, db0.website.name || 'our store', date, force);
   const hookRegenerated = (hookForVoice.full ?? null) !== prevHookFull;
-  if (hookRegenerated || staleVoiceAudio || !voiceRel || !(await fileExists(absOf(voiceRel)))) {
+  // Task-43c: "missing file" now means missing BOTH locally AND in Supabase
+  // (readDataFile hydrates the local copy when the shared one exists).
+  const voiceMissingEverywhere = !voiceRel || (!(await fileExists(absOf(voiceRel))) && !(await readDataFile(voiceRel)));
+  if (hookRegenerated || staleVoiceAudio || voiceMissingEverywhere) {
     voiceRel = null;
     try {
       const blueprint0 = buildPackBlueprint(products, db0.website.name || 'our store');
