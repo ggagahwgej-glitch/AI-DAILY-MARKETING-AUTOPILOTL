@@ -770,7 +770,11 @@ async function generatePackInner(
       const segs = (hook.segments ?? []) as ScriptLine[];
       if (segs.length >= 4) {
         try {
-          const shaped = await shapeVoiceToScript(vp.audio, segs);
+          // Gemini Aoede is already one natural take: never cut its syllables
+          // at guessed line boundaries or speed up each fragment with atempo.
+          const shaped = await shapeVoiceToScript(vp.audio, segs, {
+            preserveTake: vp.engine.includes('Gemini TTS'),
+          });
           if (shaped.shaped) {
             audio = shaped.audio;
             shapeNote = shaped.note;
@@ -1073,7 +1077,7 @@ export async function getDailyPack(date = todayStr()): Promise<DailyPack | null>
  * carries an older signature is stale and rebuilds automatically (same
  * product selection) on the next trigger.
  */
-export const AUDIO_SIG = 'slot-v12-gemini-5keys-aoede-female'; // Task-48: owner — 'Ab video me new voice ko lagwa do. Me dekhta hu sahi hai ya nahi' — TODAY's voiceover + video regenerate with the GEMINI Aoede Indian female via the NEW 5-account key rotation (all 5 keys saved & ready); MIA DESI stays the unlimited fallback // Task-41j: MIA v9 — SHUDDH BHARATIYA Indian pronunciation + LOUD ENERGETIC master (-13 LUFS, presence EQ, punchy comp, video voice 1.9x limited) — all packs regenerate // Task-41i: MIA v8 — ONE Indian female voice, every word spoken the Indian way (Hello=हैलो AI=एआई text=टेक्स्ट, main=मैं apni=अपनी dungi=दूँगी) — full Indian sound, no American accent — all packs regenerate // Task-41: MIA BILINGUAL VOICE ENGINE v5 — misaki-EXACT Kokoro phonemes (fixes videshi Hindi + stumbles), phrase-level flow (no atakna), EMOTION prosody, hf_beta Indian female default, ZERO external voices — all packs regenerate
+export const AUDIO_SIG = 'slot-v13-gemini-uncut-phonetic-brand'; // Preserve Gemini's continuous take; pronounce Machiavelli phonetically. Forces voice + video regeneration.
 
 export async function ensureDailyPack(opts: { force?: boolean; date?: string } = {}): Promise<DailyPack> {
   const date = opts.date ?? todayStr();
@@ -1134,13 +1138,9 @@ export async function ensureDailyPack(opts: { force?: boolean; date?: string } =
   packInFlight = { date, promise: run };
   try {
     const result = await run;
-    // Auto-publish the daily video — YouTube Short (primary; idempotent per
-    // channel per day) and Instagram (dormant until Meta verification
-    // resolves). Both no-ops until their accounts are connected. Runs inside
-    // the same background budget as the pack build and self-heals on any
-    // later ensure (dashboard ping, pack page, cron).
-    const { publishDailyPackToYoutube } = await import('./publisher/youtube');
-    await publishDailyPackToYoutube().catch(() => undefined);
+    // Owner review gate: never auto-upload a new video to YouTube from a
+    // pack/cron/dashboard read. The owner must listen and explicitly request
+    // the manual publish action; a saved toggle alone is not consent.
     const { publishDailyPack } = await import('./publisher/instagram');
     await publishDailyPack().catch(() => undefined);
     return result;

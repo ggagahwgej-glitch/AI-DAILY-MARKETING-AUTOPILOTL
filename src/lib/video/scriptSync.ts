@@ -175,6 +175,7 @@ export function sceneScriptEdits(
 export async function shapeVoiceToScript(
   mp3: Buffer,
   segments: ScriptLine[],
+  opts: { preserveTake?: boolean } = {},
 ): Promise<{ audio: Buffer; timing: LineTiming[]; shaped: boolean; note: string; durationSec: number }> {
   if (segments.length < 4) return { audio: mp3, timing: segmentTimeline(segments), shaped: false, note: 'too few lines', durationSec: 0 };
 
@@ -188,6 +189,21 @@ export async function shapeVoiceToScript(
     const dm = /Duration: (\d+):(\d+):(\d+\.\d+)/.exec(probe.stderr ?? '');
     const D = dm ? +dm[1] * 3600 + +dm[2] * 60 + +dm[3] : 0;
     if (!D || D < 4) return { audio: mp3, timing: segmentTimeline(segments), shaped: false, note: `no duration (${D})`, durationSec: 0 };
+
+    // Gemini already delivered one expressive, continuous take. Splitting it
+    // against char-based guesses cuts syllables when there is no pause exactly
+    // at a line boundary; per-line atempo can then duplicate/drop consonants.
+    // Keep the mastered bytes untouched and let scene timing follow the REAL
+    // duration. Approximate edit positions by text length, never edit the audio.
+    if (opts.preserveTake) {
+      return {
+        audio: mp3,
+        timing: segmentTimeline(segments, D),
+        shaped: true,
+        note: `${segments.length} lines · continuous Gemini take (no cuts or tempo edits) · ${D.toFixed(1)}s`,
+        durationSec: Math.round(D * 10) / 10,
+      };
+    }
 
     // Natural pauses = the synth's breaths between lines.
     const sd = await runFfmpeg(['-i', src, '-af', 'silencedetect=noise=-34dB:d=0.09', '-f', 'null', '-']);

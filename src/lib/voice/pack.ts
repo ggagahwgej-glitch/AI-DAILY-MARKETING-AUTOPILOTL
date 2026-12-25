@@ -31,6 +31,7 @@ import { synthesizeLocalPcm, localEngineStatus, MIA_LOCAL } from './local';
 import { resolveSecret } from '../store';
 import { edgeTtsSynth, EDGE_VOICES } from '../providers/edgeVoice';
 import { textToIndianScript } from './hinglishG2p';
+import { geminiSpeechText } from './pronunciation';
 
 // node-edge-tts can leak unhandled rejections when its WebSocket cannot
 // connect (e.g. blocked egress) — on modern Node that KILLS the process,
@@ -272,7 +273,7 @@ async function geminiTtsPcm(text: string, voiceOverride?: string, stylePrefix?: 
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
         body: JSON.stringify({
-          contents: [{ parts: [{ text: (stylePrefix ?? HUMAN_STYLE) + text }] }],
+          contents: [{ parts: [{ text: (stylePrefix ?? HUMAN_STYLE) + geminiSpeechText(text) }] }],
           generationConfig: {
             responseModalities: ['AUDIO'],
             speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voiceOverride || VOICE_PACK.geminiVoice } } },
