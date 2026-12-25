@@ -640,6 +640,11 @@ export interface Database {
   brainLog: BrainDecision[];
   memory: MarketingMemory;
   usage: Record<string, ProviderUsage>; // providerId -> usage counters
+  /** Task-44: free-tier VOICE SLOT ROTATION usage meter — slotId -> 'YYYY-MM'
+   *  -> chars synthesized this month. A slot retires at ~90% of its free
+   *  quota and the NEXT Hindi/Hinglish-female slot takes over (owner:
+   *  "Khatam hone se pehle hi hum dusre me shift karenge"). */
+  voiceSlots?: { usage: Record<string, Record<string, number>> };
   /** Agentic Machiavelli store monitor — recent change events (newest first). */
   storeEvents?: StoreEvent[];
   monitor?: MonitorState;

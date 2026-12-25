@@ -38,6 +38,16 @@ export async function GET(req: NextRequest) {
     }
     return NextResponse.json({ ok: true, sample, report });
   }
+  if (req.nextUrl.searchParams.get('probe') === 'slots') {
+    // Task-44: the free-tier VOICE SLOT board — which Hindi/Hinglish female
+    // slot speaks next, this month's usage per slot, free quotas, key status.
+    try {
+      const { slotStatuses } = await import('@/lib/voice/slots');
+      return NextResponse.json({ ok: true, ...(await slotStatuses()) });
+    } catch (e) {
+      return NextResponse.json({ ok: false, error: String(e) });
+    }
+  }
   if (req.nextUrl.searchParams.get('probe')) {
     // diagnostics: model weight locations + last storage-mirror report
     try {

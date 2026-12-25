@@ -29,6 +29,8 @@ import path from 'path';
 import { runFfmpeg } from '../video/ffmpeg';
 import { synthesizeLocalPcm, localEngineStatus, MIA_LOCAL } from './local';
 import { resolveSecret } from '../store';
+import { edgeTtsSynth, EDGE_VOICES } from '../providers/edgeVoice';
+import { textToIndianScript } from './hinglishG2p';
 
 // node-edge-tts can leak unhandled rejections when its WebSocket cannot
 // connect (e.g. blocked egress) — on modern Node that KILLS the process,
@@ -162,7 +164,9 @@ async function elevenTtsPcm(text: string): Promise<Buffer> {
   const voiceId = await elevenVoice(key);
   // Model names/tiers drift — try the override first, then current models.
   // (402 is about the VOICE, not the model — fail fast to the next engine.)
-  const models = [process.env.ELEVENLABS_MODEL, 'eleven_multilingual_v2', 'eleven_flash_v2_5'].filter(Boolean) as string[];
+  // Task-44: FLASH FIRST — on the free tier Flash/Turbo models cost HALF a
+  // credit per character → DOUBLE the monthly free quota (~20,000 chars).
+  const models = [process.env.ELEVENLABS_MODEL, 'eleven_flash_v2_5', 'eleven_multilingual_v2'].filter(Boolean) as string[];
   let lastErr = '';
   for (const model of models) {
     const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}?output_format=pcm_24000`, {
@@ -649,18 +653,34 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
   shieldProcess();
   const causes: string[] = [];
 
-  // ── Task-39b/40 — OWNER MANDATE: "Mene bola tha humare voice ko unse behtar
-  //    banao. UN jesa banao. But tum toh unke copy ya unka hi use pe lage rahe
-  //    aur bekar me hi kota use kar rahe ho jinka koi meaning hi nahi hai."
-  //    The daily voice is OUR OWN ENGINE ONLY — MIA BILINGUAL VOICE ENGINE v4:
-  //    Kokoro-82M neural core + OUR bilingual G2P (native Indian Hindi via
-  //    eSpeak 'hi' + perfect English via 'en-us' + Roman→Devanagari dictionary
-  //    & transliterator) + OUR prosody engine + OUR studio polish. NO Gemini,
-  //    NO ElevenLabs, NO Speechify, NO Edge, NO Google — zero external calls,
-  //    zero quota. Audition voices: ?engine=local&voice=af_mia | hf_beta |
-  //    hf_alpha | af_heart | af_nicole | af_sky.
+  // ── Task-44 — OWNER REVERSAL ("Understand. Esliye plan badlo… Ek taraf
+  //    hum unke voice use karenge."): the "own engine only" mandate of
+  //    Task-39b is SUPERSEDED — free external tiers are now WANTED, rotated
+  //    in slots (src/lib/voice/slots.ts). Auditions for every engine work
+  //    again: ?engine=eleven | gemini | speechify | edge (Hindi Swara) |
+  //    local (MIA DESI priyamvada + fallback voices).
   if (opts.only && !['local', 'mia'].includes(opts.only)) {
-    throw new Error(`engine '${opts.only}' is DISABLED by owner mandate (Task-39b): our own voice engine only — no external voices, no quota. Use ?engine=local&voice=… to audition OUR voices.`);
+    // ElevenLabs / Edge / Speechify speak DEVANAGARI (shuddh Hindi diction);
+    // Gemini speaks the raw Roman Hinglish natively.
+    const devanagari = textToIndianScript(text);
+    if (opts.only === 'eleven' || opts.only === 'elevenlabs') {
+      const key = await elevenKey();
+      const pcm = await elevenTtsPcm(devanagari);
+      return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'elevenlabs (slot 1 — free 10,000 credits/mo, Flash = 2x chars)', voice: key ? await elevenVoice(key) : 'n/a', causes };
+    }
+    if (opts.only === 'gemini') {
+      const pcm = await geminiTtsPcm(text, VOICE_PACK.geminiVoice, HINGLISH_STYLE);
+      return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'gemini-tts (slot 2 — free, Indian-styled female)', voice: VOICE_PACK.geminiVoice, causes };
+    }
+    if (opts.only === 'speechify') {
+      const pcm = await speechifyTtsPcm(devanagari);
+      return { audio: await polishPcmToMp3(pcm), ext: 'mp3', engine: 'speechify (slot 4 — free 500,000 chars/mo)', voice: 'speechify-female', causes };
+    }
+    if (opts.only === 'edge') {
+      const mp3 = await edgeTtsSynth(devanagari, { voice: EDGE_VOICES.hindi });
+      return { audio: await polishMp3ToMp3(mp3), ext: 'mp3', engine: 'edge-tts (slot 3 — Microsoft Swara, HINDI female, free, no key)', voice: EDGE_VOICES.hindi, causes };
+    }
+    throw new Error(`unknown engine '${opts.only}' — use local | mia | eleven | gemini | speechify | edge`);
   }
 
   try {
@@ -699,8 +719,29 @@ export async function synthesizeVoicePack(script: string, opts: { only?: string;
   }
 }
 
-/** Re-master already-compressed mp3 through the same studio chain. */
-async function polishMp3ToMp3(mp3: Buffer): Promise<Buffer> {
+/** Task-44: the cloud voice-slot engines — used by src/lib/voice/slots.ts for
+ *  the free-tier slot rotation. FULL-script single take, 24 kHz mono s16le PCM
+ *  (the shaping format). ElevenLabs / Edge / Speechify get DEVANAGARI text
+ *  (shuddh Hindi female diction); Gemini speaks raw Roman Hinglish natively. */
+export type CloudSlotEngine = 'elevenlabs' | 'gemini' | 'edge' | 'speechify';
+export async function cloudTtsPcm(engine: CloudSlotEngine, script: string): Promise<{ pcm: Buffer; voiceLabel: string }> {
+  if (engine === 'elevenlabs') {
+    const key = await elevenKey();
+    if (!key) throw new Error('no ELEVENLABS_API_KEY');
+    return { pcm: await elevenTtsPcm(script), voiceLabel: 'ElevenLabs — apni female voice' };
+  }
+  if (engine === 'gemini') {
+    return { pcm: await geminiTtsPcm(script, VOICE_PACK.geminiVoice, HINGLISH_STYLE), voiceLabel: `Gemini ${VOICE_PACK.geminiVoice} — Indian female` };
+  }
+  if (engine === 'speechify') {
+    return { pcm: await speechifyTtsPcm(script), voiceLabel: 'Speechify — simba female' };
+  }
+  // edge — Microsoft hi-IN-SwaraNeural, real HINDI female, no key needed
+  const mp3 = await edgeTtsSynth(script, { voice: EDGE_VOICES.hindi });
+  return { pcm: await audioToPcm24k(mp3), voiceLabel: 'Microsoft Swara — Hindi female' };
+}
+
+/** Re-master already-compressed mp3 through the same studio chain. */async function polishMp3ToMp3(mp3: Buffer): Promise<Buffer> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mia-'));
   const inMp3 = path.join(dir, 'in.mp3');
   const outMp3 = path.join(dir, 'out.mp3');

@@ -6,7 +6,7 @@ import { runFfmpeg } from './video/assemble';
 import { syncProductData, ratingPriceBadge } from './providers/storeSync';
 import { seedRatingFor } from './seed';
 import { runStoreMonitor } from './monitor';
-import { synthesizeVoicePack } from './voice/pack';
+import { synthesizeVoicePack, polishPcmToMp3 } from './voice/pack';
 import {
   readDB,
   updateDB,
@@ -736,7 +736,31 @@ async function generatePackInner(
     try {
       const blueprint0 = buildPackBlueprint(products, db0.website.name || 'our store');
       const hook = hookForVoice;
-      const vp = await synthesizeVoicePack(hook.full.slice(0, 1500) || blueprint0.voiceoverScript, { language: hook.language });
+      // Task-44 — FREE-TIER SLOT ROTATION (owner 12-25: "plan badlo… Ek taraf
+      // hum unke voice use karenge. Khatam hone se pehle hi hum dusre me shift
+      // karenge … Main problem hindi, hinglish ka hai. Ladki ka.").
+      // Slot 1 ElevenLabs → slot 2 Gemini → slot 3 Edge (Swara Hindi female)
+      // → slot 4 Speechify — every slot a HINDI/HINGLISH FEMALE voice on its
+      // own free monthly quota; the slot manager shifts BEFORE a quota runs
+      // out. If every slot is spent/failing, MIA DESI (our own Priyamvada)
+      // speaks — unlimited, so the video voice NEVER dies.
+      let vp: { audio: Buffer; engine: string; voice: string; causes?: string[] } | null = null;
+      try {
+        const { cloudVoiceBySlots } = await import('./voice/slots');
+        const cloud = await cloudVoiceBySlots(hook.full.slice(0, 1500) || blueprint0.voiceoverScript);
+        if (cloud) {
+          vp = { audio: await polishPcmToMp3(cloud.pcm), engine: cloud.engineLabel, voice: cloud.voiceLabel, causes: [] };
+          await log('pack', `Voiceover slot voice: ${cloud.engineLabel}`, 'success');
+        } else {
+          const why = ((globalThis as Record<string, unknown>).__voiceSlotFailures as string[] | undefined)?.join(' · ') ?? 'no cloud slot ready';
+          await log('pack', `Voice slots unavailable (${why}) — MIA DESI local fallback speaks today`, 'info');
+        }
+      } catch (err) {
+        await log('pack', `Voice slot error (${((err as Error)?.message ?? '').slice(0, 120)}) — MIA DESI local fallback speaks today`, 'warn');
+      }
+      if (!vp) {
+        vp = await synthesizeVoicePack(hook.full.slice(0, 1500) || blueprint0.voiceoverScript, { language: hook.language });
+      }
       // SCRIPT-DRIVEN VOICE: every line of the hook script lands in its own
       // window with its own pace (fast on punchy lines, slow on whispers).
       let audio = vp.audio;
@@ -1049,7 +1073,7 @@ export async function getDailyPack(date = todayStr()): Promise<DailyPack | null>
  * carries an older signature is stale and rebuilds automatically (same
  * product selection) on the next trigger.
  */
-export const AUDIO_SIG = 'mia-v10-desi-priyamvada-loud-13lufs'; // Task-43: MIA DESI — native Indian Hindi female (priyamvada) + fixed G2P (bye-bye=बाय बाय, hyphenated words split, 30 new dictionary words) — all voiceovers regenerate // Task-41j: MIA v9 — SHUDDH BHARATIYA Indian pronunciation + LOUD ENERGETIC master (-13 LUFS, presence EQ, punchy comp, video voice 1.9x limited) — all packs regenerate // Task-41i: MIA v8 — ONE Indian female voice, every word spoken the Indian way (Hello=हैलो AI=एआई text=टेक्स्ट, main=मैं apni=अपनी dungi=दूँगी) — full Indian sound, no American accent — all packs regenerate // Task-41: MIA BILINGUAL VOICE ENGINE v5 — misaki-EXACT Kokoro phonemes (fixes videshi Hindi + stumbles), phrase-level flow (no atakna), EMOTION prosody, hf_beta Indian female default, ZERO external voices — all packs regenerate
+export const AUDIO_SIG = 'slot-v11-female-cloud-first-mia-fallback'; // Task-44: free-tier voice SLOT ROTATION — ElevenLabs → Gemini → Edge Swara (Hindi female) → Speechify, auto-shift BEFORE each free monthly quota exhausts; MIA DESI priyamvada = unlimited final fallback — all voiceovers + videos regenerate // Task-41j: MIA v9 — SHUDDH BHARATIYA Indian pronunciation + LOUD ENERGETIC master (-13 LUFS, presence EQ, punchy comp, video voice 1.9x limited) — all packs regenerate // Task-41i: MIA v8 — ONE Indian female voice, every word spoken the Indian way (Hello=हैलो AI=एआई text=टेक्स्ट, main=मैं apni=अपनी dungi=दूँगी) — full Indian sound, no American accent — all packs regenerate // Task-41: MIA BILINGUAL VOICE ENGINE v5 — misaki-EXACT Kokoro phonemes (fixes videshi Hindi + stumbles), phrase-level flow (no atakna), EMOTION prosody, hf_beta Indian female default, ZERO external voices — all packs regenerate
 
 export async function ensureDailyPack(opts: { force?: boolean; date?: string } = {}): Promise<DailyPack> {
   const date = opts.date ?? todayStr();
