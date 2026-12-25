@@ -393,6 +393,18 @@ const INDIAN_ENGLISH_DEVANAGARI: Record<string, string> = {
   keep: 'कीप', let: 'लेट', go: 'गो', come: 'कम', run: 'रन', play: 'प्ले',
   watch_: 'वॉच', read: 'रीड', need: 'नीड', want: 'वॉन्ट', know: 'नो',
   think: 'थिंक', want_: 'वॉन्ट', win: 'विन', winner: 'विनर', winning: 'विनिंग',
+  // Task-43 (owner: "Bye bye ko baby bol raha hai") — REAL script words that
+  // were missing and fell into the transliterator, which MANGLED them:
+  byebye: 'बाय बाय',
+  soreness: 'सोर्नेस', sore: 'सोर', luxury: 'लग्ज़री', recovery: 'रिकवरी',
+  charmer: 'शार्मर', shade: 'शेड', shades: 'शेड्स', rock: 'रॉक',
+  wrist: 'रिस्ट', stainless: 'स्टेनलेस', steel: 'स्टील', dial: 'डायल',
+  entry: 'एंट्री', touch: 'टच', up: 'अप', changer: 'चेंजर', changer_: 'चेंजर',
+  levels: 'लेवल्स', ultimate: 'अल्टीमेट', class: 'क्लास',
+  rating_: 'रेटिंग', gym_: 'जिम', muscle_: 'मसल', scene_: 'सीन',
+  heavy_: 'हैवी', flex_: 'फ़्लेक्स', bold_: 'बोल्ड', look_: 'लुक',
+  gamechanger: 'गेम चेंजर', touchup: 'टच अप', setup: 'सेटअप', makeup_: 'मेकअप',
+  breakup: 'ब्रेकअप', checkout: 'चेकआउट', addons: 'एडऑन्स', giveaway: 'गिवअवे',
   // brand-ish / fillers
   boss: 'बॉस', vibe: 'वाइब', vibes: 'वाइब्स', game: 'गेम', games: 'गेम्स',
   gamer: 'गेमर', gaming: 'गेमिंग', flex: 'फ़्लेक्स', swag: 'स्वैग', style_: 'स्टाइल',
@@ -661,6 +673,15 @@ async function loadDeps(): Promise<G2pDeps> {
  */
 export function wordToIndianDevanagari(core: string): string {
   if (/[ऀ-ॿ]/.test(core)) return core;
+  // Task-43 — HYPHENATED WORDS ("bye-bye", "game-changer", "touch-up") are
+  // spoken as their PARTS. Before this, the hyphen made the whole token miss
+  // every dictionary and fall into the transliterator: "bye-bye" → "ब्येब्ये"
+  // → espeak gave b_j_ˈeː_b_j_eː — which is phoneme-for-phoneme "baby" (बेबी =
+  // b_ˈeː_b_i). The owner caught it by ear; we reproduced it locally.
+  if (/-/.test(core) && !/^[0-9-]/.test(core)) {
+    const parts = core.split(/-+/).filter(Boolean);
+    if (parts.length > 1) return parts.map((w) => wordToIndianDevanagari(w)).join(' ');
+  }
   const key = core.toLowerCase().replace(/[^a-z']/g, '');
   if (!key) return core;
   const hi = HINDI_DEVANAGARI[key];
@@ -691,6 +712,13 @@ export function textToIndianScript(text: string): string {
       return `${lead}${wordToIndianDevanagari(core)}${trail}`;
     })
     .join('');
+}
+
+/** Task-43: Devanagari → raw eSpeak 'hi' IPA, exported for the native piper
+ *  engine (voice/piper.ts), which feeds it into its VITS phoneme map. */
+export async function espeakHiIpa(devanagariText: string): Promise<string> {
+  const { espeakHi } = await loadDeps();
+  return espeakHi(devanagariText);
 }
 
 /**
