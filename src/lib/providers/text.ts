@@ -28,6 +28,26 @@ const GUARDRAILS = `STRICT RULES:
 - Never fabricate scarcity, urgency, testimonials or statistics.
 - Direct all attention to the product URL provided.`;
 
+/**
+ * Task-47 — BACKUP BRAIN key pool (owner 12-26: "Text bhi kabhi limits ho
+ * sakta hai ya main brain bhi weak ho sakta hai… En sabhi se voice banao.
+ * But agar jarurat pade to backup brain me kaam aaye"). ALL saved Gemini
+ * keys — GEMINI_API_KEY (main), _2.._5 (the extra Google accounts the
+ * owner pasted for voice) — double as the TEXT brain's fallback army: when
+ * one account's daily text quota walls or the main brain errs, the next
+ * account answers the same call. Deduped, order preserved.
+ */
+export async function geminiKeyPool(): Promise<string[]> {
+  const names = ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GEMINI_API_KEY_2', 'GEMINI_API_KEY_3', 'GEMINI_API_KEY_4', 'GEMINI_API_KEY_5', 'GOOGLE_VEO_API_KEY'];
+  const seen = new Set<string>();
+  const keys: string[] = [];
+  for (const n of names) {
+    const v = (await resolveSecret(n)) ?? process.env[n] ?? null;
+    if (v && !seen.has(v)) { seen.add(v); keys.push(v); }
+  }
+  return keys;
+}
+
 export interface TextGenInput {
   product: Product;
   task: string;
@@ -37,20 +57,28 @@ export interface TextGenInput {
 }
 
 export async function geminiText(input: TextGenInput): Promise<string> {
-  const key = (await resolveSecret('GEMINI_API_KEY')) ?? (await resolveSecret('GOOGLE_VEO_API_KEY'));
-  if (!key) throw new Error('GEMINI_API_KEY not configured');
+  const keys = await geminiKeyPool();
+  if (!keys.length) throw new Error('GEMINI_API_KEY not configured');
   const prompt = `${GUARDRAILS}\n\nWEBSITE NAME: ${input.siteName}\nCTA LINK: ${input.ctaUrl}\nTONE: ${input.tone}\n\n${productFacts(input.product)}\n\nTASK: ${input.task}`;
-  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${key}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
-    signal: AbortSignal.timeout(30000),
-  });
-  if (!res.ok) throw new Error(`Gemini API error ${res.status}: ${(await res.text()).slice(0, 200)}`);
-  const data = (await res.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
-  const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!text) throw new Error('Gemini returned no text');
-  return text.trim();
+  let lastErr = 'Gemini returned no text';
+  for (const key of keys) {
+    try {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${key}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
+        signal: AbortSignal.timeout(30000),
+      });
+      if (!res.ok) { lastErr = `Gemini API error ${res.status}: ${(await res.text()).slice(0, 200)}`; continue; } // next account
+      const data = (await res.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+      const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (text) return text.trim();
+      lastErr = 'Gemini returned no text';
+    } catch (err) {
+      lastErr = ((err as Error)?.message ?? String(err));
+    }
+  }
+  throw new Error(lastErr);
 }
 
 // ── OpenAI-compatible chat providers (Groq / Cerebras / OpenRouter / HF) ─────

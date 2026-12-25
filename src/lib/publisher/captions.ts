@@ -10,6 +10,7 @@
  */
 import type { DailyPack } from '../types';
 import { resolveSecret } from '../store';
+import { geminiKeyPool } from '../providers/text';
 import { chatText as aiChatText } from '../video/hookScript';
 
 const GUARDRAILS = `STRICT RULES:
@@ -59,17 +60,16 @@ async function chatOnce(label: string, system: string, user: string, keyEnv: str
 }
 
 async function geminiOnce(system: string, user: string): Promise<string> {
-  let key: string | null = null;
-  for (const env of ['GEMINI_API_KEY', 'GOOGLE_VEO_API_KEY', 'GOOGLE_API_KEY']) {
-    key = process.env[env] ?? (await resolveSecret(env));
-    if (key) break;
-  }
-  if (!key) throw new Error('GEMINI_API_KEY not configured');
+  // Task-47 BACKUP BRAIN: every saved Gemini key (main + accounts #2..#5).
+  const keys = await geminiKeyPool();
+  if (!keys.length) throw new Error('GEMINI_API_KEY not configured');
+  let key = keys[0];
   // Model names drift over time — try current + recent names; the TTS variant
   // (verified alive) also serves plain text.
   const models = ['gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-3.1-flash-lite', 'gemini-pro-latest'];
   let lastErr = 'gemini: no model responded';
   for (const model of models) {
+   for (const key of keys) { // Task-47: quota wall on one account -> next account
     try {
       const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`, {
         method: 'POST',
@@ -91,6 +91,7 @@ async function geminiOnce(system: string, user: string): Promise<string> {
     } catch (err) {
       lastErr = (err as Error)?.message ?? String(err);
     }
+   }
   }
   throw new Error(lastErr);
 }

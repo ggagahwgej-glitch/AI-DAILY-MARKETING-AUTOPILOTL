@@ -17,6 +17,7 @@
 
 import type { Product } from '../types';
 import { resolveSecret } from '../store';
+import { geminiKeyPool } from '../providers/text';
 
 export interface HookSegment {
   /** Time window on the shaped timeline, e.g. "0-2". */
@@ -86,11 +87,11 @@ export async function chatText(system: string, user: string, timeoutMs: number):
   const deadline = Date.now() + Math.max(timeoutMs, 48000);
   lastAiErrors.length = 0;
 
-  // 1) Gemini — the dashboard Providers key (primary brain).
-  const key =
-    (await resolveSecret('GEMINI_API_KEY')) ??
-    (await resolveSecret('GOOGLE_API_KEY'));
-  if (key) {
+  // 1) Gemini — Task-47 BACKUP BRAIN: every saved Gemini key (main + the
+  //    4 extra Google accounts) in turn — a quota wall on one account hands
+  //    the same call to the next account.
+  const keys = await geminiKeyPool();
+  for (const key of keys) {
     const models = [
       process.env.GEMINI_TEXT_MODEL,
       'gemini-flash-latest', // Dec-2026 current alias (verified in models.list)
@@ -126,6 +127,7 @@ export async function chatText(system: string, user: string, timeoutMs: number):
       }
       if (Date.now() > deadline) break;
     }
+    if (Date.now() > deadline) break;
   }
 
   // 2) Pollinations — keyless public text AI (fair use).

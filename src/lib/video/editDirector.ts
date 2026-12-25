@@ -16,6 +16,7 @@
 
 import type { Product } from '../types';
 import { resolveSecret } from '../store';
+import { geminiKeyPool } from '../providers/text';
 import { editForBeat, videoSeed } from './scriptSync';
 
 export interface SfxCue {
@@ -53,8 +54,8 @@ export const lastAiErrors: string[] = [];
 async function chatText(system: string, user: string, timeoutMs: number): Promise<string> {
   const deadline = Date.now() + Math.max(timeoutMs, 48000);
   lastAiErrors.length = 0;
-  const key = (await resolveSecret('GEMINI_API_KEY')) ?? (await resolveSecret('GOOGLE_API_KEY'));
-  if (key) {
+  const keys = await geminiKeyPool(); // Task-47: backup-brain key rotation (5 Google accounts)
+  for (const key of keys) {
     const models = [
       process.env.GEMINI_TEXT_MODEL,
       'gemini-flash-latest', // Dec-2026 current alias (verified in models.list)
@@ -90,6 +91,7 @@ async function chatText(system: string, user: string, timeoutMs: number): Promis
       }
       if (Date.now() > deadline) break;
     }
+    if (Date.now() > deadline) break;
   }
   try {
     const res = await fetch('https://text.pollinations.ai/openai', {
