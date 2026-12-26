@@ -1,6 +1,7 @@
 import type { CreativeBrief, Product, VideoBlueprint, VideoScene, VideoSettings, WebsiteConfig } from '../types';
 import { hashId } from '../store';
 import { domainOf } from '../scanner/fetcher';
+import { ensureSentence } from './voiceSync';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Video Blueprint Generator — scene-by-scene production plan (15–30 s).
@@ -34,6 +35,9 @@ const ARCHETYPES: Record<SceneArchetype['key'], SceneArchetype> = {
       imagePrompt: `Use the supplied product photo of "${product.name}" EXACTLY as it is — same colors, shape and details. Do not redesign the product. Dramatic studio backdrop, cinematic lighting, space at top for headline text.`,
       videoPrompt: `5-second shot of the REAL product from the supplied photo, camera slowly pushes in, light sweeps across. Product details must remain identical to the photo. No morphing, no redesign.`,
       textOverlay: product.name,
+      // Spoken over this scene — the scene's length will be rebuilt from
+      // this line's measured duration (voice-driven sync).
+      voiceText: 'Looking for something worth your attention?',
     }),
   },
   reveal: {
@@ -47,6 +51,9 @@ const ARCHETYPES: Record<SceneArchetype['key'], SceneArchetype> = {
       imagePrompt: `Use the supplied product photo of "${product.name}" unchanged and identical. Place on a subtle podium with soft reflections. Magazine-clean composition.`,
       videoPrompt: `Real product (from supplied photo) on a podium, gentle camera slide left-to-right, soft light breathing effect. Keep product pixel-faithful.`,
       textOverlay: product.price?.value ? `${product.price.value}${product.price.currency ? ' ' + product.price.currency : ''}` : (product.category ?? 'Featured find'),
+      voiceText: ensureSentence(
+        `This is ${product.name}.${product.price?.value ? ` Listed at ${product.price.value}${product.price.currency ? ' ' + product.price.currency : ''}.` : ''}`,
+      ),
     }),
   },
   highlights: {
@@ -60,6 +67,9 @@ const ARCHETYPES: Record<SceneArchetype['key'], SceneArchetype> = {
       imagePrompt: `Use the supplied product photo of "${product.name}" EXACTLY — no changes to the product. Extreme clarity, macro feel, space on the left for a callout card.`,
       videoPrompt: `Slow macro push-in over the real product photo; callout text animates in beside it. Product must remain identical to the photo.`,
       textOverlay: highlight ?? product.highlights[0] ?? product.name,
+      voiceText: ensureSentence(
+        (highlight ?? product.highlights[0] ?? product.description?.split(/[.!?।]/)[0] ?? product.name).replace(/\s+/g, ' '),
+      ),
     }),
   },
   context: {
@@ -76,6 +86,7 @@ const ARCHETYPES: Record<SceneArchetype['key'], SceneArchetype> = {
       imagePrompt: `Composite the supplied REAL product photo of "${product.name}" into a lifestyle scene. The product itself must stay identical — do not alter its design, colors or proportions.`,
       videoPrompt: `Lifestyle pan across a scene featuring the real product from the photo as the focal object. Product stays true to the photo.`,
       textOverlay: `Found on ${config.name || domainOf(config.url) || 'our website'}`,
+      voiceText: `Find it today on ${config.name || domainOf(config.url) || 'our website'}.`,
     }),
   },
   cta: {
@@ -198,16 +209,14 @@ export function buildBlueprint(
   }
 
   const site = config.name || domainOf(config.url) || 'our website';
+  // The full script (for manual recording / download) is exactly the
+  // per-scene lines joined in order — so a hand-recorded single file and the
+  // per-line synthesized voiceover tell the same story in the same order.
+  const endCardVoiceText = 'Tap the link and make it yours.';
   const voiceoverScript = [
-    `Looking for something worth your attention?`,
-    `This is ${product.name}.`,
-    product.highlights[0] ? product.highlights[0] : product.description?.slice(0, 110) ?? '',
-    product.price?.value ? `Listed at ${product.price.value}${product.price.currency ? ' ' + product.price.currency : ''}.` : '',
-    `Find it today on ${site}.`,
-    `Tap the link and make it yours.`,
-  ]
-    .filter(Boolean)
-    .join(' ');
+    ...scenes.map((s) => s.voiceText ?? '').filter(Boolean),
+    endCardVoiceText,
+  ].join(' ');
 
   return {
     id: hashId(`${product.id}:${style}:${Date.now()}`),
@@ -217,6 +226,7 @@ export function buildBlueprint(
     aspect: '9:16',
     resolution: '1080x1920',
     voiceoverScript,
+    endCardVoiceText,
     scenes,
     createdAt: new Date().toISOString(),
   };

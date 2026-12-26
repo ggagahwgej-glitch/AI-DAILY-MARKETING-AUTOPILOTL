@@ -78,6 +78,19 @@ cd demo-site && python3 -m http.server 8090
 | Daily Product | Selection + "why chosen", approve/reject/regenerate, manual override, no-repeat memory |
 | Creative Studio | Posters (preview/regenerate/download/6 styles/4 formats) + 3 caption variations + platform adaptations |
 | Video Studio | Scene-by-scene blueprint (10 fields/scene), provider-chain generation, FFmpeg assembly, MP4 export |
+
+**Voice-driven sync (picture follows voice):** the voiceover is synthesized
+*per scene line* (each scene carries its own `voiceText`, the CTA card its
+`endCardVoiceText`). The assembler measures every line's real duration and
+renders each scene for exactly that long (transition offset + speech + tail
+pad, snapped to the frame grid), placing each line at its scene's speech
+start — so a product's name is spoken while that product is on screen, every
+time. The daily pack builds its music/SFX timeline from the same measured
+plan, so whooshes land on the cuts. Total video length therefore follows the
+voice (~30–40s for the pack) instead of a fixed guess. Legacy single-file
+voiceovers (manual uploads) rescale proportionally to fit — never truncated.
+The assembly log reports the mode (`per-line` / `rescaled` / `fixed`) and the
+exact timeline; `test/voice-sync.ts` verifies placement on the real pipeline.
 | Voice Studio | Script editing, languages (EN/HI/BN/AS), voice styles, TTS providers, browser preview, manual upload |
 | AI Brain & Agents | CMIA control center: brain settings, model registry, agent team, autonomous workflow runner, AI Resource Manager, decision log, marketing memory |
 | AI Providers | Provider cards, masked API keys, fallback ordering, honest access notes, manual fallbacks, watermark & commercial-use info |

@@ -54,3 +54,28 @@ export async function edgeTtsWithFallback(text: string): Promise<{ audio: Buffer
   }
   throw lastErr ?? new Error('Edge TTS failed');
 }
+
+/**
+ * Synthesize one audio segment PER LINE (voice-driven sync): each scene's
+ * spoken line is its own TTS call so the assembler can measure its real
+ * duration and size the scene to the speech. Lines run 3-at-a-time (the
+ * calls are independent) and the FIRST voice that works for a line is used —
+ * in practice Neerja answers every line, keeping one consistent voice.
+ */
+export async function edgeTtsSegments(
+  lines: string[],
+): Promise<{ segments: Buffer[]; voices: string[] }> {
+  const segments: Buffer[] = new Array(lines.length);
+  const voices: string[] = new Array(lines.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < lines.length) {
+      const i = next++;
+      const { audio, voice } = await edgeTtsWithFallback(lines[i]);
+      segments[i] = audio;
+      voices[i] = voice;
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(3, lines.length) }, worker));
+  return { segments, voices };
+}

@@ -223,6 +223,7 @@ export async function runDailyPipeline(opts: { includeScan?: boolean; date?: str
       strictFreeMode,
       outDir: vidFolderName,
       voiceoverRelPath: voiceOut?.voiceoverRelPath ?? null,
+      voiceSegments: (voiceOut?.voiceSegments ?? []).map((s) => ({ absPath: s.absPath, sceneIndex: s.sceneIndex })),
       posterAbsPaths: imageOut.posters.map((p) => p.path),
       promotionId,
     });
@@ -295,10 +296,12 @@ export async function runDailyPipeline(opts: { includeScan?: boolean; date?: str
         rec.content.videoScriptGenerated = true;
         rec.content.posterGenerated = imageOut.posters.length > 0;
         rec.content.posterFiles = imageOut.posters.map((p) => p.relPath);
-        if (voiceOut?.voiceoverRelPath) {
+        if (voiceOut && (voiceOut.voiceoverRelPath || voiceOut.voiceSegments.length > 0)) {
           rec.content.voiceoverGenerated = true;
           rec.content.voiceoverFile = voiceOut.voiceoverRelPath;
           rec.content.voiceProvider = voiceOut.provider;
+          rec.content.voiceoverSegmentFiles = voiceOut.voiceSegments.map((s) => s.relPath);
+          rec.content.voiceoverSegmentScenes = voiceOut.voiceSegments.map((s) => s.sceneIndex);
         }
         if (videoOut?.assembled && videoOut.videoRelPath) {
           rec.content.videoGenerated = true;
