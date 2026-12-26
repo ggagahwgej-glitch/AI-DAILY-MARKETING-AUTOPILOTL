@@ -170,8 +170,8 @@ async function main() {
     subtitles: false,
     sourceMode: 'product',
     sceneOverrides,
-    resolveProduct: (pid) => products.find((p) => p.id === pid),
-    onProgress: (m) => console.log('  ', m),
+    resolveProduct: (pid: string) => products.find((p) => p.id === pid),
+    onProgress: (m: string) => console.log('  ', m),
   } as never);
   const outAbs = path.join(DATA_DIR, 'videos', 'demo-sync', 'final-deadbeef01.mp4');
   const st = await fs.stat(outAbs).catch(() => null);
