@@ -512,7 +512,7 @@ export interface DailyPack {
   /** Video-only sync policy: changing it re-edits pictures without re-synthesizing an approved voice. */
   videoSyncSig?: string;
   /** Spoken handoff markers are valid only for this precise voice file and product selection. */
-  sectionAlignment?: { voiceRelPath: string; productIds: string[]; durationSec: number; boundaries: number[]; method: 'gemini-audio' | 'owner-manual' };
+  sectionAlignment?: { voiceRelPath: string; productIds: string[]; durationSec: number; boundaries: number[]; method: 'gemini-audio' | 'local-acoustic' | 'script-estimate' | 'owner-manual' };
   /** Do not burn quota retrying a known failing alignment model on every cron tick. */
   sectionAlignmentFailure?: { voiceRelPath: string; syncSig: string; message: string };
   /** Cache key for an edit plan, so a plan mentioning yesterday's products is never reused. */

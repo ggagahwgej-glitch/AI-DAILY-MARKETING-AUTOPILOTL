@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, Card, Spinner, StatusPill } from '@/components/ui';
 
+const SYNC_SIG = 'audio-handoff-v3';
+
 interface PackItem {
   productId: string;
   productName: string;
@@ -131,14 +133,14 @@ export default function PackPage() {
         const r = await fetch('/api/pack', { cache: 'no-store' });
         const d = await r.json();
         const p: Pack | null = d.pack ?? null;
-        if (!p || (p.status !== 'ready' && !p.errors?.some((e) => e.includes('Could not align product handoffs')))) await ensure(false);
+        if (!p || (p.status !== 'ready' || p.videoSyncSig !== SYNC_SIG) && p.sectionAlignmentFailure?.syncSig !== SYNC_SIG) await ensure(false);
       }
     })();
   }, [fetchPack, ensure]);
 
   // Poll while not ready.
   useEffect(() => {
-    if (loading || pack?.status === 'ready') return;
+    if (loading || (pack?.status === 'ready' && pack.videoSyncSig === SYNC_SIG)) return;
     const t = setInterval(() => void fetchPack(), 5000);
     return () => clearInterval(t);
   }, [loading, pack?.status, fetchPack]);
@@ -148,8 +150,8 @@ export default function PackPage() {
   // a fresh heartbeat means work is happening — never interrupt it). Max 4
   // attempts per page load.
   useEffect(() => {
-    if (loading || busy || pack?.status === 'ready' ||
-        pack?.errors?.some((e) => e.includes('Could not align product handoffs'))) return;
+    if (loading || busy || (pack?.status === 'ready' && pack.videoSyncSig === SYNC_SIG) ||
+        pack?.sectionAlignmentFailure?.syncSig === SYNC_SIG) return;
     const heartbeatFresh = pack?.status === 'generating' && pack.heartbeatAt && Date.now() - Date.parse(pack.heartbeatAt) < 60_000;
     if (heartbeatFresh) return; // work in progress — just poll
     const delay = pack?.status === 'failed' ? 3000 : 75_000;
@@ -160,7 +162,7 @@ export default function PackPage() {
       }
     }, delay);
     return () => clearTimeout(t);
-  }, [loading, busy, pack?.status, pack?.heartbeatAt, pack?.errors, ensure]);
+  }, [loading, busy, pack?.status, pack?.videoSyncSig, pack?.heartbeatAt, pack?.errors, ensure]);
 
   // Task-42: the video's Facebook + Instagram captions — auto-generated the
   // moment the pack is ready ("haar baar video ke hisab se Acha captions,
@@ -187,7 +189,7 @@ export default function PackPage() {
     if (!caps && !capsBusy) void fetchCaptions(false);
   }, [pack, caps, capsBusy, fetchCaptions]);
 
-  const ready = pack?.status === 'ready';
+  const ready = pack?.status === 'ready' && pack.videoSyncSig === SYNC_SIG;
   const hasDeliverables = Boolean(pack && (ready || pack.items?.length));
   const file = (kind: string, extra = '') => `/api/pack/file?kind=${kind}${extra}`;
   const saveSpokenCuts = async () => {
@@ -252,7 +254,7 @@ export default function PackPage() {
       {pack?.status === 'failed' && (
         <div className="card border-red-400/40 bg-red-400/10 px-4 py-3 text-sm text-white">
           {pack.errors[pack.errors.length - 1] || 'Pack generate nahi ho paya.'} —{' '}
-          {pack.sectionAlignmentFailure?.syncSig !== 'audio-handoff-v2' && (
+          {pack.sectionAlignmentFailure?.syncSig !== 'audio-handoff-v3' && (
             <button className="underline" onClick={() => void ensure(false)}>AI se phir try karein</button>
           )}{' '}
           {pack.errors.some((e) => e.includes('Could not align product handoffs'))
@@ -291,7 +293,7 @@ export default function PackPage() {
           {pack.voiceoverRelPath && (
             <details className="card px-4 py-4" open={pack.status === 'failed'}>
               <summary className="cursor-pointer font-semibold text-white">🎧 Voice sunke visuals ka exact timing set karein</summary>
-              <p className="muted mt-3 text-sm">AI audio alignment fail ho sakta hai. Isi approved voice ko play karein; jab product/closing bolna START ho, uska button dabayein. Voice bilkul nahi badlegi.</p>
+              <p className="muted mt-3 text-sm">AI audio alignment fail ho to video isi saved voice se local estimates par khud banega; kisi connector ya nayi key ki zaroorat nahi. Poora video dekhein: estimates galat hon to har product/closing ki awaaz START hote hi cut mark karein. Voice nahi badlegi.</p>
               <audio ref={voicePlayerRef} controls preload="metadata" className="mt-3 w-full" src={file('voice', '&inline=1')} />
               <div className="mt-4 grid gap-3 sm:grid-cols-2">
                 {[...pack.items.map((it, i) => `Product ${i + 1}: ${it.productName}`), 'Closing / CTA'].map((label, i) => (
@@ -318,7 +320,7 @@ export default function PackPage() {
                   </div>
                 ))}
               </div>
-              <p className="muted mt-3 text-xs">Pehle Vercel preview protection ON karein. Private PACK_REVIEW_TOKEN (ya CRON_SECRET) Vercel environment mein set karein; chat/GitHub mein kabhi na bhejein. Token submit ke baad rotate karein.</p>
+              <p className="muted mt-3 text-xs">Automatic recovery aur video review ke liye token nahi chahiye. Sirf optional manual cut editing ke liye private review token lagta hai; public site par bina authentication editing allow nahi kar sakte. Preview protection ON rakhein; token chat/GitHub mein kabhi na bhejein.</p>
               <input aria-label="Private review token" type="password" autoComplete="off" value={reviewToken} onChange={(e) => setReviewToken(e.target.value)} placeholder="Private review token" className="mt-2 w-full rounded bg-white/10 px-3 py-2 text-white" />
               <button type="button" disabled={syncBusy} className="btn-primary btn-sm mt-3" onClick={() => void saveSpokenCuts()}>
                 {syncBusy ? 'Saving…' : 'Same voice se video re-edit karo'}
@@ -329,12 +331,17 @@ export default function PackPage() {
 
           {ready && pack.videoRelPath && (
             <Card title="🎬 Voice + product sync review" subtitle="Pehle poora dekhiye/suniye. Approval ke bina YouTube par upload nahi hoga.">
+              {['local-acoustic', 'script-estimate'].includes(pack.sectionAlignment?.method ?? '') && (
+                <p role="alert" className="mb-3 rounded-lg border border-amber-400/50 bg-amber-400/10 p-3 text-sm text-amber-100">
+                  ⚠️ Timing estimated hai, exact spoken handoffs confirm nahi hue. Product aur ending ke cuts video sun-kar check karein. Publish na karein jab tak aap satisfied na hon.
+                </p>
+              )}
               <video controls playsInline preload="metadata" className="mx-auto max-h-[65vh] w-full max-w-sm rounded-xl bg-black" src={file('video', '&inline=1')} />
               {pack.sectionAlignment?.boundaries?.length ? (
                 <p className="muted mt-3 text-xs">
-                  Awaaz ke hisaab se cuts: {pack.sectionAlignment.boundaries.map((t, i) =>
+                  Visual cut points (review zaroori): {pack.sectionAlignment.boundaries.map((t, i) =>
                     `${i < pack.items.length ? `Product ${i + 1}` : 'Closing CTA'} ${t.toFixed(1)}s`).join(' · ')}.
-                  AI ne timings nikali hain; final approval aapki listening review se hi hoga.
+                  {pack.sectionAlignment.method === 'owner-manual' ? 'Aapke set kiye hue' : pack.sectionAlignment.method === 'gemini-audio' ? 'AI audio se nikale' : 'Local audio/script se sirf andaze wale'} cuts hain. Local estimate actual spoken words verify nahi karta. Jab tak aap poora video dekh-kar approve aur upload ko explicitly na bolein, YouTube upload blocked hai.
                 </p>
               ) : (
                 <p className="muted mt-3 text-xs">Purana video: spoken handoffs verify nahi hue. Publish na karein.</p>

@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
-import { locateSpokenHandoffs, sectionTimeline, type TaggedLine } from '../src/lib/video/sectionSync';
+import { locateSpokenHandoffs, fallbackHandoffs, detectVoicePauses, sectionTimeline, type TaggedLine } from '../src/lib/video/sectionSync';
+import { runFfmpeg } from '../src/lib/video/ffmpeg';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 
 const lines: TaggedLine[] = [
   ...[0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 6].map((product, i) => ({
@@ -27,6 +31,35 @@ async function main() {
   assert.deepEqual(voice, original, 'approved voice must not be changed');
   assert.throws(() => sectionTimeline(lines, 3, 34, [4.2, 21.8, 13.5, 29.4]), /ordered/);
   assert.throws(() => sectionTimeline(lines.slice(2), 3, 34, cuts), /ordered intro/);
-  console.log('Spoken product handoffs drive scene boundaries; voice preserved');
+  const local = fallbackHandoffs(lines, 3, 34, cuts.map((end) => ({ start: end - 0.2, end })));
+  assert.equal(local.method, 'local-acoustic');
+  assert.deepEqual(local.boundaries, cuts);
+  assert.equal(sectionTimeline(lines, 3, 34, local.boundaries)[10].start, 21.8);
+  const offline = fallbackHandoffs(lines, 3, 34, []);
+  assert.equal(offline.method, 'script-estimate');
+  const five: TaggedLine[] = [0, 1, 2, 3, 4, 5, 6].map((product) => ({ product, line: `Hindi product ${product} ki baat`, t: '', beat: 'setup', direction: 'steady' }));
+  const fiveCuts = fallbackHandoffs(five, 5, 32, []);
+  assert.equal(fiveCuts.boundaries.length, 6);
+  assert.equal(sectionTimeline(five, 5, 32, fiveCuts.boundaries).length, 7);
+  assert.throws(() => fallbackHandoffs(five.slice(1), 5, 32, []), /unordered/);
+  assert.equal(offline.boundaries.length, 4);
+  assert.ok(offline.boundaries.every((v, i) => i === 0 || v > offline.boundaries[i - 1]));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sync-test-'));
+  try {
+    const raw = path.join(dir, 'voice.pcm');
+    const mp3 = path.join(dir, 'voice.mp3');
+    const rate = 16000;
+    const pcm = Buffer.alloc(rate * 5 * 2);
+    for (let i = 0; i < rate * 5; i++) {
+      if (i >= rate * 2 && i < rate * 2.3) continue; // a human breath
+      pcm.writeInt16LE(Math.round(9000 * Math.sin(2 * Math.PI * i * 330 / rate)), i * 2);
+    }
+    await fs.writeFile(raw, pcm);
+    const encoded = await runFfmpeg(['-y', '-f', 's16le', '-ar', String(rate), '-ac', '1', '-i', raw, '-c:a', 'libmp3lame', mp3]);
+    assert.equal(encoded.code, 0, encoded.stderr.slice(-400));
+    const pauses = await detectVoicePauses(await fs.readFile(mp3));
+    assert.ok(pauses.some((p) => p.end > 2.2 && p.end < 2.4), JSON.stringify(pauses));
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+  console.log('Audio handoffs: AI, local breath detection, and offline fallback tested');
 }
 main().catch((err) => { console.error(err); process.exitCode = 1; });

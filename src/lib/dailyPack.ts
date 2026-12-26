@@ -35,7 +35,7 @@ import { assembleVideo, cachedImagePath } from './video/assemble';
 import { generateHookScript, hasOrderedProductBlocks, type HookScript } from './video/hookScript';
 import { generateEditPlan, mergeSfx, type EditPlan } from './video/editDirector';
 import { sceneScriptEdits, scriptCues, shapeVoiceToScript, mixCheck, videoSeed, type ScriptLine } from './video/scriptSync';
-import { locateSpokenHandoffs, sectionTimeline, type TaggedLine } from './video/sectionSync';
+import { locateSpokenHandoffs, detectVoicePauses, fallbackHandoffs, sectionTimeline, type TaggedLine } from './video/sectionSync';
 import { geminiKeyPool } from './providers/text';
 import { executeWithFallback } from './providers/manager';
 
@@ -856,28 +856,34 @@ async function generatePackInner(
         cached.productIds.join('|') === products.map((p) => p.id).join('|') &&
         Math.abs(cached.durationSec - voiceDurStep4) < 0.3;
       let boundaries: number[];
-      if (reuse) boundaries = cached.boundaries;
-      else {
-        const previousFailure = pack?.sectionAlignmentFailure;
-        if (previousFailure?.voiceRelPath === voiceRel && previousFailure.syncSig === VIDEO_SYNC_SIG) {
-          throw new Error(previousFailure.message);
-        }
+      let syncMethod: 'gemini-audio' | 'local-acoustic' | 'script-estimate' | 'owner-manual';
+      if (reuse) {
+        boundaries = cached.boundaries;
+        syncMethod = cached.method;
+      } else {
+        const originalVoice = await fs.readFile(absOf(voiceRel));
         try {
-          boundaries = await locateSpokenHandoffs(await fs.readFile(absOf(voiceRel)), products.map((p) => p.name), voiceDurStep4, await geminiKeyPool());
+          boundaries = await locateSpokenHandoffs(originalVoice, products.map((p) => p.name), voiceDurStep4, await geminiKeyPool());
+          syncMethod = 'gemini-audio';
         } catch (err) {
-          const message = (err as Error).message;
-          await persistPack((p) => { p.sectionAlignmentFailure = { voiceRelPath: voiceRel!, syncSig: VIDEO_SYNC_SIG, message }; }, date);
-          throw err;
+          // Audio models can 404 even when listed. Do not deadlock the pack or
+          // re-synthesize the approved voice: use local ffmpeg breath positions.
+          // If a handoff has no breath, it stays an estimate and needs review.
+          const pauses = await detectVoicePauses(originalVoice).catch(() => []);
+          const local = fallbackHandoffs(segs4 as TaggedLine[], products.length, voiceDurStep4, pauses);
+          boundaries = local.boundaries;
+          syncMethod = local.method;
+          await log('pack', `Audio AI unavailable (${(err as Error).message.slice(0, 90)}); local ${syncMethod} handoffs — owner review required`, 'warn');
         }
       }
       const sTiming = sectionTimeline(segs4 as TaggedLine[], products.length, voiceDurStep4, boundaries);
       if (!reuse) {
         await persistPack((p) => {
-          p.sectionAlignment = { voiceRelPath: voiceRel!, productIds: products.map((x) => x.id), durationSec: voiceDurStep4, boundaries, method: 'gemini-audio' };
+          p.sectionAlignment = { voiceRelPath: voiceRel!, productIds: products.map((x) => x.id), durationSec: voiceDurStep4, boundaries, method: syncMethod };
           p.sectionAlignmentFailure = undefined;
         }, date);
       }
-      await log('pack', `Voice-aligned handoffs: ${boundaries.map((t) => t.toFixed(2)).join('s, ')}s (approved voice unchanged)`, 'success');
+      await log('pack', `Voice handoffs (${syncMethod}): ${boundaries.map((t) => t.toFixed(2)).join('s, ')}s (approved voice unchanged; review before publishing)`, 'success');
       const blueprint = buildPackBlueprint(products, db0.website.name || 'our store', segs4, sTiming);
       // Scene rounding/transition trims can shorten the video by fractions of
       // a second. Give the closing scene enough room to finish the final CTA.
@@ -1122,7 +1128,7 @@ export async function getDailyPack(date = todayStr()): Promise<DailyPack | null>
  * product selection) on the next trigger.
  */
 export const AUDIO_SIG = 'slot-v14-all-voices-uncut-audio-gated'; // Preserve the approved voice take.
-export const VIDEO_SYNC_SIG = 'audio-handoff-v2'; // Re-edit visuals only, never re-synthesize voice for a sync policy change.
+export const VIDEO_SYNC_SIG = 'audio-handoff-v3'; // Re-edit visuals only, never re-synthesize voice for a sync policy change.
 
 export async function ensureDailyPack(opts: { force?: boolean; date?: string } = {}): Promise<DailyPack> {
   const date = opts.date ?? todayStr();

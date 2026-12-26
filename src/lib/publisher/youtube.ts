@@ -262,6 +262,14 @@ async function uploadVideo(accessToken: string, videoBytes: Buffer, meta: { titl
  * (e.g. the channel was connected later) is never lost.
  */
 export async function publishDailyPackToYoutube(opts: { force?: boolean } = {}): Promise<{ skipped?: string; results: YtPublishRecord[] }> {
+  // Review hold: a 'ready' render (especially an estimated acoustic handoff)
+  // is NOT the owner's approval. The force button and saved auto-publish toggle
+  // must not bypass this hold. Only lift it after the owner watches the exact
+  // corrected video and explicitly asks to upload it.
+  const ownerUploadHold: boolean = true;
+  if (ownerUploadHold) {
+    return { skipped: 'Owner review required: watch and approve the corrected video, then explicitly request YouTube upload.', results: [] };
+  }
   const db = await readDB();
   // OWNER SWITCH — publishing is strictly opt-in: until the owner turns the
   // toggle ON in Settings, nothing ever ships (they review the videos first).

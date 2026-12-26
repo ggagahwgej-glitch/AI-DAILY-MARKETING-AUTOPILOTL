@@ -2,6 +2,74 @@ import { segmentTimeline, type ScriptLine, type LineTiming } from './scriptSync'
 
 export type TaggedLine = ScriptLine & { product?: number };
 
+/** No provider/key is required. A best-effort acoustic cut aligns the visual
+ * switch to the end of the nearest breath/pause; with continuous speech the
+ * script-weighted position is only an estimate, never a publish approval. */
+export function fallbackHandoffs(
+  lines: TaggedLine[],
+  productCount: number,
+  duration: number,
+  pauses: Array<{ start: number; end: number }>,
+): { boundaries: number[]; method: 'local-acoustic' | 'script-estimate' } {
+  const tags = lines.map((s) => s.product);
+  const groups = tags.filter((id, i) => i === 0 || id !== tags[i - 1]);
+  if (groups.join(',') !== [0, ...Array.from({ length: productCount }, (_, i) => i + 1), 6].join(',')) {
+    throw new Error('Cannot align unordered product script');
+  }
+  // Leave a rounding margin: sectionTimeline requires every segment >= 0.7s.
+  const MIN_SECTION = 0.75;
+  if (!Number.isFinite(duration) || duration < (productCount + 2) * MIN_SECTION) throw new Error('Voice too short for product handoffs');
+  const weights = lines.map((line) => Math.max(8, line.line.trim().length));
+  const sum = weights.reduce((a, b) => a + b, 0);
+  let usedPauses = 0;
+  let previous = 0;
+  const boundaries: number[] = [];
+  for (let section = 1; section <= productCount + 1; section++) {
+    const idx = tags.findIndex((tag) => tag === (section <= productCount ? section : 6));
+    const estimated = duration * weights.slice(0, idx).reduce((a, b) => a + b, 0) / sum;
+    const remaining = productCount + 2 - section;
+    const low = previous + MIN_SECTION;
+    const high = duration - remaining * MIN_SECTION;
+    if (high < low) throw new Error('Insufficient voice duration for cuts');
+    const target = Math.max(low, Math.min(high, estimated));
+    const radius = Math.max(1.5, Math.min(3, duration * 0.09));
+    const matches = pauses.filter((p) => p.end > low && p.end < high && p.end - p.start >= 0.07 && Math.abs(p.end - target) <= radius);
+    matches.sort((a, b) => (Math.abs(a.end - target) - Math.min(0.3, a.end - a.start) * 0.4) -
+                            (Math.abs(b.end - target) - Math.min(0.3, b.end - b.start) * 0.4));
+    const chosen = matches[0]?.end ?? target;
+    if (matches.length) usedPauses++;
+    boundaries.push(+chosen.toFixed(2));
+    previous = chosen;
+  }
+  return { boundaries, method: usedPauses === boundaries.length ? 'local-acoustic' : 'script-estimate' };
+}
+
+/** Analyze the EXISTING MP3 with bundled ffmpeg. It never modifies the audio. */
+export async function detectVoicePauses(audio: Buffer): Promise<Array<{ start: number; end: number }>> {
+  const { promises: fs } = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { runFfmpeg } = await import('./ffmpeg');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sync-pauses-'));
+  try {
+    const file = path.join(dir, 'voice.mp3');
+    await fs.writeFile(file, audio);
+    const r = await runFfmpeg(['-hide_banner', '-i', file, '-af', 'silencedetect=noise=-34dB:d=0.07', '-f', 'null', '-'], 25000);
+    if (r.code !== 0) return [];
+    const result: Array<{ start: number; end: number }> = [];
+    let start = 0;
+    for (const line of r.stderr.split('\n')) {
+      const s = /silence_start:\s*([\d.]+)/.exec(line);
+      if (s) start = Number(s[1]);
+      const e = /silence_end:\s*([\d.]+)/.exec(line);
+      if (e) result.push({ start, end: Number(e[1]) });
+    }
+    return result;
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
 /** Four handoffs for a 3-product video: intro→P1→P2→P3→CTA.
  * The audio itself stays byte-for-byte unchanged. Only the scene boundaries
  * move to the timestamps at which the narrator actually starts each block. */
