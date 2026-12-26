@@ -1,5 +1,7 @@
 # AI Daily Marketing Autopilot
 
+For moving to another Arena/Supabase/Vercel account, read [PORTABILITY.md](PORTABILITY.md) before exporting data. Never commit raw Supabase Storage objects, `data/db.json`, API keys or private customer information to GitHub.
+
 An AI-powered **daily marketing automation platform** for product listing websites.
 
 > This is **not** a marketplace, dropshipping tool, or affiliate engine.

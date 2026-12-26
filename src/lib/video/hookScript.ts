@@ -65,6 +65,15 @@ function enforceWordBudget(segments: HookSegment[], maxWords = 100): HookSegment
   return out;
 }
 
+/** Reject AI scripts with missing/reordered product tags before the voice and
+ * visuals diverge. The deterministic template is safer than guessing tags. */
+export function hasOrderedProductBlocks(segments: HookSegment[], count: number): boolean {
+  const ids = segments.map((s) => s.product);
+  if (!ids.every((n) => typeof n === 'number' && Number.isInteger(n) && n >= 0 && (n <= count || n === 6))) return false;
+  const blocks = ids.filter((id, i) => i === 0 || id !== ids[i - 1]);
+  return blocks.join(',') === [0, ...Array.from({ length: count }, (_, i) => i + 1), 6].join(',');
+}
+
 export interface HookScript {
   full: string;
   segments: HookSegment[];
@@ -288,20 +297,21 @@ export async function generateHookScript(
     const segments = (parsed?.segments ?? []).filter((s) => s && typeof s.line === 'string' && s.line.trim());
     if (segments.length >= 3) {
       const trimmed = enforceWordBudget(segments);
-      return {
+      if (hasOrderedProductBlocks(trimmed, products.length)) return {
         full: trimmed.map((s) => s.line.trim()).join(' '),
         segments: trimmed,
         donts: parsed?.donts ?? [],
         language,
         source: 'ai',
       };
-    }
-    lastAiErrors.push('ai reply had <3 segments');
+      lastAiErrors.push('AI product tags missing or out of order; used safe template');
+    } else lastAiErrors.push('AI reply had <3 segments');
   } catch (err) {
     lastAiErrors.push(`ai: ${((err as Error)?.message ?? String(err)).slice(0, 200)}`);
   }
   {
       const t = templateHookScript(products, siteName, language);
-      return { ...t, segments: enforceWordBudget(t.segments), aiNote: lastAiErrors.join(' | ') };
+      const segments = enforceWordBudget(t.segments);
+      return { ...t, full: segments.map((s) => s.line.trim()).join(' '), segments, aiNote: lastAiErrors.join(' | ') };
     }
 }

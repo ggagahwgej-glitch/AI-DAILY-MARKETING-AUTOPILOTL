@@ -177,7 +177,7 @@ export async function shapeVoiceToScript(
   segments: ScriptLine[],
   opts: { preserveTake?: boolean } = {},
 ): Promise<{ audio: Buffer; timing: LineTiming[]; shaped: boolean; note: string; durationSec: number }> {
-  if (segments.length < 4) return { audio: mp3, timing: segmentTimeline(segments), shaped: false, note: 'too few lines', durationSec: 0 };
+  if (!segments.length || (segments.length < 4 && !opts.preserveTake)) return { audio: mp3, timing: segmentTimeline(segments), shaped: false, note: 'too few lines', durationSec: 0 };
 
   const work = await fs.mkdtemp(path.join(os.tmpdir(), 'vshape-'));
   try {
@@ -190,7 +190,7 @@ export async function shapeVoiceToScript(
     const D = dm ? +dm[1] * 3600 + +dm[2] * 60 + +dm[3] : 0;
     if (!D || D < 4) return { audio: mp3, timing: segmentTimeline(segments), shaped: false, note: `no duration (${D})`, durationSec: 0 };
 
-    // Gemini already delivered one expressive, continuous take. Splitting it
+    // The engine delivered one expressive, continuous take. Splitting it
     // against char-based guesses cuts syllables when there is no pause exactly
     // at a line boundary; per-line atempo can then duplicate/drop consonants.
     // Keep the mastered bytes untouched and let scene timing follow the REAL
@@ -200,7 +200,7 @@ export async function shapeVoiceToScript(
         audio: mp3,
         timing: segmentTimeline(segments, D),
         shaped: true,
-        note: `${segments.length} lines · continuous Gemini take (no cuts or tempo edits) · ${D.toFixed(1)}s`,
+        note: `${segments.length} lines · continuous uncut take (no tempo edits) · ${D.toFixed(1)}s`,
         durationSec: Math.round(D * 10) / 10,
       };
     }

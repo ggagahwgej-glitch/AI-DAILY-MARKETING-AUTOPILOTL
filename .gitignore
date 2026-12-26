@@ -13,6 +13,8 @@ bin/
 .env.local
 .env*.local
 data/secrets.json
+# migration exports are private by default; inspect/redact before any sharing
+migration-output/
 
 # misc
 .DS_Store

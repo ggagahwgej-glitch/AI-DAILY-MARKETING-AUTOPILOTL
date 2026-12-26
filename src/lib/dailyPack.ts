@@ -32,7 +32,7 @@ import type {
   WebsiteConfig,
 } from './types';
 import { assembleVideo, cachedImagePath } from './video/assemble';
-import { generateHookScript, type HookScript } from './video/hookScript';
+import { generateHookScript, hasOrderedProductBlocks, type HookScript } from './video/hookScript';
 import { generateEditPlan, mergeSfx, type EditPlan } from './video/editDirector';
 import { segmentTimeline, sceneScriptEdits, scriptCues, shapeVoiceToScript, mixCheck, videoSeed, type ScriptLine } from './video/scriptSync';
 import { executeWithFallback } from './providers/manager';
@@ -406,8 +406,16 @@ async function hookForPack(
   // otherwise the voice says "slim fit shirt, 663 rupees" while the video
   // shows a foundation ("voice me 3 bola, video me 2 aur" — the owner's #1
   // hated bug). Price-digit matching is the deterministic test.
-  if (pack?.hookScript?.full && scriptMatchesProducts(pack.hookScript, products)) {
-    return pack.hookScript as HookScript;
+  if (pack?.hookScript?.full && scriptMatchesProducts(pack.hookScript, products) && hasOrderedProductBlocks(pack.hookScript.segments, products.length)) {
+    // Old template scripts could retain lines that the word-budget pass
+    // removed. Voice text must match the tagged lines used for video scenes.
+    const hook = pack.hookScript as HookScript;
+    const full = hook.segments.map((s) => s.line.trim()).join(' ');
+    if (full && full !== hook.full) {
+      await persistPack((p) => { p.hookScript = { ...hook, full }; }, date);
+      return { ...hook, full };
+    }
+    return hook;
   }
   if (pack?.hookScript?.full) {
     await log('pack', 'Script talked about different products than today\'s selection — rewriting the hook script for the current products.', 'warn');
@@ -454,7 +462,6 @@ async function planForPack(
 // 'generating'. A heartbeat marks liveness so interrupted runs can be
 // detected and resumed.
 
-const VOICE_SKIP_MS = 60_000; // past this, the video ships silent (voice must precede video)
 // Video is NEVER skipped — it is the headline deliverable. If the run dies
 // mid-render, the next ensure resumes piece-wise with everything else cached,
 // so the video gets nearly the whole 300s window on its retry.
@@ -686,10 +693,9 @@ async function generatePackInner(
     captionVariants: [],
   }));
 
-  // Step 3 — voiceover: the MIA female voice pack (human-grade neural TTS +
-  // studio polish — see voice/pack.ts). NEVER a male or robotic fallback: if
-  // no human engine is reachable the video ships voiceless (captions + SFX
-  // carry it) and the UI's client-side preview covers review.
+  // Step 3 — voiceover: prefer Aoede, then the approved Indian female local
+  // voice. If both fail, mark the pack failed instead of shipping silent or
+  // switching to the owner's rejected Kokoro accent.
   let voiceRel: string | null = pack?.voiceoverRelPath ?? null;
   let shapedVoiceDur = pack?.voiceDurSec ?? 0; // survives to step 4 (video follows the voice)
   let shapedTimeline: { start: number; end: number }[] = (pack?.scriptTimeline ?? [] as { start: number; end: number }[]);
@@ -744,10 +750,12 @@ async function generatePackInner(
       // own free monthly quota; the slot manager shifts BEFORE a quota runs
       // out. If every slot is spent/failing, MIA DESI (our own Priyamvada)
       // speaks — unlimited, so the video voice NEVER dies.
+      const voiceText = hook.full || blueprint0.voiceoverScript;
+      if (voiceText.length > 1500) throw new Error('Voice script exceeds 1500 characters; refusing to cut the spoken CTA');
       let vp: { audio: Buffer; engine: string; voice: string; causes?: string[] } | null = null;
       try {
         const { cloudVoiceBySlots } = await import('./voice/slots');
-        const cloud = await cloudVoiceBySlots(hook.full.slice(0, 1500) || blueprint0.voiceoverScript);
+        const cloud = await cloudVoiceBySlots(voiceText);
         if (cloud) {
           vp = { audio: await polishPcmToMp3(cloud.pcm), engine: cloud.engineLabel, voice: cloud.voiceLabel, causes: [] };
           await log('pack', `Voiceover slot voice: ${cloud.engineLabel}`, 'success');
@@ -759,36 +767,26 @@ async function generatePackInner(
         await log('pack', `Voice slot error (${((err as Error)?.message ?? '').slice(0, 120)}) — MIA DESI local fallback speaks today`, 'warn');
       }
       if (!vp) {
-        vp = await synthesizeVoicePack(hook.full.slice(0, 1500) || blueprint0.voiceoverScript, { language: hook.language });
+        vp = await synthesizeVoicePack(voiceText, { language: hook.language });
       }
-      // SCRIPT-DRIVEN VOICE: every line of the hook script lands in its own
-      // window with its own pace (fast on punchy lines, slow on whispers).
+      // Keep the entire TTS take intact. Scene timings are estimates from
+      // script length; they are not word-level forced alignment.
       let audio = vp.audio;
       let shapeNote = 'unshaped';
       let voiceDur = 0;
       let timeline: { start: number; end: number }[] = [];
       const segs = (hook.segments ?? []) as ScriptLine[];
-      if (segs.length >= 4) {
-        try {
-          // Gemini Aoede is already one natural take: never cut its syllables
-          // at guessed line boundaries or speed up each fragment with atempo.
-          const shaped = await shapeVoiceToScript(vp.audio, segs, {
-            preserveTake: vp.engine.includes('Gemini TTS'),
-          });
-          if (shaped.shaped) {
-            audio = shaped.audio;
-            shapeNote = shaped.note;
-            voiceDur = shaped.durationSec;
-            shapedVoiceDur = voiceDur;
-            timeline = shaped.timing.map((t) => ({ start: t.start, end: t.end }));
-            shapedTimeline = timeline;
-          } else {
-            shapeNote = `fallback: ${shaped.note}`;
-          }
-        } catch (err) {
-          shapeNote = `fallback: ${((err as Error).message ?? '').slice(0, 80)}`;
-        }
-      }
+      if (!segs.length) throw new Error('Voice script has no lines');
+      // Every voice (Gemini and MIA fallback) is a continuous take. Never
+      // cut words at guessed line boundaries or atempo individual pieces.
+      const shaped = await shapeVoiceToScript(vp.audio, segs, { preserveTake: true });
+      if (!shaped.shaped || shaped.durationSec < 4) throw new Error(`Voice audio invalid: ${shaped.note}`);
+      audio = shaped.audio;
+      shapeNote = shaped.note;
+      voiceDur = shaped.durationSec;
+      shapedVoiceDur = voiceDur;
+      timeline = shaped.timing.map((t) => ({ start: t.start, end: t.end }));
+      shapedTimeline = timeline;
       // UNIQUE filename per generation (fixed names served stale audio across
       // rebuilds — one of the silent-video root causes).
       const fileName = `pack-${date}-${Date.now().toString(36)}-voice.mp3`;
@@ -808,18 +806,25 @@ async function generatePackInner(
         p.scriptTimeline = timeline.length ? timeline : undefined;
       }, date);
     } catch (err) {
-      const msg = `Voiceover unavailable (${(err as Error).message}) — voiceless video (SFX + captions carry it); NEVER a robot voice`;
+      const msg = `Voiceover unavailable (${(err as Error).message}) — refusing to publish a silent video`;
       await log('pack', msg, 'warn');
       await persistPack((p) => {
+        p.voiceoverRelPath = null;
+        p.videoRelPath = null; // never expose an old render after its replacement voice fails
         p.errors = p.errors.filter((e) => !e.startsWith('Voiceover unavailable'));
         p.errors.push(msg);
       }, date);
+      throw new Error(msg, { cause: err });
     }
     await persistPack((p) => {
       p.voiceoverRelPath = voiceRel;
     }, date);
     if (voiceRel) await persistDataFile(voiceRel);
   }
+
+  // The headline deliverable must actually contain a voiceover. Never let an
+  // SFX-only track masquerade as a complete marketing video.
+  if (!voiceRel || !(await fileExists(absOf(voiceRel)))) throw new Error('Voiceover missing before video render');
 
   // Step 4 — ONE combined video (all 3 products)
   let videoRel: string | null = pack?.videoRelPath ?? null;
@@ -836,7 +841,7 @@ async function generatePackInner(
       // voice is FAST and complete; the video follows it (band 52–65s).
       const hook = await hookForPack(pack, products, db0.website.name || 'our store', date, force);
       const voiceDurStep4 = shapedVoiceDur || pack?.voiceDurSec || 0;
-      const totalSec = Math.min(80, Math.max(48, voiceDurStep4 > 1 ? voiceDurStep4 + 3.22 : 58)); // Task-35: VIDEO FOLLOWS THE VOICE (+3.22s endcard)
+      const totalSec = Math.max(48, voiceDurStep4 > 1 ? voiceDurStep4 + 3.22 : 58); // Never cap length and clip the last spoken words.
       const segs4 = (hook.segments ?? []) as ScriptLine[];
       const sTiming =
         shapedTimeline.length === segs4.length && segs4.length >= 4
@@ -847,6 +852,13 @@ async function generatePackInner(
       // SYNC: scenes come from the REAL voice timeline — the video shows exactly
       // what the voice is saying ("voice me 3 bola, video me 2 aur" = impossible).
       const blueprint = buildPackBlueprint(products, db0.website.name || 'our store', segs4, sTiming);
+      // Scene rounding/transition trims can shorten the video by fractions of
+      // a second. Give the closing scene enough room to finish the final CTA.
+      const sceneSeconds = blueprint.scenes.reduce((n, sc) => n + sc.durationSec, 0);
+      if (blueprint.scenes.length && voiceDurStep4 > sceneSeconds - 0.18) {
+        blueprint.scenes[blueprint.scenes.length - 1].durationSec += Math.ceil((voiceDurStep4 + 0.18 - sceneSeconds) * 100) / 100;
+        blueprint.totalDurationSec = blueprint.scenes.reduce((n, sc) => n + sc.durationSec, 0);
+      }
       const seed = videoSeed(date, ...products.map((x) => x.id));
       const plan = await planForPack(pack, hook, blueprint, products, date, force, seed, rePicked);
       // SCRIPT-DRIVEN EDIT: the hook script's beats are the master edit map —
@@ -976,11 +988,9 @@ async function generatePackInner(
       videoDur = res.durationSec;
       // "Video me awaz aani chahiye" — verify the FINAL mp4 really carries
       // sound (voice + SFX) and record the measured dB on the pack.
-      let mix: { meanDb: string; maxDb: string; ok: boolean } | null = null;
-      try {
-        mix = await mixCheck(absOf(res.relPath));
-        await log('pack', `Audio check: mean ${mix.meanDb}dB · max ${mix.maxDb}dB (${mix.ok ? 'voice + SFX audible ✓' : 'LOW — check levels'})`, mix.ok ? 'success' : 'warn');
-      } catch { /* non-fatal */ }
+      const mix = await mixCheck(absOf(res.relPath));
+      if (!mix.ok) throw new Error(`Video audio too quiet or missing (mean ${mix.meanDb}dB, peak ${mix.maxDb}dB)`);
+      await log('pack', `Audio check: mean ${mix.meanDb}dB · max ${mix.maxDb}dB (voice audible)`, 'success');
       await persistPack((p) => {
         p.mixCheck = mix ?? undefined;
         p.videoRelPath = videoRel;
@@ -993,8 +1003,10 @@ async function generatePackInner(
       await log('pack', `Combined pack video assembled: ${res.relPath} (${res.durationSec}s)`, 'success');
     } catch (err) {
       await persistPack((p) => {
-        p.errors.push(`Video failed: ${(err as Error).message} — posters + PDF are ready; auto-retry will finish the video.`);
+        p.videoRelPath = null;
+        p.errors.push(`Video failed: ${(err as Error).message} — retry needed; do not mark this pack ready.`);
       }, date);
+      throw err;
     }
   }
 
@@ -1077,7 +1089,7 @@ export async function getDailyPack(date = todayStr()): Promise<DailyPack | null>
  * carries an older signature is stale and rebuilds automatically (same
  * product selection) on the next trigger.
  */
-export const AUDIO_SIG = 'slot-v13-gemini-uncut-phonetic-brand'; // Preserve Gemini's continuous take; pronounce Machiavelli phonetically. Forces voice + video regeneration.
+export const AUDIO_SIG = 'slot-v14-all-voices-uncut-audio-gated'; // New continuous-take/mux policy: re-synthesize voice and re-render video.
 
 export async function ensureDailyPack(opts: { force?: boolean; date?: string } = {}): Promise<DailyPack> {
   const date = opts.date ?? todayStr();
@@ -1126,9 +1138,10 @@ export async function ensureDailyPack(opts: { force?: boolean; date?: string } =
       const complete =
         existing.productIds.length > 0 &&
         existing.items.length > 0 &&
-        Boolean(existing.videoRelPath) &&
+        Boolean(existing.videoRelPath && existing.voiceoverRelPath) &&
         !freshMissing &&
-        (!existing.videoRelPath || (await fileExists(absOf(existing.videoRelPath))));
+        (!existing.videoRelPath || (await fileExists(absOf(existing.videoRelPath)))) &&
+        (!existing.voiceoverRelPath || Boolean(await readDataFile(existing.voiceoverRelPath)));
       // Piece-wise generation restores only what's missing (video/voice).
       if (complete) return existing;
     }

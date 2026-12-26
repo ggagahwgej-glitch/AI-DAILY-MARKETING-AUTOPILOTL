@@ -701,7 +701,10 @@ export function wordToIndianDevanagari(core: string): string {
  * मिया हूँ" — 100% Indian).
  */
 export function textToIndianScript(text: string): string {
-  return text
+  // The brand spelling must not become a different word on the local/Speechify
+  // route. This only changes the TTS copy, never the product URL or on-screen text.
+  const spoken = text.replace(/\bMachiavelli\b/gi, 'माकियावेली');
+  return spoken
     .split(/(\s+)/)
     .map((tok) => {
       if (/^\s+$/.test(tok)) return tok;

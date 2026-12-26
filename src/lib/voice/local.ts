@@ -195,9 +195,8 @@ export async function synthesizeLocalPcm(text: string, speed = 1.0, voiceOverrid
   // Task-43 — MIA DESI: the owner heard "Hindi kam nepali jada" from Kokoro's
   // C-grade hf_beta Hindi voice. 'priyamvada' is Piper's genuinely NATIVE
   // Indian Hindi female speaker — Hinglish → our Devanagari → eSpeak 'hi' →
-  // VITS (non-autoregressive, naturally stutter-free) → 24 kHz PCM. ANY
-  // failure falls through to the proven Kokoro path below — the voice never
-  // dies.
+  // VITS (non-autoregressive) → 24 kHz PCM. Do not silently switch to
+  // Kokoro hf_beta: the owner explicitly rejected its accent for publishing.
   if (PIPER_VOICE_NAMES.includes(requested)) {
     try {
       const { textToIndianScript } = await import('./hinglishG2p');
@@ -206,15 +205,12 @@ export async function synthesizeLocalPcm(text: string, speed = 1.0, voiceOverrid
       const out = await synthesizePiperPcm(devanagari, speed, requested);
       return { pcm: out.pcm, sampleRate: 24000, voice: requested };
     } catch (piperErr) {
-      console.warn('[mia] piper voice failed, falling back to kokoro:', (piperErr as Error)?.message);
+      throw new Error(`Indian female Piper voice unavailable: ${(piperErr as Error)?.message ?? piperErr}`, { cause: piperErr });
     }
   }
 
   const engine = await loadEngine();
-  // kokoro only knows its own voices — an unknown name (e.g. a failed piper
-  // request) falls back to hf_beta so synthesis can never throw on the name.
-  const KOKORO_FALLBACK = 'hf_beta';
-  const voice = PIPER_VOICE_NAMES.includes(requested) ? KOKORO_FALLBACK : requested;
+  const voice = requested;
   let audio: { audio: Float32Array; sampling_rate: number } | null = null;
   try {
     const { hinglishToPhonemes } = await import('./hinglishG2p');

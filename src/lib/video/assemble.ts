@@ -69,6 +69,7 @@ export function runFfmpeg(args: string[], timeoutMs = 150000): Promise<{ code: n
 import { renderMotionClip, loadSceneImages } from './motion/engine';
 import { accentFor, transitionFor, TIMING, BEAT, type TransitionKind } from './motion/stylePack';
 import { SEED_WEBSITE_URL } from '../seed';
+import { voiceSfxFilterGraph } from './audioMix';
 import type { MotionSceneSpec } from './motion/scenes';
 import { wrapWords } from './motion/draw';
 import { extractCutout } from './motion/cutout';
@@ -642,6 +643,7 @@ export async function assembleVideo(
     // photo into another product's scene when an override is missing.
     const scenePid = (blueprint.scenes[i] as { productId?: string } | undefined)?.productId;
     const sceneProduct = scenePid ? opts.resolveProduct?.(scenePid) : undefined;
+    if (scenePid && opts.resolveProduct && !sceneProduct) throw new Error(`No product for tagged scene ${i + 1}: ${scenePid}`);
     const base = sceneProduct ?? product;
     const n = Math.max(1, base.images?.length ?? 1);
     return { imgPath: await cachedImagePath(base, i % n), isPoster: false };
@@ -952,6 +954,7 @@ export async function assembleVideo(
   const voiceAbs = opts.voiceoverRelPath ? resolveDataPath(opts.voiceoverRelPath) : null;
   const musicAbs = opts.musicRelPath ? resolveDataPath(opts.musicRelPath) : null;
   const hasVoice = voiceAbs ? await fileExists(voiceAbs) : false;
+  if (voiceAbs && !hasVoice) throw new Error('Requested voiceover is missing; refusing to render a silent video');
   const hasMusic = musicAbs ? await fileExists(musicAbs) : false;
 
   const finalPath = path.join(workDir, 'final.mp4');
@@ -975,10 +978,9 @@ export async function assembleVideo(
       // Task-41j (owner: "eska volume thoda down lag raha hai. Energetic banao.
       // Jisse log sunne") — the video voice rides LOUDER (1.7 -> 1.9) behind a
       // brickwall limiter so it can never clip.
-      filters.push(`[0:a]aresample=44100,volume=1.9,alimiter=limit=0.95:level=0[vo]`);
-      filters.push(`[1:a]aresample=44100,volume=0.30[mu]`);
-      filters.push(`[mu][vo]sidechaincompress=threshold=0.06:ratio=10:attack=25:release=350[mud]`);
-      filters.push(`[vo][mud]amix=inputs=2:duration=first:dropout_transition=3[aout]`);
+      // Pad silence after speech so end-card SFX do not disappear when the
+      // voice ends; the graph also splits the sidechain key correctly.
+      filters.push(voiceSfxFilterGraph());
       mixParts.push('[aout]');
     } else if (hasVoice) {
       filters.push(`[0:a]aresample=44100,volume=1.9,alimiter=limit=0.95:level=0,apad[aout]`);
