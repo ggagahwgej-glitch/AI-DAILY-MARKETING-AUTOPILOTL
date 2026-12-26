@@ -509,6 +509,12 @@ export interface DailyPack {
    *  voiceover is (re)generated so later resume passes do NOT re-synthesize
    *  it (each re-synth ate 60-90s of the 300s budget and starved assembly). */
   voiceAudioSig?: string;
+  /** Video-only sync policy: changing it re-edits pictures without re-synthesizing an approved voice. */
+  videoSyncSig?: string;
+  /** Spoken handoff markers are valid only for this precise voice file and product selection. */
+  sectionAlignment?: { voiceRelPath: string; productIds: string[]; durationSec: number; boundaries: number[]; method: 'gemini-audio' };
+  /** Cache key for an edit plan, so a plan mentioning yesterday's products is never reused. */
+  editPlanSignature?: string;
   /** Task-41l: when today's selection was last re-picked (ISO time) — the
    *  fresh-product promptness rule may unlock the lock AT MOST ONCE per day;
    *  more than one re-pick and two product sets keep flip-flopping (each

@@ -34,7 +34,9 @@ import type {
 import { assembleVideo, cachedImagePath } from './video/assemble';
 import { generateHookScript, hasOrderedProductBlocks, type HookScript } from './video/hookScript';
 import { generateEditPlan, mergeSfx, type EditPlan } from './video/editDirector';
-import { segmentTimeline, sceneScriptEdits, scriptCues, shapeVoiceToScript, mixCheck, videoSeed, type ScriptLine } from './video/scriptSync';
+import { sceneScriptEdits, scriptCues, shapeVoiceToScript, mixCheck, videoSeed, type ScriptLine } from './video/scriptSync';
+import { locateSpokenHandoffs, sectionTimeline, type TaggedLine } from './video/sectionSync';
+import { geminiKeyPool } from './providers/text';
 import { executeWithFallback } from './providers/manager';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -429,7 +431,7 @@ async function hookForPack(
 }
 
 async function planForPack(
-  pack: { editPlan?: DailyPack['editPlan'] } | null | undefined,
+  pack: Pick<DailyPack, 'editPlan' | 'editPlanSignature'> | null | undefined,
   hook: HookScript,
   blueprint: VideoBlueprint,
   products: Product[],
@@ -445,10 +447,13 @@ async function planForPack(
   // Task-41k: same rule as hookForPack — the plan follows the script; a
   // stale plan for old products must regenerate, otherwise reuse keeps the
   // scene cache keys stable.
-  if (pack?.editPlan?.scenes?.length && !planStale) return pack.editPlan as EditPlan;
+  const planSignature = hashId(`${hook.full}|${products.map((p) => p.id).join('|')}|${blueprint.scenes.map((s) => `${s.productId}:${s.durationSec}:${s.textOverlay}`).join('|')}`);
+  if (pack?.editPlan?.scenes?.length === blueprint.scenes.length && !planStale &&
+      pack?.editPlanSignature === planSignature) return pack.editPlan as EditPlan;
   const plan = await generateEditPlan(hook.full, blueprint.scenes, products, seed);
   await persistPack((p) => {
     p.editPlan = plan;
+    p.editPlanSignature = planSignature;
   }, date);
   await log('pack', `Edit Director AI (${plan.source}): ${plan.scenes.length} scene directions + ${plan.sfx.length} SFX cues (no music — owner policy)`, 'success');
   return plan;
@@ -698,7 +703,6 @@ async function generatePackInner(
   // switching to the owner's rejected Kokoro accent.
   let voiceRel: string | null = pack?.voiceoverRelPath ?? null;
   let shapedVoiceDur = pack?.voiceDurSec ?? 0; // survives to step 4 (video follows the voice)
-  let shapedTimeline: { start: number; end: number }[] = (pack?.scriptTimeline ?? [] as { start: number; end: number }[]);
   // COLD-LAMBDA RESTORE (Task-30 stall fix): the shaped voice lives in
   // Supabase — pull it instead of re-synthesizing on every resume pass. A
   // fresh TTS + shaping ate the WHOLE 300s pass budget each time, so the
@@ -786,7 +790,6 @@ async function generatePackInner(
       voiceDur = shaped.durationSec;
       shapedVoiceDur = voiceDur;
       timeline = shaped.timing.map((t) => ({ start: t.start, end: t.end }));
-      shapedTimeline = timeline;
       // UNIQUE filename per generation (fixed names served stale audio across
       // rebuilds — one of the silent-video root causes).
       const fileName = `pack-${date}-${Date.now().toString(36)}-voice.mp3`;
@@ -832,25 +835,35 @@ async function generatePackInner(
   // A video that predates the current audio policy (e.g. the old music-era
   // build) is STALE even if the file exists — rebuild it, same selection.
   const staleAudio = (pack?.audioSig ?? '') !== AUDIO_SIG;
-  if (force || rePicked || staleAudio || !videoRel || !(await fileExists(absOf(videoRel)))) {
+  const staleSync = (pack?.videoSyncSig ?? '') !== VIDEO_SYNC_SIG;
+  if (force || rePicked || staleAudio || staleSync || !videoRel || !(await fileExists(absOf(videoRel)))) {
     await persistPack((p) => {
       p.progress = `Combined video bana rahe hain (${products.length} products, 9:16 short)…`;
     }, date);
     try {
-      // Task-31: "Video 59 second me hi sahi tha" — target ~58s total. The
-      // voice is FAST and complete; the video follows it (band 52–65s).
+      // Video follows the actual voice duration; do not cap its final CTA.
       const hook = await hookForPack(pack, products, db0.website.name || 'our store', date, force);
       const voiceDurStep4 = shapedVoiceDur || pack?.voiceDurSec || 0;
-      const totalSec = Math.max(48, voiceDurStep4 > 1 ? voiceDurStep4 + 3.22 : 58); // Never cap length and clip the last spoken words.
       const segs4 = (hook.segments ?? []) as ScriptLine[];
-      const sTiming =
-        shapedTimeline.length === segs4.length && segs4.length >= 4
-          ? shapedTimeline
-          : segs4.length >= 4
-            ? segmentTimeline(segs4, voiceDurStep4 > 1 ? voiceDurStep4 : totalSec - 3.22)
-            : [];
-      // SYNC: scenes come from the REAL voice timeline — the video shows exactly
-      // what the voice is saying ("voice me 3 bola, video me 2 aur" = impossible).
+      if (!voiceRel || voiceDurStep4 < 4) throw new Error('Voice file/duration missing for sync');
+      // Text-length timings (even if line counts match) are NOT word alignment:
+      // they previously showed the outro while product 3 was still speaking.
+      // Locate the audible start of each product and CTA on the EXISTING MP3.
+      // No re-synthesis, tempo change, or cut to the owner's approved voice.
+      const cached = pack?.sectionAlignment;
+      const reuse = cached?.voiceRelPath === voiceRel &&
+        cached.productIds.join('|') === products.map((p) => p.id).join('|') &&
+        Math.abs(cached.durationSec - voiceDurStep4) < 0.3;
+      const boundaries = reuse
+        ? cached.boundaries
+        : await locateSpokenHandoffs(await fs.readFile(absOf(voiceRel)), products.map((p) => p.name), voiceDurStep4, await geminiKeyPool());
+      const sTiming = sectionTimeline(segs4 as TaggedLine[], products.length, voiceDurStep4, boundaries);
+      if (!reuse) {
+        await persistPack((p) => {
+          p.sectionAlignment = { voiceRelPath: voiceRel!, productIds: products.map((x) => x.id), durationSec: voiceDurStep4, boundaries, method: 'gemini-audio' };
+        }, date);
+      }
+      await log('pack', `Voice-aligned handoffs: ${boundaries.map((t) => t.toFixed(2)).join('s, ')}s (approved voice unchanged)`, 'success');
       const blueprint = buildPackBlueprint(products, db0.website.name || 'our store', segs4, sTiming);
       // Scene rounding/transition trims can shorten the video by fractions of
       // a second. Give the closing scene enough room to finish the final CTA.
@@ -972,6 +985,7 @@ async function generatePackInner(
             ),
         cameraOverrides: sEdits.length ? sEdits.map((e) => e.camera) : null,
         outDir: `pack-${date}`,
+        finalName: `final-${hashId(`${VIDEO_SYNC_SIG}|${voiceRel}|${products.map((p) => p.id).join('|')}|${boundaries.join('|')}`).slice(0, 12)}.mp4`,
         voiceoverRelPath: voiceRel,
         musicRelPath: musicRel,
         subtitles: db0.settings.video.subtitles,
@@ -996,6 +1010,8 @@ async function generatePackInner(
         p.videoRelPath = videoRel;
         p.videoDurationSec = videoDur;
         p.audioSig = AUDIO_SIG;
+        p.videoSyncSig = VIDEO_SYNC_SIG;
+        p.scriptTimeline = sTiming.map((t) => ({ start: t.start, end: t.end }));
         // (Caption credits removed with captions — with music gone there is no
         // end-card credit line either; see the OWNER POLICY note above.)
       }, date);
@@ -1089,7 +1105,8 @@ export async function getDailyPack(date = todayStr()): Promise<DailyPack | null>
  * carries an older signature is stale and rebuilds automatically (same
  * product selection) on the next trigger.
  */
-export const AUDIO_SIG = 'slot-v14-all-voices-uncut-audio-gated'; // New continuous-take/mux policy: re-synthesize voice and re-render video.
+export const AUDIO_SIG = 'slot-v14-all-voices-uncut-audio-gated'; // Preserve the approved voice take.
+export const VIDEO_SYNC_SIG = 'audio-handoff-v1'; // Re-edit visuals only, never re-synthesize voice for a sync policy change.
 
 export async function ensureDailyPack(opts: { force?: boolean; date?: string } = {}): Promise<DailyPack> {
   const date = opts.date ?? todayStr();
@@ -1122,7 +1139,8 @@ export async function ensureDailyPack(opts: { force?: boolean; date?: string } =
       return existing;
     }
 
-    if (existing && existing.status === 'ready' && !opts.force && (existing.audioSig ?? '') === AUDIO_SIG) {
+    if (existing && existing.status === 'ready' && !opts.force &&
+        (existing.audioSig ?? '') === AUDIO_SIG && (existing.videoSyncSig ?? '') === VIDEO_SYNC_SIG) {
       // Complete = today's selection + the video on disk + no brand-new store
       // product left out (a fresh product unlocks an automatic re-pick) + the
       // video built under the current audio policy.

@@ -572,6 +572,8 @@ const XF = 0.5; // cross-fade seconds
 
 interface AssembleOptions {
   outDir: string;
+  /** Content-addressed final name avoids serving a stale CDN-cached video. */
+  finalName?: string;
   voiceoverRelPath?: string | null;
   musicRelPath?: string | null;
   subtitles?: boolean;
@@ -957,7 +959,9 @@ export async function assembleVideo(
   if (voiceAbs && !hasVoice) throw new Error('Requested voiceover is missing; refusing to render a silent video');
   const hasMusic = musicAbs ? await fileExists(musicAbs) : false;
 
-  const finalPath = path.join(workDir, 'final.mp4');
+  const finalName = opts.finalName ?? 'final.mp4';
+  if (!/^final(?:-[a-f0-9]{8,32})?\.mp4$/.test(finalName)) throw new Error('Invalid final filename');
+  const finalPath = path.join(workDir, finalName);
   // Real assembled length = exact scene beats + the CTA end card.
   const totalSec = blueprint.scenes.reduce((s, sc) => s + Math.max(0.5, sc.durationSec), 0) + endDur;
   const fadeStart = Math.max(0, totalSec - 0.3); // tiny tail fade — the beat must stay on-grid for loops
@@ -1058,7 +1062,7 @@ export async function assembleVideo(
 
   return {
     videoPath: finalPath,
-    relPath: path.join('videos', opts.outDir, 'final.mp4'),
+    relPath: path.join('videos', opts.outDir, finalName),
     durationSec: Math.round(durationSec * 10) / 10,
     sizeBytes: stat.size,
     log: logLines,
