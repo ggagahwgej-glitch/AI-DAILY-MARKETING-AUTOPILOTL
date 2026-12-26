@@ -29,6 +29,7 @@ interface Pack {
   pdfRelPath: string | null;
   videoDurationSec: number | null;
   sectionAlignment?: { boundaries: number[]; method: string };
+  sectionAlignmentFailure?: { syncSig: string; message: string };
   videoSyncSig?: string;
   errors: string[];
   progress?: string | null;
@@ -251,9 +252,9 @@ export default function PackPage() {
       {pack?.status === 'failed' && (
         <div className="card border-red-400/40 bg-red-400/10 px-4 py-3 text-sm text-white">
           {pack.errors[pack.errors.length - 1] || 'Pack generate nahi ho paya.'} —{' '}
-          <button className="underline" onClick={() => void ensure(true)}>
-            dobara try karein
-          </button>{' '}
+          {pack.sectionAlignmentFailure?.syncSig !== 'audio-handoff-v2' && (
+            <button className="underline" onClick={() => void ensure(false)}>AI se phir try karein</button>
+          )}{' '}
           {pack.errors.some((e) => e.includes('Could not align product handoffs'))
             ? '(automatic retry band — neeche voice sunke start points set kar sakte hain)'
             : '(auto-retry bhi chal raha hai)'}
