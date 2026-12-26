@@ -1036,6 +1036,15 @@ async function generatePackInner(
         await readDataFile(musicRel);
         await persistDataFile(musicRel);
       }
+      // PREVIEW FALLBACK scope (same opt-in flag as the eSpeak voice): the
+      // legacy ffmpeg bundled in sandboxes auto-divides amix(voice+SFX) by
+      // two, pushing peaks under the mix gate (-9dB measured) even though
+      // the voice file itself peaks at -1.2dB. Dropping the SFX bed in
+      // preview mode uses the voice-only limiter graph (peak ≈ full scale).
+      // Production (flag unset) keeps SFX exactly as today.
+      if (process.env.MIA_ALLOW_ESPEAK_FALLBACK === '1' && musicRel) {
+        musicRel = null;
+      }
       const res = await assembleVideo(products[0], blueprint, db0.website, {
         // SCRIPT-DRIVEN cuts: the beat of the line being spoken at each scene
         // picks the transition + camera move ("tagada" edit). The director's

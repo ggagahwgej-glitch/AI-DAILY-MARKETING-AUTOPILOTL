@@ -567,6 +567,8 @@ export function misakiEn(ipa: string): string {
 interface G2pDeps {
   espeakHi: (devanagari: string) => string; // espeak 'hi' → IPA
   espeakEn: (english: string) => string; // espeak 'en-us' → IPA
+  /** Direct espeak-ng waveform synth → s16 samples @22050Hz (preview fallback). */
+  synthesize: (text: string, lang: 'hi' | 'en-us') => Int16Array;
 }
 
 let deps: G2pDeps | null = null;
@@ -642,7 +644,11 @@ async function loadDeps(): Promise<G2pDeps> {
     eSpeakNGWorker: new () => {
       set_voice: (name: string, lang: string) => void;
       synthesize_ipa: (text: string) => { code: number; ipa: string };
+      synth_: (text: string, callbackPtr: number) => void;
     };
+    addFunction: (fn: (...args: never[]) => number) => number;
+    removeFunction: (ptr: number) => void;
+    HEAP16: Int16Array;
   };
   const worker = new Module.eSpeakNGWorker();
   const espeakHi = (text: string): string => {
@@ -657,8 +663,45 @@ async function loadDeps(): Promise<G2pDeps> {
     if (r.code !== 0) throw new Error(`espeak en failed (${r.code})`);
     return r.ipa;
   };
-  deps = { espeakHi, espeakEn };
+  // Direct waveform synth via synth_ (synchronous). NOTE the callback must
+  // return 0 = espeakCB_CONTINUE — echogarden's own synthesize() wrapper
+  // inverts this convention, which silently truncates audio after the first
+  // buffer; calling synth_ directly with a persistent pointer avoids that.
+  const synthesize = (text: string, lang: 'hi' | 'en-us'): Int16Array => {
+    worker.set_voice('', lang);
+    const chunks: Int16Array[] = [];
+    let total = 0;
+    const ptr = Module.addFunction(((audioPtr: number, length: number) => {
+      const base = audioPtr >> 1;
+      const slice = Module.HEAP16.slice(base, base + length);
+      chunks.push(slice);
+      total += slice.length;
+      return 0;
+    }) as never);
+    try {
+      worker.synth_(text, ptr);
+    } finally {
+      Module.removeFunction(ptr);
+    }
+    const out = new Int16Array(total);
+    let off = 0;
+    for (const c of chunks) { out.set(c, off); off += c.length; }
+    return out;
+  };
+  deps = { espeakHi, espeakEn, synthesize };
   return deps;
+}
+
+/**
+ * Speak text with eSpeak-NG's built-in voice (22050 Hz s16). PREVIEW FALLBACK
+ * ONLY — used when the neural model files cannot be fetched (sandboxed
+ * environments with model-host egress blocked). Production publishing uses
+ * MIA DESI (Piper priyamvada); callers must gate this behind an explicit
+ * opt-in so a model outage never silently changes the publishing voice.
+ */
+export async function synthesizeEspeak(text: string, lang: 'hi' | 'en-us' = 'hi'): Promise<Int16Array> {
+  const d = await loadDeps();
+  return d.synthesize(text, lang);
 }
 
 /**
