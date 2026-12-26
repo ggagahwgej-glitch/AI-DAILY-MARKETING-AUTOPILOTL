@@ -27,6 +27,8 @@ interface Pack {
   voiceoverRelPath: string | null;
   pdfRelPath: string | null;
   videoDurationSec: number | null;
+  sectionAlignment?: { boundaries: number[]; method: string };
+  videoSyncSig?: string;
   errors: string[];
   progress?: string | null;
   heartbeatAt?: string | null;
@@ -233,7 +235,7 @@ export default function PackPage() {
                 <span className="text-3xl">🎬</span>
                 <span className="font-semibold">Download Video</span>
                 <span className="text-xs opacity-80">
-                  {pack.videoDurationSec ?? '?'}s · 9:16 short — YouTube/IG/FB ready
+                  {pack.videoDurationSec ?? '?'}s · 9:16 short — pehle voice/product sync review karein
                   {pack.voiceoverRelPath ? ' · voiceover' : ''}
                 </span>
               </a>
@@ -250,6 +252,21 @@ export default function PackPage() {
               <span className="text-xs opacity-80">Facebook + Instagram — neeche ready hain 👇</span>
             </div>
           </div>
+
+          {ready && pack.videoRelPath && (
+            <Card title="🎬 Voice + product sync review" subtitle="Pehle poora dekhiye/suniye. Approval ke bina YouTube par upload nahi hoga.">
+              <video controls playsInline preload="metadata" className="mx-auto max-h-[65vh] w-full max-w-sm rounded-xl bg-black" src={file('video', '&inline=1')} />
+              {pack.sectionAlignment?.boundaries?.length ? (
+                <p className="muted mt-3 text-xs">
+                  Awaaz ke hisaab se cuts: {pack.sectionAlignment.boundaries.map((t, i) =>
+                    `${i < pack.items.length ? `Product ${i + 1}` : 'Closing CTA'} ${t.toFixed(1)}s`).join(' · ')}.
+                  AI ne timings nikali hain; final approval aapki listening review se hi hoga.
+                </p>
+              ) : (
+                <p className="muted mt-3 text-xs">Purana video: spoken handoffs verify nahi hue. Publish na karein.</p>
+              )}
+            </Card>
+          )}
 
           {/* Task-42: per-video captions + #hashtags — one set for Facebook,
               one for Instagram. The Download ZIP was removed on request. */}
