@@ -76,6 +76,14 @@ export interface PromotionContentState {
   videoProvider: string | null;
   voiceoverGenerated: boolean;
   voiceoverFile: string | null;
+  /**
+   * Per-scene voice line files (data-relative) + the scene index each line
+   * belongs to (scenes.length = end card). When present, assembly is
+   * voice-synced: scene durations are rebuilt from the measured line
+   * durations. Null/absent = legacy single-file voiceover (rescaled fit).
+   */
+  voiceoverSegmentFiles?: string[] | null;
+  voiceoverSegmentScenes?: number[] | null;
   voiceProvider: string | null;
   finalVideoAssembled: boolean;
   finalVideoFile: string | null;
@@ -396,6 +404,13 @@ export interface VideoScene {
   priceText?: string;
   /** A short verbatim highlight line for the overlay. */
   highlightText?: string;
+  /**
+   * The exact line spoken over THIS scene (voice-synced timing). When set,
+   * the voiceover is synthesized per-line for this scene, its real duration
+   * is measured, and the scene is rendered exactly that long — picture and
+   * voice can never drift apart. Absent = silent scene (blueprint duration).
+   */
+  voiceText?: string;
 }
 
 export interface VideoBlueprint {
@@ -406,6 +421,8 @@ export interface VideoBlueprint {
   aspect: '9:16';
   resolution: '1080x1920';
   voiceoverScript: string;
+  /** Line spoken over the assembler's CTA end card (after the last scene). */
+  endCardVoiceText?: string;
   scenes: VideoScene[];
   createdAt: string;
 }
@@ -431,6 +448,8 @@ export interface DailyPack {
   items: PackItem[];
   videoRelPath: string | null;
   voiceoverRelPath: string | null;
+  /** Per-scene voice lines for the combined pack video (data-relative). */
+  voiceSegmentRelPaths?: string[] | null;
   pdfRelPath: string | null;
   videoDurationSec: number | null;
   createdAt: string;

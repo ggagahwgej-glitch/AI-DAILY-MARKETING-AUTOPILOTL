@@ -97,3 +97,56 @@ export const ttsmaker: { info: ProviderInfo; run: (text: string, s: VoiceSetting
 export function voiceStyleDescription(settings: VoiceSettings): string {
   return `${styleHint(settings.voiceStyle)} — ${langTag(settings.language)}`;
 }
+
+/**
+ * Synthesize ONE voice per scene line (voice-driven sync).
+ *
+ * The whole provider chain must succeed for ALL lines before any audio is
+ * accepted — a provider that dies mid-script falls through to the next one
+ * for the entire set, so one video never mixes two voices. Lines run with
+ * small concurrency (TTS calls are independent) and keep their order.
+ */
+export interface VoiceLinesOutput {
+  segments: Buffer[];
+  provider: string;
+  ext: string;
+  note: string;
+  attempts: { provider: string; ok: boolean; message: string }[];
+}
+
+async function mapConcurrent<T, R>(items: T[], limit: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i], i);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+
+export async function synthVoiceLines(
+  lines: string[],
+  settings: VoiceSettings,
+): Promise<VoiceLinesOutput | null> {
+  const chain = [streamElements, ttsmaker];
+  const attempts: VoiceLinesOutput['attempts'] = [];
+  for (const p of chain) {
+    try {
+      const results = await mapConcurrent(lines, 3, (line) => p.run(line, settings));
+      attempts.push({ provider: p.info.name, ok: true, message: `${lines.length} scene lines synthesized` });
+      return {
+        segments: results.map((r) => r.audio),
+        provider: p.info.name,
+        ext: results[0]?.ext || 'mp3',
+        note: `${p.info.name} — per-scene voice lines (${lines.length})`,
+        attempts,
+      };
+    } catch (err) {
+      attempts.push({ provider: p.info.name, ok: false, message: (err as Error).message.slice(0, 160) });
+    }
+  }
+  return null;
+}

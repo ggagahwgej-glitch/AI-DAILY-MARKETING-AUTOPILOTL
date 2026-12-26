@@ -36,6 +36,8 @@ export async function videoProducerRun(input: {
   /** name of the output folder under data/videos */
   outDir: string;
   voiceoverRelPath?: string | null;
+  /** Per-scene voice lines (voice-driven sync) — takes precedence over the single file. */
+  voiceSegments?: Array<{ absPath: string; sceneIndex: number }>;
   /** Absolute paths of designed posters — used as video scenes (poster-to-video) */
   posterAbsPaths?: string[];
   promotionId: string;
@@ -53,6 +55,7 @@ export async function videoProducerRun(input: {
     const res = await assembleVideo(product, blueprint, website, {
       outDir,
       voiceoverRelPath: input.voiceoverRelPath ?? null,
+      voiceSegments: input.voiceSegments,
       musicRelPath: settings.backgroundMusic ? settings.musicFile : null,
       subtitles: settings.subtitles,
       sourceMode: settings.sourceMode ?? 'mixed',

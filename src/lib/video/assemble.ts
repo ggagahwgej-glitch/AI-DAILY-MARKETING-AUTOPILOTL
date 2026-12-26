@@ -63,11 +63,33 @@ export function runFfmpeg(args: string[], timeoutMs = 150000): Promise<{ code: n
   });
 }
 
+/**
+ * Real duration (seconds) of an audio/video file, parsed from `ffmpeg -i`
+ * stderr (ffmpeg-static ships no ffprobe). This measurement is what makes
+ * voice-driven sync possible: scene lengths are built from the voice's
+ * ACTUAL spoken lengths, never from guessed shares.
+ */
+export async function probeDurationSec(absPath: string): Promise<number | null> {
+  try {
+    const res = await runFfmpeg(['-i', absPath], 30000);
+    return parseFfmpegDuration(res.stderr);
+  } catch {
+    return null;
+  }
+}
+
 // ── PRO MOTION ENGINE (v2) — canvas frame renderer with real motion design ──
 // (kinetic type, whip/zoomPunch/slideUp/glitch transitions, camera presets).
 // The legacy ffmpeg filter-chain path below stays as the graceful fallback.
 import { renderMotionClip, loadSceneImages } from './motion/engine';
 import { accentFor, transitionFor, TIMING, BEAT } from './motion/stylePack';
+import {
+  planVoiceSync,
+  planRescaledSingleVoice,
+  parseFfmpegDuration,
+  SYNC_FPS,
+  type VoiceSyncPlan,
+} from './voiceSync';
 import { SEED_WEBSITE_URL } from '../seed';
 import type { MotionSceneSpec } from './motion/scenes';
 import { wrapWords } from './motion/draw';
@@ -483,6 +505,14 @@ const XF = 0.5; // cross-fade seconds
 interface AssembleOptions {
   outDir: string;
   voiceoverRelPath?: string | null;
+  /**
+   * Per-scene voice lines (voice-driven sync): each entry is one spoken line
+   * with its measured-at-assembly duration; sceneIndex == scenes.length
+   * targets the CTA end card. When present, scene durations are REBUILT
+   * from these lines (see voiceSync.ts) and each line is placed at its
+   * scene's speech start — picture and voice locked by construction.
+   */
+  voiceSegments?: Array<{ absPath: string; sceneIndex: number }>;
   musicRelPath?: string | null;
   subtitles?: boolean;
   /** Scene sources: real product images, designed posters (poster-to-video), or both */
@@ -507,6 +537,13 @@ export interface AssembleResult {
   durationSec: number;
   sizeBytes: number;
   log: string[];
+  /** Voice-sync outcome: how the final timeline was timed. */
+  voiceSyncMode: VoiceSyncPlan['mode'];
+  /** Effective per-scene durations actually rendered (voice-driven). */
+  sceneDurationsSec: number[];
+  endCardDurationSec: number;
+  /** The exact plan used — callers (pack music/SFX) plan with the same inputs. */
+  syncPlan: VoiceSyncPlan;
 }
 
 export async function assembleVideo(
@@ -521,6 +558,54 @@ export async function assembleVideo(
   const font = await resolveFont();
   const ffmpeg = await resolveFfmpeg();
   logLines.push(`ffmpeg: ${ffmpeg}`);
+
+  // ── VOICE-DRIVEN TIMELINE (sync fix) ───────────────────────────────────────
+  // The voice decides how long each picture stays on screen — never the
+  // other way round. Per-line segments (preferred) are measured and planned
+  // exactly; a legacy single-file voiceover rescales the blueprint
+  // proportionally so it fits instead of being truncated by -shortest.
+  const END_CARD_FALLBACK_SEC = 3.22;
+  const fallbackDurations = blueprint.scenes.map((s) => Math.max(0.5, s.durationSec));
+  const resolvedSegments: Array<{ absPath: string; sceneIndex: number; durationSec: number }> = [];
+  for (const seg of opts.voiceSegments ?? []) {
+    if (!seg?.absPath || !(await fileExists(seg.absPath))) continue;
+    const d = await probeDurationSec(seg.absPath);
+    if (d && d > 0) resolvedSegments.push({ absPath: seg.absPath, sceneIndex: seg.sceneIndex, durationSec: d });
+    else logLines.push(`voice-sync: segment for scene ${seg.sceneIndex} unmeasurable — skipped`);
+  }
+  let syncPlan: VoiceSyncPlan;
+  if (resolvedSegments.length > 0) {
+    syncPlan = planVoiceSync({
+      fallbackDurations,
+      endCardFallbackSec: END_CARD_FALLBACK_SEC,
+      segments: resolvedSegments,
+    });
+    logLines.push(
+      `voice-sync PER-LINE: ${resolvedSegments.length} line(s) measured — ` +
+        syncPlan.segments.map((s) => `scene ${s.sceneIndex + 1} @${s.startSec.toFixed(2)}s (${s.durationSec.toFixed(2)}s)`).join(', '),
+    );
+  } else {
+    const legacyVoiceAbs = opts.voiceoverRelPath ? path.join(VIDEO_DIR, opts.voiceoverRelPath) : null;
+    const legacyDur = legacyVoiceAbs && (await fileExists(legacyVoiceAbs)) ? await probeDurationSec(legacyVoiceAbs) : null;
+    if (legacyDur && legacyDur > 0) {
+      syncPlan = planRescaledSingleVoice({
+        fallbackDurations,
+        endCardFallbackSec: END_CARD_FALLBACK_SEC,
+        voiceDurationSec: legacyDur,
+      });
+      logLines.push(
+        `voice-sync RESCALED (single-file voice ${legacyDur.toFixed(1)}s): scene durations ×${syncPlan.scaleFactor.toFixed(2)} so picture length follows the voice`,
+      );
+    } else {
+      syncPlan = planVoiceSync({ fallbackDurations, endCardFallbackSec: END_CARD_FALLBACK_SEC, segments: [] });
+      logLines.push('voice-sync FIXED: no voiceover — blueprint durations used as-is');
+    }
+  }
+  const effectiveDurations = syncPlan.scenes.map((s) => s.durationSec);
+  const sceneStarts = syncPlan.scenes.map((s) => s.startSec);
+  logLines.push(
+    `timeline: scenes [${effectiveDurations.map((d) => d.toFixed(2)).join(', ')}] + endcard ${syncPlan.endCard.durationSec.toFixed(2)}s = ${syncPlan.totalSec.toFixed(2)}s`,
+  );
 
   // ── Scene clips ────────────────────────────────────────────────────────────
   // Scene image sources: real product photos and/or the designed posters
@@ -551,11 +636,11 @@ export async function assembleVideo(
 
   const sceneFiles: string[] = [];
   const specChain: MotionSceneSpec[] = [];
-  let motionClock = 0;
   for (let i = 0; i < blueprint.scenes.length; i++) {
     const scene = blueprint.scenes[i];
-    // Exact beat-synced length (scene durations are whole beats of the music).
-    const dur = Math.max(0.5, scene.durationSec);
+    // Voice-driven length: the picture stays up exactly as long as its
+    // spoken line (plus transition offset + tail pad) — snapped to frames.
+    const dur = effectiveDurations[i] ?? Math.max(0.5, scene.durationSec);
     let { imgPath, isPoster } = await sceneSource(i);
     const isTitleCard = Boolean((scene as { titleCard?: boolean }).titleCard);
     if (isTitleCard) {
@@ -568,7 +653,7 @@ export async function assembleVideo(
     // storage): a killed lambda resumes from finished scenes instead of
     // re-rendering everything — this is what keeps the 300s budget safe.
     const clipKey = hashId(
-      `motion-v3|${scene.textOverlay ?? ''}|${(scene as { highlightText?: string }).highlightText ?? ''}|${(scene as { priceText?: string }).priceText ?? ''}|${dur}|${isTitleCard}|${path.basename(imgPath ?? 'none')}|${imgPath !== null && i % 5 === 3}`,
+      `motion-v4sync|${scene.textOverlay ?? ''}|${(scene as { highlightText?: string }).highlightText ?? ''}|${(scene as { priceText?: string }).priceText ?? ''}|${dur}|${Math.round((sceneStarts[i] ?? 0) * SYNC_FPS)}|${isTitleCard}|${path.basename(imgPath ?? 'none')}|${imgPath !== null && i % 5 === 3}`,
     ).slice(0, 10);
     const clipRel = `videos/${opts.outDir}/sc_${String(i).padStart(2, '0')}_${clipKey}.mp4`;
     const sceneOut = path.join(VIDEO_DIR, ...clipRel.split('/'));
@@ -622,9 +707,8 @@ export async function assembleVideo(
           camera: camFor(productIdx, kind === 'productB'),
           accent: accentFor(kind === 'hook' || kind === 'loop' ? 0 : productIdx),
           brand: config.name || 'Machiavelli',
-          clock: motionClock,
+          clock: sceneStarts[i] ?? 0,
         };
-        motionClock += dur;
         const prev = specChain.length > 0 ? specChain[specChain.length - 1] : null;
         specChain.push(spec);
         await renderMotionClip({
@@ -748,7 +832,7 @@ export async function assembleVideo(
   }
 
   // ── End card scene ─────────────────────────────────────────────────────────
-  const endDur = 3.22; // loop-bridge 2 beats + 2.15s CTA hold — keep in sync with dailyPack's END_CARD_SEC
+  const endDur = syncPlan.endCard.durationSec; // voice-driven (CTA line) or 3.22s fallback
   const endOut = path.join(workDir, 'scene_end.mp4');
   let endcardDone = false;
   if (process.env.MOTION_ENGINE !== '0') {
@@ -764,7 +848,7 @@ export async function assembleVideo(
         images: [],
         accent: accentFor(0),
         brand: config.name || 'Machiavelli',
-        clock: motionClock,
+        clock: syncPlan.endCard.startSec,
       };
       const prev = specChain.length > 0 ? specChain[specChain.length - 1] : null;
       specChain.push(endSpec);
@@ -829,33 +913,117 @@ export async function assembleVideo(
   if (concatRes.code !== 0) throw new Error(`FFmpeg concat failed: ${concatRes.stderr.slice(-400)}`);
   logLines.push(`concatenated ${sceneFiles.length} clips`);
 
+  // ── Concat drift guard ─────────────────────────────────────────────────────
+  // Stream-copy concat can inherit per-clip timestamp offsets, which surface
+  // as "picture came early/late" on later scenes. Verify the joined length
+  // against the frame-exact plan; on drift, re-encode once with CFR
+  // timestamps reset so every cut lands on its planned frame.
+  let silentUsable = silent;
+  const expectedSec = syncPlan.totalSec;
+  const joinedSec = await probeDurationSec(silent);
+  if (joinedSec && Math.abs(joinedSec - expectedSec) > 0.2) {
+    logLines.push(`concat drift detected: expected ${expectedSec.toFixed(2)}s, joined ${joinedSec.toFixed(2)}s — normalizing timestamps (CFR re-encode)`);
+    const fixed = path.join(workDir, 'silent_fixed.mp4');
+    const fixRes = await runFfmpeg([
+      '-y', '-i', silent,
+      '-vf', `setpts=PTS-STARTPTS,fps=${FPS},format=yuv420p`,
+      '-r', String(FPS),
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '26', '-an',
+      fixed,
+    ]);
+    if (fixRes.code === 0) {
+      silentUsable = fixed;
+      const fixedSec = await probeDurationSec(fixed);
+      logLines.push(`concat normalized: ${fixedSec?.toFixed(2) ?? '?'}s`);
+    } else {
+      logLines.push(`concat normalization failed (keeping stream-copy): ${fixRes.stderr.slice(-200)}`);
+    }
+  } else if (joinedSec) {
+    logLines.push(`concat check OK: ${joinedSec.toFixed(2)}s vs planned ${expectedSec.toFixed(2)}s`);
+  }
+
+  // ── Synced voice track (per-line placement) ────────────────────────────────
+  // Each measured line is delayed to its scene's speech-start and all lines
+  // are summed into ONE voice track whose timeline IS the plan. The final
+  // mix then treats it like any voice file at t=0 — sample-exact alignment.
+  let syncedVoiceAbs: string | null = null;
+  if (syncPlan.mode === 'per-line' && syncPlan.segments.length > 0) {
+    const bySceneQueue = new Map<number, string[]>();
+    for (const seg of resolvedSegments) {
+      const q = bySceneQueue.get(seg.sceneIndex) ?? [];
+      q.push(seg.absPath);
+      bySceneQueue.set(seg.sceneIndex, q);
+    }
+    const ordered: Array<{ absPath: string; startSec: number }> = [];
+    for (const planned of syncPlan.segments) {
+      const absPath = bySceneQueue.get(planned.sceneIndex)?.shift();
+      if (absPath) ordered.push({ absPath, startSec: planned.startSec });
+    }
+    if (ordered.length === syncPlan.segments.length) {
+      const syncedOut = path.join(workDir, 'voice_synced.wav');
+      const buildFilter = (withNormalize: boolean) => {
+        const parts = ordered.map((o, k) => `[${k}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,adelay=${Math.round(o.startSec * 1000)}|${Math.round(o.startSec * 1000)}[v${k}]`);
+        const labels = ordered.map((_, k) => `[v${k}]`).join('');
+        const amix = withNormalize
+          ? `${labels}amix=inputs=${ordered.length}:duration=longest:normalize=0:dropout_transition=0[vo]`
+          : `${labels}amix=inputs=${ordered.length}:duration=longest:dropout_transition=0,volume=${ordered.length}[vo]`;
+        return [...parts, amix].join(';');
+      };
+      const buildArgs = (withNormalize: boolean): string[] => [
+        '-y',
+        ...ordered.flatMap((o) => ['-i', o.absPath]),
+        '-filter_complex', buildFilter(withNormalize),
+        '-map', '[vo]', '-ac', '2', '-ar', '44100', '-c:a', 'pcm_s16le',
+        syncedOut,
+      ];
+      let built = await runFfmpeg(buildArgs(true));
+      if (built.code !== 0) {
+        // Older ffmpeg without amix normalize=0 — compensate its 1/N mix gain.
+        logLines.push('voice-sync build retry without normalize=0 (older ffmpeg)');
+        built = await runFfmpeg(buildArgs(false));
+      }
+      if (built.code === 0 && (await fileExists(syncedOut))) {
+        syncedVoiceAbs = syncedOut;
+        logLines.push(`voice-sync track built: ${ordered.length} line(s) placed at planned starts`);
+      } else {
+        logLines.push(`voice-sync track build FAILED: ${built.stderr.slice(-300)} — falling back to single voice file if present`);
+      }
+    }
+  }
+
   // ── Audio mix + optional burned subtitles ──────────────────────────────────
-  const voiceAbs = opts.voiceoverRelPath ? path.join(VIDEO_DIR, opts.voiceoverRelPath) : null;
+  const legacyVoiceAbs = opts.voiceoverRelPath ? path.join(VIDEO_DIR, opts.voiceoverRelPath) : null;
+  const voiceAbs = syncedVoiceAbs ?? legacyVoiceAbs;
+  const voiceIsSynced = syncedVoiceAbs !== null;
   const musicAbs = opts.musicRelPath ? path.join(process.cwd(), 'data', opts.musicRelPath) : null;
   const hasVoice = voiceAbs ? await fileExists(voiceAbs) : false;
   const hasMusic = musicAbs ? await fileExists(musicAbs) : false;
 
   const finalPath = path.join(workDir, 'final.mp4');
-  const args: string[] = ['-y', '-i', silent];
+  const args: string[] = ['-y', '-i', silentUsable];
   if (hasVoice) args.push('-i', voiceAbs!);
   if (hasMusic) args.push('-i', musicAbs!);
 
   const filters: string[] = [];
   const mixParts: string[] = [];
-  // Real assembled length = exact scene beats + the CTA end card.
-  const totalSec = blueprint.scenes.reduce((s, sc) => s + Math.max(0.5, sc.durationSec), 0) + endDur;
+  // Real assembled length = the voice-driven plan (scenes + CTA end card).
+  const totalSec = syncPlan.totalSec;
   const fadeStart = Math.max(0, totalSec - 0.3); // tiny tail fade — the beat must stay on-grid for loops
+  // Synced voice is ALREADY placed on the plan timeline — no extra delay.
+  // Legacy single-file voice keeps its 200ms headroom delay (its rescaled
+  // plan already accounts for that lead-in).
+  const voiceDelay = voiceIsSynced ? '' : ',adelay=200|200';
   if (hasVoice && hasMusic) {
     // Voice rides above the bed; sidechain ducking drops the music while the
-    // voice speaks (the professional "audio ducking" move). Voice-only gets the
-    // 200ms headroom delay — the MUSIC stays locked at t=0 so beats sync with cuts.
-    filters.push(`[${1}:a]aresample=44100,volume=1.7,adelay=200|200[vo]`);
+    // voice speaks (the professional "audio ducking" move). The MUSIC stays
+    // locked at t=0 so beats/SFX stay glued to the (voice-timed) cuts.
+    filters.push(`[${1}:a]aresample=44100,volume=1.7${voiceDelay}[vo]`);
     filters.push(`[${2}:a]aresample=44100,volume=0.30[mu]`);
     filters.push(`[mu][vo]sidechaincompress=threshold=0.06:ratio=10:attack=25:release=350[mud]`);
     filters.push(`[vo][mud]amix=inputs=2:duration=first:dropout_transition=3[aout]`);
     mixParts.push('[aout]');
   } else if (hasVoice) {
-    filters.push(`[${1}:a]aresample=44100,apad,adelay=200|200[aout]`);
+    filters.push(`[${1}:a]aresample=44100,apad${voiceDelay}[aout]`);
     mixParts.push('[aout]');
   } else if (hasMusic) {
     filters.push(`[${1}:a]aresample=44100,volume=0.30,afade=t=out:st=${fadeStart.toFixed(2)}:d=0.3[aout]`);
@@ -871,25 +1039,27 @@ export async function assembleVideo(
   args.push('-map', '0:v');
   if (mixParts.length > 0) args.push('-map', '[aout]');
   else args.push('-map', '[si]');
-  // -shortest on EVERY path: apad'd voice or a longer music bed must never
-  // stretch the output past the video length.
-  args.push('-shortest', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', finalPath);
+  // -shortest + an explicit -t at the planned total on EVERY path: a longer
+  // music bed (or apad'd voice) must never stretch the output past the
+  // picture, and the voice span equals the picture span by construction.
+  args.push('-t', totalSec.toFixed(3), '-shortest', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', finalPath);
 
   const finalRes = await runFfmpeg(args);
   if (finalRes.code !== 0) throw new Error(`FFmpeg final render failed: ${finalRes.stderr.slice(-600)}`);
-  logLines.push(hasVoice ? 'voiceover mixed' : hasMusic ? 'music mixed' : 'silent track added');
+  logLines.push(hasVoice ? `voiceover mixed (${syncPlan.mode}${voiceIsSynced ? ', per-line placed' : ''})` : hasMusic ? 'music mixed' : 'silent track added');
 
   const stat = await fs.stat(finalPath);
-  // Scene clips are trimmed by the fade-overlap margin (XF) before concatenation
-  const durationSec =
-    blueprint.scenes.reduce((s, sc) => s + Math.max(0.5, sc.durationSec), 0) + endDur;
 
   return {
     videoPath: finalPath,
     relPath: path.join('videos', opts.outDir, 'final.mp4'),
-    durationSec: Math.round(durationSec * 10) / 10,
+    durationSec: Math.round(totalSec * 10) / 10,
     sizeBytes: stat.size,
     log: logLines,
+    voiceSyncMode: syncPlan.mode,
+    sceneDurationsSec: effectiveDurations,
+    endCardDurationSec: endDur,
+    syncPlan,
   };
 }
 

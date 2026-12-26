@@ -3,11 +3,12 @@ import path from 'path';
 import PDFDocument from 'pdfkit';
 import { generateMusicWav, trackIndexForDate, TRACKS } from './music/synth';
 import { resolveBgm } from './music/freeToUse';
-import { runFfmpeg } from './video/assemble';
+import { runFfmpeg, probeDurationSec } from './video/assemble';
 import { syncProductData, ratingPriceBadge } from './providers/storeSync';
 import { seedRatingFor } from './seed';
 import { runStoreMonitor } from './monitor';
-import { edgeTtsWithFallback } from './providers/edgeVoice';
+import { edgeTtsSegments } from './providers/edgeVoice';
+import { planVoiceSync, voiceLinesForBlueprint, ensureSentence } from './video/voiceSync';
 import { dejavuFontBuffer } from './fonts/dejavuB64';
 import {
   readDB,
@@ -130,14 +131,14 @@ function priceText(p: Product): string {
   return p.price ? `${p.price.value}${p.price.currency ? ` ${p.price.currency}` : ''}` : '';
 }
 
-function buildPackBlueprint(products: Product[], siteName: string): VideoBlueprint {
+export function buildPackBlueprint(products: Product[], siteName: string): VideoBlueprint {
   const scenes: VideoScene[] = [];
   let id = 0;
   const mk = (
     durationSec: number,
     overlay: string,
     visual: string,
-    extra?: { productId?: string; titleCard?: boolean; priceText?: string; highlightText?: string; transition?: string },
+    extra?: { productId?: string; titleCard?: boolean; priceText?: string; highlightText?: string; transition?: string; voiceText?: string },
   ): VideoScene => ({
     id: id++,
     durationSec,
@@ -154,15 +155,19 @@ function buildPackBlueprint(products: Product[], siteName: string): VideoBluepri
     titleCard: extra?.titleCard,
     priceText: extra?.priceText,
     highlightText: extra?.highlightText,
+    voiceText: extra?.voiceText,
   });
 
-  // ── Beat-synced shorts pacing (112 BPM → 1 beat = 0.536s) ──────────────────
-  // Every scene is a whole number of beats so cuts land ON the beat with the
-  // generated track. Rhythm per the retention playbook: a fast opening (hook
-  // 3 beats + first product hit quick), then readable holds where details live
-  // (name+price 3 beats, highlight 4 beats), CTA payoff, and a loop-bridge
-  // reprise of the hook card that renders AFTER the end card (auto-replays
-  // flow seamlessly back into the opening).
+  // ── Scene pacing: FALLBACK beat grid + per-scene spoken lines ─────────────
+  // Beat durations (112 BPM) are now only the fallback for silent scenes.
+  // Every scene carries its own spoken line (voiceText); the assembler
+  // measures each synthesized line and renders the scene for exactly that
+  // long (voiceSync plan), and the pack's music/SFX timeline is built from
+  // the SAME plan — so the name you hear matches the product on screen and
+  // the whoosh lands on the cut, every time. Total length follows the
+  // voice instead of a fixed 30s guess (the old guess was the sync bug:
+  // the voice raced through all five names in seconds while the pictures
+  // were still on product one, then went silent for the rest).
   const B = 60 / 112;
   const beat = (n: number) => Math.round(B * n * 100) / 100;
   // Exact price + exact star rating come from the Machiavelli store data
@@ -175,35 +180,44 @@ function buildPackBlueprint(products: Product[], siteName: string): VideoBluepri
       titleCard: true,
       highlightText: hookSub,
       transition: 'fade',
+      voiceText: `Today's five finds from ${siteName}, handpicked from verified four-star-and-up reviews.`,
     }),
   );
-  products.forEach((p) => {
+  products.forEach((p, pi) => {
     const highlight = (p.highlights?.[0] ?? p.description ?? '').replace(/\s+/g, ' ').trim();
-    // Locked 30.0s shape: 5 + 5×(4+5) + 2 beats = 52 beats (27.86s) + the
-    // 2.15s CTA end card = 30.0s exactly. Name+price 4 beats, benefit 5.
+    const spokenPrice = p.price?.value ? `${p.price.value}${p.price.currency ? ' ' + p.price.currency : ''}` : '';
+    // Benefit line: first sentence of the real highlight, word-boundary cut.
+    const benefitRaw = highlight.split(/[.!?।]/)[0]?.trim() ?? '';
+    const benefitCut = benefitRaw.length > 72 ? benefitRaw.slice(0, 72).replace(/\s+\S*$/, '') : benefitRaw;
+    const benefitLine = benefitCut
+      ? ensureSentence(benefitCut)
+      : p.rating
+        ? `Rated ${p.rating} stars by verified buyers.`
+        : undefined;
     scenes.push(
       mk(beat(4), shortName(p.name, 42), `Real product photo showcase: ${p.name}`, {
         productId: p.id,
         priceText: ratingPriceBadge(p) || '4★+ curated', // exact "★ 4.8 • ₹999" from the store source
         transition: 'fade',
+        voiceText: ensureSentence(`${pi + 1}. ${shortName(p.name, 42)}${spokenPrice ? `, at ${spokenPrice}` : ''}`),
       }),
       mk(beat(5), shortName(p.name, 42), `Real product photo detail: ${p.name}`, {
         productId: p.id,
         priceText: ratingPriceBadge(p) || '4★+ curated', // badge on EVERY slide (task 11 #2)
         highlightText: shortName(highlight, 64) || undefined,
         transition: 'cut',
+        voiceText: benefitLine,
       }),
     );
   });
   // (Loop bridge REMOVED per owner: the video ends on the SHOP NOW CTA card
-  // only — no reprise of "Today's 5 Finds" at the tail. The 2 beats it used to
-  // take now hold the end card, keeping the 30.0s shape exact.)
+  // only — no reprise of "Today's 5 Finds" at the tail.)
 
-  const voiceoverScript =
-    `Today's five finds from ${siteName}. ` +
-    `Every pick is curated from verified real buyer reviews — four stars and up — so you skip the low-quality and defective stuff. ` +
-    products.map((p) => `${shortName(p.name, 30)}${p.price?.value ? ` at ${p.price.value}` : ''}`).join('. ') +
-    `. All live on ${siteName} right now — tap the link and grab yours.`;
+  const endCardVoiceText = `All live on ${siteName} right now. Tap the link and grab yours.`;
+  const voiceoverScript = [
+    ...scenes.map((s) => s.voiceText ?? '').filter(Boolean),
+    endCardVoiceText,
+  ].join(' ');
 
   return {
     id: hashId(`pack-bp:${products.map((p) => p.id).join(',')}`),
@@ -212,7 +226,8 @@ function buildPackBlueprint(products: Product[], siteName: string): VideoBluepri
     totalDurationSec: scenes.reduce((a, s) => a + s.durationSec, 0),
     aspect: '9:16',
     resolution: '1080x1920',
-    voiceoverScript: voiceoverScript.slice(0, 900),
+    voiceoverScript: voiceoverScript.slice(0, 1500),
+    endCardVoiceText,
     scenes,
     createdAt: new Date().toISOString(),
   };
@@ -356,6 +371,7 @@ async function persistPack(mutate: (pack: DailyPack, db: Database) => void, date
         items: [],
         videoRelPath: null,
         voiceoverRelPath: null,
+        voiceSegmentRelPaths: null,
         pdfRelPath: null,
         videoDurationSec: null,
         createdAt: new Date().toISOString(),
@@ -549,34 +565,68 @@ async function generatePackInner(
     items.push(it);
   }
 
-  // Step 3 — voiceover: FREE Microsoft Edge Neural TTS (no API key).
-  // Indian English voices (Neerja/Prabhat). Failure is non-fatal — the video
-  // ships with the music bed + SFX only and the UI can use the client-side
-  // window.speechSynthesis preview as a fallback.
+  // Step 3 — voiceover: FREE Microsoft Edge Neural TTS (no API key), one
+  // segment PER SCENE LINE (voice-driven sync). Indian English voices
+  // (Neerja/Prabhat). The assembler measures every line and sizes the
+  // pictures to the speech. Failure is non-fatal — music-only video.
   let voiceRel: string | null = pack?.voiceoverRelPath ?? null;
-  if (force || !voiceRel || !(await fileExists(absOf(voiceRel)))) {
+  let voiceSegsRel: string[] | null = pack?.voiceSegmentRelPaths ?? null;
+  let voiceRegenerated = false;
+  const segsExist = async (rels: string[] | null): Promise<boolean> => {
+    if (!rels || rels.length === 0) return false;
+    for (const r of rels) {
+      if (await fileExists(absOf(r))) continue;
+      await readDataFile(r); // hydrate from shared storage (fresh instance)
+      if (!(await fileExists(absOf(r)))) return false;
+    }
+    return true;
+  };
+  if (force || !(await segsExist(voiceSegsRel)) || !voiceRel || !(await fileExists(absOf(voiceRel)))) {
     voiceRel = null;
+    voiceSegsRel = null;
+    voiceRegenerated = true;
     try {
       const blueprint0 = buildPackBlueprint(products, db0.website.name || 'our store');
-      const { audio, voice } = await edgeTtsWithFallback(blueprint0.voiceoverScript);
-      const fileName = `pack-${date}-voice.mp3`;
+      const lines = voiceLinesForBlueprint(blueprint0);
+      const { segments, voices } = await edgeTtsSegments(lines.map((l) => l.text));
       await fs.mkdir(AUDIO_DIR, { recursive: true });
-      await fs.writeFile(path.join(AUDIO_DIR, fileName), audio);
-      voiceRel = path.join('audio', fileName);
-      await log('pack', `Pack voiceover generated via Edge TTS (${voice})`, 'success');
+      const segAbs: string[] = [];
+      voiceSegsRel = [];
+      for (let i = 0; i < segments.length; i++) {
+        const segName = `pack-${date}-voice-seg${String(i).padStart(2, '0')}.mp3`;
+        const segAbsPath = path.join(AUDIO_DIR, segName);
+        await fs.writeFile(segAbsPath, segments[i]);
+        segAbs.push(segAbsPath);
+        voiceSegsRel.push(path.join('audio', segName));
+      }
+      // Joined single file for download/preview (segments stay authoritative).
+      try {
+        const listAbs = path.join(AUDIO_DIR, `pack-${date}-voice-concat.txt`);
+        await fs.writeFile(listAbs, segAbs.map((p) => `file '${p}'`).join('\n'));
+        const joinedAbs = path.join(AUDIO_DIR, `pack-${date}-voice.mp3`);
+        const cc = await runFfmpeg(['-y', '-f', 'concat', '-safe', '0', '-i', listAbs, '-c:a', 'libmp3lame', '-b:a', '128k', joinedAbs]);
+        if (cc.code === 0) voiceRel = path.join('audio', `pack-${date}-voice.mp3`);
+      } catch {
+        /* segments still drive the synced video */
+      }
+      await log('pack', `Pack voiceover generated via Edge TTS (${voices[0] ?? 'Edge'}, ${segments.length} scene-synced lines)`, 'success');
     } catch (err) {
       await log('pack', `Voiceover unavailable (${(err as Error).message}) — music-only video, client TTS fallback in UI`, 'warn');
     }
     await persistPack((p) => {
       p.voiceoverRelPath = voiceRel;
+      p.voiceSegmentRelPaths = voiceSegsRel;
     }, date);
     if (voiceRel) await persistDataFile(voiceRel);
+    for (const r of voiceSegsRel ?? []) await persistDataFile(r);
   }
 
   // Step 4 — ONE combined video (all 5 products)
   let videoRel: string | null = pack?.videoRelPath ?? null;
   let videoDur: number | null = pack?.videoDurationSec ?? null;
-  if (force || !videoRel || !(await fileExists(absOf(videoRel)))) {
+  // A freshly regenerated (per-line) voice invalidates any existing video —
+  // it must be reassembled so the pictures follow the new measured timing.
+  if (force || voiceRegenerated || !videoRel || !(await fileExists(absOf(videoRel)))) {
     await persistPack((p) => {
       p.progress = 'Combined video bana rahe hain (5 products, 9:16 short)…';
     }, date);
@@ -598,6 +648,44 @@ async function generatePackInner(
         }),
       );
 
+      // ── Voice-sync plan (measured lines → scene durations) ─────────────────
+      // Probe every per-line segment, then run the SAME pure planner the
+      // assembler uses. Music/SFX below are generated against THIS timeline,
+      // so whooshes/pops land on the exact frames where pictures change.
+      const packLines = voiceLinesForBlueprint(blueprint);
+      const segAbsPaths: string[] = [];
+      let packVoiceSegments: Array<{ absPath: string; sceneIndex: number }> | undefined;
+      let plannedScenes = blueprint.scenes;
+      let plannedEndSec = 3.22;
+      let plannedTotalSec = blueprint.totalDurationSec + plannedEndSec;
+      if (voiceSegsRel && voiceSegsRel.length === packLines.length && packLines.length > 0) {
+        for (const rel of voiceSegsRel) {
+          await readDataFile(rel); // hydrate from shared storage before probing
+          segAbsPaths.push(absOf(rel));
+        }
+        const measured: Array<{ sceneIndex: number; durationSec: number }> = [];
+        for (let i = 0; i < segAbsPaths.length; i++) {
+          const d = await probeDurationSec(segAbsPaths[i]);
+          if (d && d > 0) measured.push({ sceneIndex: packLines[i].sceneIndex, durationSec: d });
+        }
+        if (measured.length > 0) {
+          const plan = planVoiceSync({
+            fallbackDurations: blueprint.scenes.map((s) => s.durationSec),
+            endCardFallbackSec: 3.22,
+            segments: measured,
+          });
+          plannedScenes = blueprint.scenes.map((sc, i) => ({ ...sc, durationSec: plan.scenes[i].durationSec }));
+          plannedEndSec = plan.endCard.durationSec;
+          plannedTotalSec = plan.totalSec;
+          packVoiceSegments = segAbsPaths.map((absPath, i) => ({ absPath, sceneIndex: packLines[i].sceneIndex }));
+          await log(
+            'pack',
+            `Voice-sync plan: ${measured.length} line(s) measured — video ${plannedTotalSec.toFixed(1)}s (was fixed ~30s), scenes [${plan.scenes.map((s) => s.durationSec.toFixed(2)).join(', ')}] + CTA ${plannedEndSec.toFixed(2)}s`,
+            'success',
+          );
+        }
+      }
+
       // Background music — guaranteed, copyright-free, never a broken/silent
       // track: (1) Free To Use Music API chill/lofi track (attribution goes
       // into the social caption), (2) the local royalty-free bundle in
@@ -608,9 +696,10 @@ async function generatePackInner(
       let musicCredit: string | null = null;
       if (!musicRel) {
         try {
-          const END_CARD_SEC = 3.22; // 2 beats + old 2.15s CTA hold — keep in sync with assemble's endDur
-          const dur = blueprint.totalDurationSec + END_CARD_SEC + 0.6;
-          const sfx = packSfxTimeline(blueprint.scenes, END_CARD_SEC);
+          // Music/SFX ride the VOICE-SYNCED timeline (planned durations), so
+          // every whoosh/pop/riser and the CTA impact hit on their frames.
+          const dur = plannedTotalSec + 0.6;
+          const sfx = packSfxTimeline(plannedScenes, plannedEndSec);
           const audioDir = path.join(process.cwd(), 'data', 'audio');
           await fs.mkdir(audioDir, { recursive: true });
           const bgm = await resolveBgm(date);
@@ -657,6 +746,7 @@ async function generatePackInner(
       const res = await assembleVideo(products[0], blueprint, db0.website, {
         outDir: `pack-${date}`,
         voiceoverRelPath: voiceRel,
+        voiceSegments: packVoiceSegments,
         musicRelPath: musicRel,
         subtitles: db0.settings.video.subtitles,
         sourceMode: 'product',
@@ -683,7 +773,7 @@ async function generatePackInner(
         }
       }, date);
       await persistDataFile(videoRel); // checkpoint the final video
-      await log('pack', `Combined pack video assembled: ${res.relPath} (${res.durationSec}s)`, 'success');
+      await log('pack', `Combined pack video assembled: ${res.relPath} (${res.durationSec}s, voice-sync: ${res.voiceSyncMode})`, 'success');
     } catch (err) {
       await persistPack((p) => {
         p.errors.push(`Video failed: ${(err as Error).message} — posters + PDF are ready; auto-retry will finish the video.`);
@@ -843,11 +933,22 @@ export async function ensureDailyPack(opts: { force?: boolean; date?: string } =
       const postersOk = await Promise.all(
         existing.items.map(async (i) => Boolean(i.posterRelPath) && (await fileExists(absOf(i.posterRelPath!)))),
       );
+      // Voice-synced packs carry per-line segments — a pack from before the
+      // sync fix (single voice file only) is incomplete and heals itself:
+      // the voice step synthesizes per-line segments and the video step
+      // reassembles against the measured timeline.
+      const voiceOk =
+        !existing.voiceoverRelPath ||
+        ((existing.voiceSegmentRelPaths?.length ?? 0) > 0 &&
+          (await Promise.all(
+            (existing.voiceSegmentRelPaths ?? []).map(async (r) => (await fileExists(absOf(r))) || Boolean(await readDataFile(r))),
+          )).every(Boolean));
       const complete =
         existing.productIds.length > 0 &&
         existing.items.length > 0 &&
         existing.items.every((i) => i.captionVariants.length > 0) &&
         postersOk.every(Boolean) &&
+        voiceOk &&
         Boolean(existing.videoRelPath) &&
         Boolean(existing.pdfRelPath) &&
         (!existing.videoRelPath || (await fileExists(absOf(existing.videoRelPath)))) &&
@@ -878,6 +979,7 @@ export function packFileEntries(pack: DailyPack): { rel: string; name: string }[
     }
   }
   if (pack.voiceoverRelPath) out.push({ rel: pack.voiceoverRelPath, name: `voice/${pack.voiceoverRelPath.split('/').pop()}` });
+  for (const rel of pack.voiceSegmentRelPaths ?? []) out.push({ rel, name: `voice/segments/${rel.split('/').pop()}` });
   if (pack.pdfRelPath) out.push({ rel: pack.pdfRelPath, name: `pdf/${pack.pdfRelPath.split('/').pop()}` });
   return out;
 }

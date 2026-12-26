@@ -66,6 +66,10 @@ export async function POST(req: Request) {
       if (r) {
         r.content.voiceoverGenerated = true;
         r.content.voiceoverFile = path.join('audio', name);
+        // A fresh manual recording replaces any synthesized per-line set —
+        // assembly will fit the video length to THIS file (rescaled mode).
+        r.content.voiceoverSegmentFiles = null;
+        r.content.voiceoverSegmentScenes = null;
         r.content.voiceProvider = 'Manual recording upload';
       }
       return undefined;
