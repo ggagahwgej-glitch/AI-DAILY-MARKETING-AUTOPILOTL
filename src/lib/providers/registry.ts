@@ -17,6 +17,42 @@ import type { ProviderInfo } from '../types';
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const PROVIDERS: ProviderInfo[] = [
+  // ── Voice ──────────────────────────────────────────────────────────────────
+  {
+    id: 'speechify-voice',
+    name: 'Speechify (premium human voice — backup)',
+    category: 'voice',
+    website: 'https://speechify.com/',
+    docs: 'https://docs.speechify.com/reference/create-speech',
+    requiresKey: true,
+    keyEnv: ['SPEECHIFY_API_KEY'],
+    accessNotes:
+      "Owner's human-voice backup when ElevenLabs' monthly limit runs out. Paste the API key here — stored in our Supabase secret store, never shown. Optional SPEECHIFY_VOICE_ID (default: first female voice from the account); SPEECHIFY_MODEL (default simba-multilingual — speaks Hinglish).",
+    cost: 'free-tier',
+    watermark: 'No watermark on audio',
+    resolutionLimits: 'N/A (audio)',
+    commercialUse: 'Per Speechify plan terms',
+    rateLimits: 'Free tier limited characters/month; paid tiers scale up',
+    strengths: ['human', 'multilingual', 'hinglish'],
+  },
+  {
+    id: 'elevenlabs-voice',
+    name: 'ElevenLabs (premium human voice)',
+    category: 'voice',
+    website: 'https://elevenlabs.io/',
+    docs: 'https://elevenlabs.io/docs/api-reference/text-to-speech/convert',
+    requiresKey: true,
+    keyEnv: ['ELEVENLABS_API_KEY'],
+    accessNotes:
+      'Owner-requested premium human voice ("Eleven lab jesa"). Free tier ~10 min/month, paid tiers for more. Paste the API key here — it is stored in our Supabase secret store and never shown. Optional ELEVENLABS_VOICE_ID to pick any voice (default: Rachel, human female); ELEVENLABS_MODEL (default eleven_multilingual_v2 — speaks Hinglish).',
+    cost: 'free-tier',
+    watermark: 'No watermark on audio',
+    resolutionLimits: 'N/A (audio)',
+    commercialUse: 'Per ElevenLabs plan terms',
+    rateLimits: 'Free tier: ~10k credits/month (~10 min audio); paid tiers scale up',
+    strengths: ['human', 'expressive', 'multilingual', 'hinglish'],
+  },
+
   // ── Text / Reasoning (captions + the AI brains) ────────────────────────────
   {
     id: 'gemini-text',
@@ -26,7 +62,7 @@ export const PROVIDERS: ProviderInfo[] = [
     docs: 'https://ai.google.dev/gemini-api/docs',
     requiresKey: true,
     keyEnv: ['GEMINI_API_KEY'],
-    accessNotes: 'Free tier via Google AI Studio API key (rate-limited; paid tier exists but is NOT required). Commercial use allowed per Google terms.',
+    accessNotes: 'Free tier via Google AI Studio API key (rate-limited; paid tier exists but is NOT required). ALSO powers the Gemini TTS voice engine (human voice, #2 after ElevenLabs) when this key is pasted. Commercial use allowed per Google terms.',
     cost: 'free-tier',
     watermark: 'No watermark on text output',
     resolutionLimits: 'N/A (text)',
@@ -265,34 +301,19 @@ export const PROVIDERS: ProviderInfo[] = [
 
   // ── Voice ──────────────────────────────────────────────────────────────────
   {
-    id: 'streamelements-tts',
-    name: 'StreamElements TTS (free, no key)',
+    id: 'mia-local-core',
+    name: 'MIA Voice — our own engine (local core)',
     category: 'voice',
-    website: 'https://streamelements.com/',
-    docs: 'https://github.com/StreamElements/widgets',
+    website: '',
+    docs: '',
     requiresKey: false,
     keyEnv: [],
-    accessNotes: 'Free text-to-speech API — NO API key needed. English voices only (Brian, Amy, Matthew, Raveena-Indian-English…). Rate-limited public service. Great zero-config English voiceovers.',
+    accessNotes: 'Our OWN bundled TTS engine (Kokoro-82M + espeak wasm + ONNX runtime) — nothing borrowed. MIA\'s OWN signature surili voice af_mia (sweet young female — our blend of af_heart + af_nicole + af_sky), prosody engine v2 with real breaths, pitch contours and dynamic emphasis. Model weights live in OUR Supabase storage (self-hosted, nothing can be lost). English + Hinglish (Roman).',
     cost: 'free',
     watermark: 'No watermark on audio output',
-    resolutionLimits: 'MP3 audio, English voices only',
-    commercialUse: 'Free to use (verify current StreamElements terms for redistribution)',
-    rateLimits: 'Public fair-use rate limits (no key)',
-  },
-  {
-    id: 'ttsmaker',
-    name: 'TTSMaker (free tier)',
-    category: 'voice',
-    website: 'https://ttsmaker.com/',
-    docs: 'https://ttsmaker.com/docs-api',
-    requiresKey: true,
-    keyEnv: ['TTSMAKER_API_KEY'],
-    accessNotes: 'Free API quota with a free token (register on their site). Supports Hindi/Bengali + many languages. Commercial use permitted per their FAQ within rate limits.',
-    cost: 'free-tier',
-    watermark: 'No watermark on audio output',
-    resolutionLimits: 'MP3 up to 24kHz quality setting',
-    commercialUse: 'Permitted per TTSMaker FAQ (within free quota)',
-    rateLimits: 'Free token: weekly character quota',
+    resolutionLimits: '192k polished MP3, 24kHz PCM synthesis',
+    commercialUse: 'Unrestricted (our own engine, Apache/MIT model)',
+    rateLimits: 'None (runs in our own infrastructure)',
   },
   {
     id: 'piper-tts',

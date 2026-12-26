@@ -95,7 +95,7 @@ export default function DailyPage() {
               </div>
               <div className="flex flex-wrap gap-2">
                 <a href={product.url} target="_blank" rel="noreferrer" className="btn-ghost btn-sm">View on website ↗</a>
-                <a href="/creative" className="btn-primary btn-sm">Generate creatives →</a>
+                <a href="/video" className="btn-primary btn-sm">Generate creatives →</a> {/* Task-42: /creative page never existed — fixed 404 link */}
               </div>
             </div>
           </div>

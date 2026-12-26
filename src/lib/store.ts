@@ -107,6 +107,11 @@ function defaultDB(): Database {
         maxRetriesPerStep: 2,
         enabled: true,
       },
+      instagram: {
+        enabled: true,
+        placements: { reel: true, story: true, post: true },
+        audioName: 'Skins — KREZUS, Surreal_dvd',
+      },
     },
     checklist: {
       promotionId: null,
@@ -379,36 +384,58 @@ export async function log(scope: string, message: string, level: LogEntry['level
 
 // ── Secrets (server-side only; never returned in full to the client) ─────────
 
-// Secrets are read on every provider key check — cache them with an mtime
-// guard so chains don't hit the disk per attempt.
-let secretsCache: { mtimeMs: number; data: Record<string, string> } | null = null;
+// Secrets live in SHARED storage (our Supabase) so every lambda sees keys
+// saved from the Providers dashboard — a plain local file on Vercel's per-
+// instance /tmp never reaches the other lambdas ("key configured" showed in
+// the UI while the voice engine could not see it). The local file is only a
+// write-through mirror. Short TTL cache keeps the check cheap.
 
-export async function getSecrets(): Promise<Record<string, string>> {
+let secretsCache: { at: number; data: Record<string, string> } | null = null;
+const SECRETS_REL = 'secrets.json';
+
+async function readSecretsFresh(): Promise<Record<string, string>> {
+  if (sharedStorageEnabled) {
+    try {
+      const buf = await storageGet(`data/${SECRETS_REL}`);
+      if (buf) {
+        const data = JSON.parse(buf.toString('utf-8')) as Record<string, string>;
+        secretsCache = { at: Date.now(), data };
+        return data;
+      }
+    } catch {
+      /* fall back to the local mirror */
+    }
+  }
   try {
-    const st = await fs.stat(SECRETS_PATH);
-    if (secretsCache && secretsCache.mtimeMs === st.mtimeMs) return secretsCache.data;
-    const raw = await fs.readFile(SECRETS_PATH, 'utf-8');
-    const data = JSON.parse(raw) as Record<string, string>;
-    secretsCache = { mtimeMs: st.mtimeMs, data };
+    const data = JSON.parse(await fs.readFile(SECRETS_PATH, 'utf-8')) as Record<string, string>;
+    secretsCache = { at: Date.now(), data };
     return data;
   } catch {
     return secretsCache?.data ?? {};
   }
 }
 
+export async function getSecrets(): Promise<Record<string, string>> {
+  if (secretsCache && Date.now() - secretsCache.at < 20_000) return secretsCache.data;
+  return readSecretsFresh();
+}
+
 export async function setSecret(key: string, value: string) {
   await ensureDirs();
-  const secrets = await getSecrets();
+  const secrets = await readSecretsFresh(); // always merge on the shared truth
   if (value.trim() === '') delete secrets[key];
   else secrets[key] = value.trim();
-  await fs.writeFile(SECRETS_PATH, JSON.stringify(secrets), { encoding: 'utf-8', mode: 0o600 });
-  await fs.chmod(SECRETS_PATH, 0o600).catch(() => undefined);
+  const raw = JSON.stringify(secrets);
   try {
-    const st = await fs.stat(SECRETS_PATH);
-    secretsCache = { mtimeMs: st.mtimeMs, data: secrets };
+    await fs.writeFile(SECRETS_PATH, raw, { encoding: 'utf-8', mode: 0o600 });
+    await fs.chmod(SECRETS_PATH, 0o600).catch(() => undefined);
   } catch {
-    secretsCache = { mtimeMs: -1, data: secrets };
+    /* read-only fs — shared storage is the source of truth */
   }
+  if (sharedStorageEnabled) {
+    await storagePut(`data/${SECRETS_REL}`, Buffer.from(raw)); // blocking — durable
+  }
+  secretsCache = { at: Date.now(), data: secrets };
 }
 
 export function maskKey(key: string | undefined | null): string | null {

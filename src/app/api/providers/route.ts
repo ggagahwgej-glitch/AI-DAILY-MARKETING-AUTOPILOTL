@@ -5,7 +5,25 @@ import { fail, ok } from '@/lib/api';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(req: Request) {
+  // ?models=1 — list the Gemini model names this key can actually use (discovery
+  // when Google retires model names). Counts against nothing; models.list only.
+  if (new URL(req.url).searchParams.get('models') === '1') {
+    const key = await resolveSecret('GEMINI_API_KEY');
+    if (!key) return ok({ models: [], note: 'no Gemini key configured' });
+    try {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}&pageSize=200`, { cache: 'no-store' });
+      const j = (await res.json().catch(() => ({}))) as { models?: { name?: string; supportedGenerationMethods?: string[] }[] };
+      const names = (j.models ?? []).map((m) => ({
+        name: m.name ?? '',
+        gen: (m.supportedGenerationMethods ?? []).join(','),
+      }));
+      return ok({ count: names.length, models: names.slice(0, 100) });
+    } catch (err) {
+      return ok({ models: [], error: (err as Error).message });
+    }
+  }
+
   const states = await refreshProviderStatus();
   return ok({
     providers: PROVIDERS.map((info) => ({ info, state: states[info.id] })),

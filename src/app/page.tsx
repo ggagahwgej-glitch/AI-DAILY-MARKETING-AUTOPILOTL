@@ -9,7 +9,7 @@ export default function DashboardPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [mon, setMon] = useState<{
-    monitor?: { lastRunAt: string | null; lastStatus: string; feedCount: number; trackedCount: number };
+    monitor?: { lastRunAt: string | null; lastStatus: string; feedCount: number; trackedCount: number; delisted?: number };
     events?: { at: string; type: string; productName: string; detail: string }[];
   } | null>(null);
   const [visits, setVisits] = useState<{
@@ -17,6 +17,7 @@ export default function DashboardPage() {
     totalVisits: number;
     lastAt: string | null;
     recent: { at: string; vid: string }[];
+    ownerExcluded?: boolean;
   } | null>(null);
 
   // Visit ping (unique visitors) + store-monitor snapshot.
@@ -26,13 +27,29 @@ export default function DashboardPage() {
       g.__mchVisitPinged = true;
       fetch('/api/visit', { credentials: 'same-origin' })
         .then((r) => r.json())
-        .then((j) => setVisits({ unique: j.unique, totalVisits: j.totalVisits, lastAt: j.lastAt, recent: j.recent ?? [] }))
+        .then((j) => setVisits({ unique: j.unique, totalVisits: j.totalVisits, lastAt: j.lastAt, recent: j.recent ?? [], ownerExcluded: Boolean(j.ownerExcluded) }))
+        .catch(() => undefined);
+    } else {
+      fetch('/api/visit', { credentials: 'same-origin' })
+        .then((r) => r.json())
+        .then((j) => { if (j.ok) setVisits({ unique: j.unique, totalVisits: j.totalVisits, lastAt: j.lastAt, recent: j.recent ?? [], ownerExcluded: Boolean(j.ownerExcluded) }); })
         .catch(() => undefined);
     }
-    fetch('/api/monitor')
+    fetch('/api/monitor?run=1')
       .then((r) => r.json())
       .then((j) => setMon({ monitor: j.monitor, events: j.events }))
       .catch(() => undefined);
+    // Task-42: LIVE-TIME store watch — re-check the Machiavelli feed every 60s
+    // while the dashboard is open, so a product added OR removed on the store
+    // appears here within a minute ("add hota ya ghatta toh live time me pata
+    // cal jata. Esai sahi karo").
+    const t = setInterval(() => {
+      fetch('/api/monitor?run=1', { cache: 'no-store' })
+        .then((r) => r.json())
+        .then((j) => { if (j.ok) setMon({ monitor: j.monitor, events: j.events }); })
+        .catch(() => undefined);
+    }, 60_000);
+    return () => clearInterval(t);
   }, []);
 
   if (loading || !state) {
@@ -64,13 +81,32 @@ export default function DashboardPage() {
         </h1>
         <p className="muted mt-1">
           {new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })} ·
-          5 products, 1 video, posters + PDF — fully automatic
+          5 products, 1 video — fully automatic
         </p>
       </div>
 
       {toast && (
         <div className="card border-accent/40 bg-accent/10 px-4 py-3 text-sm text-white animate-slide-up">{toast}</div>
       )}
+
+      {/* New store products in the last 24h — the AI noticed and the pack
+          self-updates, so the owner SEES that every addition is caught. */}
+      {(() => {
+        const names = Array.from(
+          new Map(
+            (mon?.events ?? [])
+              .filter((e) => e.type === 'added' && Date.now() - new Date(e.at).getTime() < 24 * 3600 * 1000)
+              .map((e) => [e.productName, e] as const),
+          ).values(),
+        );
+        if (names.length === 0) return null;
+        return (
+          <div className="card border-mint/40 bg-mint/10 px-4 py-3 text-sm text-white animate-slide-up">
+            🛒 <strong>Naya product{names.length > 1 ? 's' : ''} aaya{names.length > 1 ? '' : ''}!</strong>{' '}
+            {names.map((e) => e.productName).join(' · ')} — AI ne detect kar liya; aaj ka video khud update ho raha hai.
+          </div>
+        );
+      })()}
 
       {/* Today's Selection — the ONLY card. Preview + quick actions live inside it. */}
       <Card
@@ -120,9 +156,6 @@ export default function DashboardPage() {
                 <a href={fileUrl('/api/pack/file?kind=video')} className="btn-primary btn-sm" download>
                   ↓ Download Video
                 </a>
-                <a href={fileUrl('/api/pack/file?kind=pdf')} className="btn-ghost btn-sm" download>
-                  ↓ Download PDF
-                </a>
                 <button
                   className="btn-ghost btn-sm"
                   disabled={busy !== null}
@@ -130,7 +163,6 @@ export default function DashboardPage() {
                 >
                   {busy === 'gen' ? 'Generating…' : '↻ Generate / Refresh'}
                 </button>
-                <Link href="/creative" className="btn-ghost btn-sm">✎ Poster</Link>
                 <Link href="/video" className="btn-ghost btn-sm">▶ Video</Link>
                 <a href={product.url} target="_blank" rel="noreferrer" className="btn-ghost btn-sm">
                   View ↗
@@ -178,7 +210,7 @@ export default function DashboardPage() {
 
       {/* Agentic Machiavelli store monitor — what changed on the store, so the
           next poster/video always builds from fresh product data. */}
-      <Card title="🛒 Machiavelli Monitor" subtitle="Agentic watch — new products, price & rating changes">
+      <Card title="🛒 Machiavelli Monitor" subtitle="LIVE agentic watch — naye products, hatne wale products, price & rating changes (har 60s auto-check)">
         <div className="flex flex-wrap items-center gap-2">
           <StatusPill kind={mon?.monitor?.lastStatus === 'ok' ? 'ok' : 'idle'}>
             {mon?.monitor?.lastStatus === 'ok' ? 'Store connected' : mon?.monitor?.lastStatus === 'unreachable' ? 'Feed unreachable' : 'Checking…'}
@@ -187,6 +219,9 @@ export default function DashboardPage() {
             <>
               <StatusPill kind="ok">{mon.monitor.feedCount} on feed</StatusPill>
               <StatusPill kind="idle">{mon.monitor.trackedCount} tracked</StatusPill>
+              {(mon.monitor.delisted ?? 0) > 0 && (
+                <StatusPill kind="err">{mon.monitor.delisted} hat gaye</StatusPill>
+              )}
               <StatusPill kind="idle">
                 last check {mon.monitor.lastRunAt ? new Date(mon.monitor.lastRunAt).toLocaleString() : '—'}
               </StatusPill>
@@ -201,10 +236,16 @@ export default function DashboardPage() {
           </button>
         </div>
         <div className="mt-3 space-y-2">
-          {(mon?.events ?? []).slice(0, 4).map((e, i) => (
+          {Array.from(
+            new Map(
+              (mon?.events ?? []).map((e) => [`${e.type}|${e.productName}|${e.detail}`, e] as const),
+            ).values(),
+          )
+            .slice(0, 4)
+            .map((e, i) => (
             <div key={i} className="flex items-start gap-2 text-sm">
-              <StatusPill kind={e.type === 'added' ? 'ok' : 'idle'}>
-                {e.type === 'added' ? 'NEW' : e.type === 'updated' ? 'CHANGED' : 'OFF'}
+              <StatusPill kind={e.type === 'added' || e.type === 'relisted' ? 'ok' : e.type === 'delisted' ? 'err' : 'idle'}>
+                {e.type === 'added' ? 'NEW' : e.type === 'updated' ? 'CHANGED' : e.type === 'relisted' ? 'BACK' : 'HATA'}
               </StatusPill>
               <div>
                 <strong>{e.productName}</strong>
@@ -214,7 +255,7 @@ export default function DashboardPage() {
             </div>
           ))}
           {(mon?.events ?? []).length === 0 && (
-            <p className="muted text-sm">Koi change nahi — main store ko continuously monitor kar raha hoon. Naya product add ya price/rating badalte hi yahan dikhega.</p>
+            <p className="muted text-sm">Koi change nahi — main store ko LIVE monitor kar raha hoon (har 60 second). Naya product ADD ho, product HAT jaye, ya price/rating badle — turant yahan dikhega.</p>
           )}
         </div>
       </Card>
@@ -226,8 +267,22 @@ export default function DashboardPage() {
           <StatusPill kind="ok">{visits ? `${visits.unique} unique` : '—'}</StatusPill>
           <StatusPill kind="idle">{visits ? `${visits.totalVisits} total visits` : 'counting…'}</StatusPill>
           <StatusPill kind="idle">
+            {visits ? `${Math.max(0, visits.totalVisits - visits.unique)} returning` : '—'}
+          </StatusPill>
+          <StatusPill kind="idle">
             last visit {visits?.lastAt ? new Date(visits.lastAt).toLocaleString() : '—'}
           </StatusPill>
+          <button
+            className="btn-ghost btn-sm"
+            onClick={async () => {
+              await fetch(`/api/visit?owner=${visits?.ownerExcluded ? '0' : '1'}`, { credentials: 'same-origin' });
+              const r = await fetch('/api/visit', { credentials: 'same-origin' });
+              const j = await r.json();
+              if (j.ok) setVisits({ unique: j.unique, totalVisits: j.totalVisits, lastAt: j.lastAt, recent: j.recent ?? [], ownerExcluded: Boolean(j.ownerExcluded) });
+            }}
+          >
+            {visits?.ownerExcluded ? '✓ Is device ko ignore kar rahe hain — undo' : '🚫 Meri device ko count mat karo'}
+          </button>
         </div>
         {(visits?.recent ?? []).length > 0 && (
           <div className="mt-3 space-y-1">

@@ -27,9 +27,7 @@ async function main() {
   console.log('products:', pack.productIds.join(', '));
   console.log('video:', pack.videoRelPath, pack.videoDurationSec + 's');
   console.log('voice:', pack.voiceoverRelPath);
-  console.log('pdf:', pack.pdfRelPath);
-  console.log('posters:', pack.items.map((i) => i.posterRelPath).join(' | '));
-  console.log('captions counts:', pack.items.map((i) => i.captionVariants.length).join(','));
+  console.log('items:', pack.items.map((i) => i.productName).join(' | '));
   console.log('errors:', JSON.stringify(pack.errors));
 
   const data = path.join(process.cwd(), 'data');
@@ -42,7 +40,7 @@ async function main() {
       return 'MISSING';
     }
   };
-  console.log('sizes: video', await sizes(pack.videoRelPath), '| pdf', await sizes(pack.pdfRelPath));
+  console.log('sizes: video', await sizes(pack.videoRelPath), '| voice', await sizes(pack.voiceoverRelPath));
   const beat = path.join(data, 'audio', 'pack-beat.wav');
   const mix = path.join(data, 'audio', 'pack-music.wav');
   try {

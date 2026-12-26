@@ -5,11 +5,14 @@
   "description": "AI-powered daily marketing automation platform for product listing websites",
   "scripts": {
     "dev": "next dev -H 0.0.0.0 -p 3000",
+    "prebuild": "node scripts/copy-ai-wasm.mjs",
     "build": "next build",
     "start": "next start -H 0.0.0.0 -p 3000",
-    "lint": "next lint"
+    "lint": "next lint",
+    "postbuild": "node scripts/postbuild-ai.mjs"
   },
   "dependencies": {
+    "@echogarden/espeak-ng-emscripten": "^0.3.5",
     "@expo-google-fonts/anton": "^0.4.2",
     "@expo-google-fonts/inter": "^0.4.3",
     "@expo-google-fonts/poppins": "^0.4.1",
@@ -19,9 +22,10 @@
     "@napi-rs/canvas": "^0.1.65",
     "cheerio": "^1.0.0",
     "ffmpeg-static": "^5.2.0",
+    "kokoro-js": "^1.2.1",
     "next": "^15.1.6",
     "node-edge-tts": "^1.2.12",
-    "pdfkit": "^0.21.0",
+    "onnxruntime-node": "^1.31.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

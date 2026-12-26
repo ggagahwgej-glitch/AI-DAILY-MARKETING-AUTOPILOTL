@@ -56,6 +56,15 @@ export interface Product {
   rating?: string | null;
   /** Where the rating/price were synced from (store API / Google Sheet). */
   syncedFrom?: string | null;
+  /** Task-42: last time this product was SEEN on the live Machiavelli store
+   *  feed. Set = the store monitor knows it as a store product; when it stops
+   *  appearing in the feed the monitor fires a 'delisted' (ghat gaya) event —
+   *  previously delisting only fired for products NOT added by the monitor,
+   *  so real store removals were NEVER detected. */
+  lastSeenInFeedAt?: string | null;
+  /** Task-42: set when the product vanished from the store feed (cleared when
+   *  it comes back — that fires a 'relisted' event). */
+  delistedAt?: string | null;
 }
 
 export type PromotionStatus =
@@ -76,14 +85,6 @@ export interface PromotionContentState {
   videoProvider: string | null;
   voiceoverGenerated: boolean;
   voiceoverFile: string | null;
-  /**
-   * Per-scene voice line files (data-relative) + the scene index each line
-   * belongs to (scenes.length = end card). When present, assembly is
-   * voice-synced: scene durations are rebuilt from the measured line
-   * durations. Null/absent = legacy single-file voiceover (rescaled fit).
-   */
-  voiceoverSegmentFiles?: string[] | null;
-  voiceoverSegmentScenes?: number[] | null;
   voiceProvider: string | null;
   finalVideoAssembled: boolean;
   finalVideoFile: string | null;
@@ -155,7 +156,8 @@ export interface ProviderRuntimeState {
 }
 
 export interface VoiceSettings {
-  language: 'en' | 'hi' | 'bn' | 'as';
+  // English + Hindi only (Bengali/Assamese removed on the owner's request).
+  language: 'en' | 'hi';
   voiceStyle: 'professional' | 'friendly' | 'energetic' | 'calm' | 'advertising';
   voiceId: string | null;
   provider: string | null;
@@ -216,6 +218,67 @@ export interface AppSettings {
   /** 'avoid-watermarked' prefers providers whose free output is watermark-free */
   watermarkPolicy: 'avoid-watermarked' | 'allow-watermarked';
   brain: BrainSettings;
+  /** Instagram auto-publish (Meta Graph API). Tokens live in env, never here. */
+  instagram?: InstagramSettings;
+  /** YouTube auto-publish switch — publishing requires enabled === true (strict owner opt-in). */
+  youtube?: { enabled: boolean };
+}
+
+// ── Instagram auto-publish (Meta Graph API) ─────────────────────────────────
+
+export interface InstagramSettings {
+  /** Master switch for automatic daily publishing. */
+  enabled: boolean;
+  /** Which placements get the daily video. */
+  placements: { reel: boolean; story: boolean; post: boolean };
+  /** Optional name for the reel's embedded original audio (e.g. "Skins — KREZUS"). */
+  audioName: string;
+}
+
+export interface IgPublishRecord {
+  date: string;
+  account: string;
+  placement: 'reel' | 'story' | 'post';
+  status: 'ok' | 'processing' | 'error';
+  mediaId?: string;
+  containerId?: string;
+  error?: string;
+  at: string;
+}
+
+/** An Instagram account connected via the dashboard (token stored encrypted). */
+export interface IgStoredAccount {
+  id: string;
+  name: string;
+  host: 'instagram' | 'facebook';
+  encToken: string;
+  /** Epoch ms when the token dies; null = unknown/never. */
+  expiresAt: number | null;
+  username?: string;
+  accountType?: string;
+  status: 'ok' | 'error';
+  error?: string;
+  at: string;
+}
+
+/** A YouTube channel connected via the dashboard (refresh token encrypted). */
+export interface YtStoredAccount {
+  id: string;
+  /** Channel title (human name). */
+  name: string;
+  channelId: string;
+  encRefreshToken: string;
+  subscriberCount?: string;
+  at: string;
+}
+
+export interface YtPublishRecord {
+  date: string;
+  channel: string;
+  status: 'ok' | 'error' | 'withdrawn';
+  videoId?: string;
+  error?: string;
+  at: string;
 }
 
 // ── AI Brain / Agents ────────────────────────────────────────────────────────
@@ -398,19 +461,14 @@ export interface VideoScene {
   transition: string;
   /** Pack videos: which product this shot belongs to (drives image overrides). */
   productId?: string;
+  /** Task-33 five-section clip architecture: 0=intro(A) 1..3=product(B..D) 4=outro(E). */
+  section?: number;
   /** Canvas-rendered title/outro card instead of a product photo. */
   titleCard?: boolean;
   /** Price chip text for the overlay (verbatim, only when listed). */
   priceText?: string;
   /** A short verbatim highlight line for the overlay. */
   highlightText?: string;
-  /**
-   * The exact line spoken over THIS scene (voice-synced timing). When set,
-   * the voiceover is synthesized per-line for this scene, its real duration
-   * is measured, and the scene is rendered exactly that long — picture and
-   * voice can never drift apart. Absent = silent scene (blueprint duration).
-   */
-  voiceText?: string;
 }
 
 export interface VideoBlueprint {
@@ -421,8 +479,6 @@ export interface VideoBlueprint {
   aspect: '9:16';
   resolution: '1080x1920';
   voiceoverScript: string;
-  /** Line spoken over the assembler's CTA end card (after the last scene). */
-  endCardVoiceText?: string;
   scenes: VideoScene[];
   createdAt: string;
 }
@@ -447,9 +503,39 @@ export interface DailyPack {
   productIds: string[];
   items: PackItem[];
   videoRelPath: string | null;
+  /** Audio-content signature — a pack whose video predates an audio policy change (e.g. "no music") is stale and rebuilds automatically. */
+  audioSig?: string;
+  /** Task-41k: signature of the voiceover file itself — set the moment the
+   *  voiceover is (re)generated so later resume passes do NOT re-synthesize
+   *  it (each re-synth ate 60-90s of the 300s budget and starved assembly). */
+  voiceAudioSig?: string;
+  /** Video-only sync policy: changing it re-edits pictures without re-synthesizing an approved voice. */
+  videoSyncSig?: string;
+  /** Spoken handoff markers are valid only for this precise voice file and product selection. */
+  sectionAlignment?: { voiceRelPath: string; productIds: string[]; durationSec: number; boundaries: number[]; method: 'gemini-audio' | 'local-acoustic' | 'script-estimate' | 'owner-manual' };
+  /** Do not burn quota retrying a known failing alignment model on every cron tick. */
+  sectionAlignmentFailure?: { voiceRelPath: string; syncSig: string; message: string };
+  /** Cache key for an edit plan, so a plan mentioning yesterday's products is never reused. */
+  editPlanSignature?: string;
+  /** Task-41l: when today's selection was last re-picked (ISO time) — the
+   *  fresh-product promptness rule may unlock the lock AT MOST ONCE per day;
+   *  more than one re-pick and two product sets keep flip-flopping (each
+   *  flip rewrites the script -> new scene keys -> full re-render -> the
+   *  300s lambda dies at scene 8/10, forever). */
+  rePickedAt?: string;
+  /** Task-28: how the voiceover was shaped to the script (line-by-line pacing). */
+  voiceShape?: string;
+  /** Task-36: WHICH engine actually spoke (elevenlabs / gemini-tts / speechify / local-core …). */
+  voiceEngine?: string;
+  /** Task-36: why the higher-priority engines failed (diagnostic — surfaced in /api/pack). */
+  voiceCauses?: string[];
+  /** Task-30: real voice length (video follows it — complete voice rule). */
+  voiceDurSec?: number;
+  /** Task-30: the shaped per-line voice grid (all AI artifacts in Supabase). */
+  scriptTimeline?: { start: number; end: number }[];
+  /** Task-28: measured audio levels of the FINAL video ("video me awaz"). */
+  mixCheck?: { meanDb: string; maxDb: string; ok: boolean };
   voiceoverRelPath: string | null;
-  /** Per-scene voice lines for the combined pack video (data-relative). */
-  voiceSegmentRelPaths?: string[] | null;
   pdfRelPath: string | null;
   videoDurationSec: number | null;
   createdAt: string;
@@ -459,12 +545,53 @@ export interface DailyPack {
   progress?: string | null;
   /** Liveness marker — a 'generating' pack with an old heartbeat is dead. */
   heartbeatAt?: string | null;
+  /** Hook Script Writer AI output — the full retention voiceover script. */
+  hookScript?: {
+    full: string;
+    segments: { t: string; line: string; beat: string; direction: string }[];
+    donts: string[];
+    language: 'en' | 'hi';
+    source: 'ai' | 'template';
+    aiNote?: string;
+  } | null;
+  /** Task-42: per-video social captions + #hashtags — one set for Facebook,
+   *  one set for Instagram ("haar baar video ke hisab se Acha captions,
+   *  #Hastag lekh dega ek Facebook ke liye dusra Instagram ke liye"). Saved
+   *  inside the pack record → persisted to Supabase automatically. */
+  socialCaptions?: SocialCaptions | null;
+  /** Edit Director AI output — per-scene edit plan the video engine executes. */
+  editPlan?: {
+    scenes: {
+      id: number;
+      transition: string;
+      motion: string;
+      textAnim: string;
+      sfx: { t: number; type: string }[];
+      voiceRate: number;
+      note: string;
+    }[];
+    sfx: { t: number; type: string }[];
+    soundDesign: { music: string; sfxLevel: string; ambience: string };
+    donts: string[];
+    source: 'ai' | 'template';
+    aiNote?: string;
+  } | null;
+}
+
+/** Task-42 — the daily video's ready-to-post captions: separate, optimized
+ *  copy for Facebook and Instagram (AI-written from the real video content,
+ *  deterministic template fallback — never blocks, never invents facts). */
+export interface SocialCaptions {
+  facebook: { caption: string; hashtags: string[] };
+  instagram: { caption: string; hashtags: string[] };
+  source: string; // 'ai:gemini' | 'ai:groq' | 'ai:cerebras' | 'template'
+  generatedAt: string;
 }
 
 /** A change the agentic Machiavelli monitor detected on the store feed. */
 export interface StoreEvent {
   at: string;
-  type: 'added' | 'updated' | 'delisted';
+  type: 'added' | 'updated' | 'delisted' | 'relisted';
   productId: string;
   productName: string;
   detail: string;
@@ -477,6 +604,8 @@ export interface MonitorState {
   trackedCount: number;
   added: number;
   updated: number;
+  /** Task-42: products that vanished from the store feed in the last pass. */
+  delisted?: number;
 }
 
 /** One dashboard visit (anonymised visitor id = first-party cookie uuid). */
@@ -499,6 +628,10 @@ export interface Database {
   products: Product[];
   promotions: PromotionRecord[];
   packs: DailyPack[]; // newest first — one auto-generated pack per day
+  /** Task-31: APPEND-ONLY list of every product whose video was ever made
+   *  (packs[].items gets overwritten on re-picks — this list never forgets,
+   *  so "jo bana tha wo kabhi nahi aayega" is guaranteed). */
+  servedProductIds?: string[];
   providers: Record<string, ProviderRuntimeState>;
   settings: AppSettings;
   checklist: ChecklistState;
@@ -515,9 +648,26 @@ export interface Database {
   brainLog: BrainDecision[];
   memory: MarketingMemory;
   usage: Record<string, ProviderUsage>; // providerId -> usage counters
+  /** Task-44: free-tier VOICE SLOT ROTATION usage meter — slotId -> 'YYYY-MM'
+   *  -> chars synthesized this month. A slot retires at ~90% of its free
+   *  quota and the NEXT Hindi/Hinglish-female slot takes over (owner:
+   *  "Khatam hone se pehle hi hum dusre me shift karenge"). */
+  voiceSlots?: { usage: Record<string, Record<string, number>> };
   /** Agentic Machiavelli store monitor — recent change events (newest first). */
   storeEvents?: StoreEvent[];
   monitor?: MonitorState;
   /** Unique visitor tracking (dashboard). */
   visitors?: VisitorStats;
+  /** Instagram auto-publish log (newest first). */
+  instagramLog?: IgPublishRecord[];
+  /** Encrypted Meta app credentials (dashboard-pasted; never plaintext). */
+  publisherAuth?: { encAppId: string; encAppSecret: string; at: string };
+  /** Instagram accounts connected through the dashboard (tokens encrypted). */
+  instagramAccounts?: IgStoredAccount[];
+  /** Encrypted Google OAuth client credentials + pending OAuth state. */
+  youtubeAuth?: { encClientId: string; encClientSecret: string; pendingState?: string; pendingStateAt?: string; at: string };
+  /** YouTube channels connected through the dashboard (refresh tokens encrypted). */
+  youtubeAccounts?: YtStoredAccount[];
+  /** YouTube auto-publish log (newest first). */
+  youtubeLog?: YtPublishRecord[];
 }

@@ -82,7 +82,11 @@ export async function storageDelete(relKey: string): Promise<void> {
 /** Public CDN URL for an object (bucket is public read). */
 export function storagePublicUrl(relKey: string): string | null {
   if (!sharedStorageEnabled) return null;
-  return `${SUPABASE_URL}/storage/v1/object/public/${BUCKET}/${key(relKey)}`;
+  // Artifacts are stored under the `data/` prefix (see readDataFile/
+  // persistDataFile) — the public URL must use the SAME key or the file 400s.
+  const k = key(relKey);
+  const full = k.startsWith('data/') ? k : `data/${k}`;
+  return `${SUPABASE_URL}/storage/v1/object/public/${BUCKET}/${full}`;
 }
 
 type ListEntry = { name: string; created_at?: string; id?: string };

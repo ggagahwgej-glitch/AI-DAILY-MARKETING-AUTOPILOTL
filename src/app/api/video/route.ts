@@ -70,18 +70,9 @@ export async function POST(req: Request) {
     }
     const outDir = `${rec.selectionDate}-${rec.productId}`;
     try {
-      // Per-line voice segments (voice-driven sync) when the Voice Studio
-      // generated them for this promotion; otherwise the single voice file.
-      const segFiles = rec.content.voiceoverSegmentFiles ?? [];
-      const segScenes = rec.content.voiceoverSegmentScenes ?? [];
-      const voiceSegments =
-        segFiles.length > 0 && segFiles.length === segScenes.length
-          ? segFiles.map((rel, i) => ({ absPath: path.join(DATA_DIR, rel), sceneIndex: segScenes[i] }))
-          : undefined;
       const res = await assembleVideo(product, blueprint, db.website, {
         outDir,
         voiceoverRelPath: rec.content.voiceoverFile,
-        voiceSegments,
         musicRelPath: db.settings.video.musicFile,
         subtitles: db.settings.video.subtitles,
         sourceMode: db.settings.video.sourceMode ?? 'mixed',
@@ -100,8 +91,8 @@ export async function POST(req: Request) {
       });
       await log('video', `Final video assembled: ${res.relPath} (${res.durationSec}s, ${(res.sizeBytes / 1e6).toFixed(1)} MB)`, 'success');
       return ok({
-        message: `Video assembled: ${res.durationSec}s, ${(res.sizeBytes / 1e6).toFixed(1)} MB (voice sync: ${res.voiceSyncMode}).`,
-        video: { relPath: res.relPath, durationSec: res.durationSec, sizeBytes: res.sizeBytes, voiceSyncMode: res.voiceSyncMode, sceneDurationsSec: res.sceneDurationsSec, endCardDurationSec: res.endCardDurationSec },
+        message: `Video assembled: ${res.durationSec}s, ${(res.sizeBytes / 1e6).toFixed(1)} MB.`,
+        video: { relPath: res.relPath, durationSec: res.durationSec, sizeBytes: res.sizeBytes },
         log: res.log,
       });
     } catch (err) {

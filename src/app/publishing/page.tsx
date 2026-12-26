@@ -127,16 +127,8 @@ export default function PublishingPage() {
                   <a href={fileUrl(f.rel, true)} className="btn-primary btn-sm">↓ Download</a>
                 </div>
               ))}
-              <div className="pt-2">
-                <a
-                  className="btn-ghost w-full"
-                  href={`/api/exports/manifest?promotionId=${promo.id}&productId=${product?.id ?? ''}`}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  ↓ Download all (ZIP bundle)
-                </a>
-              </div>
+              {/* Task-42: "all download zip ko hata do" — the ZIP bundle button was
+                  removed on request. Individual file downloads above stay. */}
             </div>
           )}
 

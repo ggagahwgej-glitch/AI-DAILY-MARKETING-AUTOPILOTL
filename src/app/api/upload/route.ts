@@ -1,6 +1,6 @@
 import fs from 'fs/promises';
 import path from 'path';
-import { readDB, updateDB, AUDIO_DIR, VIDEO_DIR, log, hashId } from '@/lib/store';
+import { readDB, updateDB, AUDIO_DIR, VIDEO_DIR, log, hashId, persistDataFile } from '@/lib/store';
 import { ensurePromotion } from '@/lib/promotion';
 import { fail, ok } from '@/lib/api';
 
@@ -35,8 +35,12 @@ export async function POST(req: Request) {
       db.settings.video.musicFile = path.join('audio', name);
       return undefined;
     });
+    // Task-42: "Sab kuchh suparastaar me save kar do" — uploads used to live
+    // ONLY on the serverless instance's ephemeral disk and vanished on the
+    // next cold start. Now every upload is mirrored into Supabase storage.
+    await persistDataFile(path.join('audio', name));
     await log('upload', `Background music uploaded: ${file.name}`, 'success');
-    return ok({ message: 'Background music saved.', relPath: path.join('audio', name) });
+    return ok({ message: 'Background music saved (Supabase).', relPath: path.join('audio', name) });
   }
 
   if (kind === 'video') {
@@ -53,8 +57,9 @@ export async function POST(req: Request) {
         return undefined;
       });
     }
+    await persistDataFile(path.join('videos', name)); // Task-42: Supabase mirror (was ephemeral-only)
     await log('upload', `Video uploaded (manual provider result): ${file.name}`, 'success');
-    return ok({ message: 'Video saved (recorded as manual provider upload).', relPath: path.join('videos', name) });
+    return ok({ message: 'Video saved (Supabase, recorded as manual provider upload).', relPath: path.join('videos', name) });
   }
 
   // voice
@@ -66,15 +71,12 @@ export async function POST(req: Request) {
       if (r) {
         r.content.voiceoverGenerated = true;
         r.content.voiceoverFile = path.join('audio', name);
-        // A fresh manual recording replaces any synthesized per-line set —
-        // assembly will fit the video length to THIS file (rescaled mode).
-        r.content.voiceoverSegmentFiles = null;
-        r.content.voiceoverSegmentScenes = null;
         r.content.voiceProvider = 'Manual recording upload';
       }
       return undefined;
     });
   }
+  await persistDataFile(path.join('audio', name)); // Task-42: Supabase mirror (was ephemeral-only)
   await log('upload', `Voiceover uploaded: ${file.name}`, 'success');
-  return ok({ message: 'Voiceover saved (recorded as manual recording).', relPath: path.join('audio', name) });
+  return ok({ message: 'Voiceover saved (Supabase, recorded as manual recording).', relPath: path.join('audio', name) });
 }

@@ -3,7 +3,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import { createCanvas, loadImage, GlobalFonts } from '@napi-rs/canvas';
 import type { Product, VideoBlueprint, WebsiteConfig } from '../types';
-import { VIDEO_DIR, CACHE_DIR, hashId, fileExists, readDataFile, persistDataFile } from '../store';
+import { VIDEO_DIR, DATA_DIR, CACHE_DIR, hashId, fileExists, readDataFile, persistDataFile } from '../store';
 import { domainOf } from '../scanner/fetcher';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -63,38 +63,17 @@ export function runFfmpeg(args: string[], timeoutMs = 150000): Promise<{ code: n
   });
 }
 
-/**
- * Real duration (seconds) of an audio/video file, parsed from `ffmpeg -i`
- * stderr (ffmpeg-static ships no ffprobe). This measurement is what makes
- * voice-driven sync possible: scene lengths are built from the voice's
- * ACTUAL spoken lengths, never from guessed shares.
- */
-export async function probeDurationSec(absPath: string): Promise<number | null> {
-  try {
-    const res = await runFfmpeg(['-i', absPath], 30000);
-    return parseFfmpegDuration(res.stderr);
-  } catch {
-    return null;
-  }
-}
-
 // ── PRO MOTION ENGINE (v2) — canvas frame renderer with real motion design ──
 // (kinetic type, whip/zoomPunch/slideUp/glitch transitions, camera presets).
 // The legacy ffmpeg filter-chain path below stays as the graceful fallback.
 import { renderMotionClip, loadSceneImages } from './motion/engine';
-import { accentFor, transitionFor, TIMING, BEAT } from './motion/stylePack';
-import {
-  planVoiceSync,
-  planRescaledSingleVoice,
-  parseFfmpegDuration,
-  SYNC_FPS,
-  type VoiceSyncPlan,
-} from './voiceSync';
+import { accentFor, transitionFor, TIMING, BEAT, type TransitionKind } from './motion/stylePack';
 import { SEED_WEBSITE_URL } from '../seed';
+import { voiceSfxFilterGraph } from './audioMix';
 import type { MotionSceneSpec } from './motion/scenes';
 import { wrapWords } from './motion/draw';
 import { extractCutout } from './motion/cutout';
-import { camFor } from './motion/camera';
+import { camFor, type CameraPreset } from './motion/camera';
 
 function escDrawText(text: string): string {
   return text
@@ -147,10 +126,74 @@ async function resolveFont(): Promise<string> {
  * drawtext on the slim build, so text travels as pixels and is composited with
  * the always-available `overlay` filter at 0:0.
  */
+
+// ── Task-31 VIBE STYLES: every video gets its own visual family, every scene
+// its own layout. "Hamesha same edit" dies here — same photos, wildly
+// different films. The owner sells style/status/profit, so the LOOK must feel
+// like a lifestyle brand, not a catalog.
+type Vibe = {
+  name: string;
+  a1: string; // accent top
+  a2: string; // accent bottom
+  cardBg: string;
+  pill: string;
+  grade: string; // ffmpeg color grade family
+  tGrad: [string, string, string]; // title-card gradient stops
+  tAccent: string;
+};
+
+const VIBES: Vibe[] = [
+  {
+    name: 'hype',
+    a1: '#8b6cff',
+    a2: '#22d3ee',
+    cardBg: 'rgba(10, 13, 22, 0.88)',
+    pill: '#8b6cff',
+    grade: 'eq=saturation=1.35:contrast=1.14:brightness=0.012,vignette=PI/5.2,noise=alls=6',
+    tGrad: ['#120b2e', '#241458', '#0b0e17'],
+    tAccent: 'rgba(139, 108, 255, 0.35)',
+  },
+  {
+    name: 'lux',
+    a1: '#d4af37',
+    a2: '#f7e7b0',
+    cardBg: 'rgba(12, 14, 28, 0.92)',
+    pill: '#c9a227',
+    grade: 'eq=saturation=1.18:contrast=1.18:brightness=-0.006,colorbalance=rm=0.05:bm=-0.03,vignette=PI/4.6,noise=alls=4',
+    tGrad: ['#0d1026', '#1c2148', '#090a16'],
+    tAccent: 'rgba(212, 175, 55, 0.4)',
+  },
+  {
+    name: 'fresh',
+    a1: '#14b8a6',
+    a2: '#5eead4',
+    cardBg: 'rgba(8, 22, 24, 0.87)',
+    pill: '#0d9488',
+    grade: 'eq=saturation=1.22:contrast=1.06:brightness=0.03,vignette=PI/6,noise=alls=4',
+    tGrad: ['#06262a', '#0d4a4c', '#041618'],
+    tAccent: 'rgba(20, 184, 166, 0.4)',
+  },
+  {
+    name: 'street',
+    a1: '#f97316',
+    a2: '#ef4444',
+    cardBg: 'rgba(18, 10, 8, 0.9)',
+    pill: '#ea580c',
+    grade: 'eq=saturation=1.42:contrast=1.2:brightness=0.006,vignette=PI/5,noise=alls=7',
+    tGrad: ['#2a0e07', '#7c2212', '#160704'],
+    tAccent: 'rgba(249, 115, 22, 0.42)',
+  },
+];
+
+function vibeFor(...parts: (string | number)[]): Vibe {
+  const h = hashId(parts.join('|'));
+  return VIBES[parseInt(h.slice(0, 4), 16) % VIBES.length];
+}
+
 async function makeTextOverlayPng(
   text: string,
   outPath: string,
-  extra?: { price?: string; highlight?: string; brand?: string },
+  extra?: { price?: string; highlight?: string; brand?: string; vibe?: Vibe; layout?: number },
 ): Promise<void> {
   // Register display fonts — Poppins/Inter from @expo-google-fonts (traced into
   // the lambda via next.config outputFileTracingIncludes) with the bundled
@@ -199,7 +242,7 @@ async function makeTextOverlayPng(
     ctx.fillStyle = 'rgba(10, 13, 22, 0.55)';
     roundRect(bx, by, bw, bh, bh / 2);
     ctx.fill();
-    ctx.fillStyle = '#8b6cff';
+    ctx.fillStyle = (extra?.vibe ?? VIBES[0]).a1;
     ctx.beginPath();
     ctx.arc(bx + 44, by + bh / 2, 12, 0, Math.PI * 2);
     ctx.fill();
@@ -209,11 +252,13 @@ async function makeTextOverlayPng(
     ctx.textBaseline = 'alphabetic';
   }
 
-  // ── Caption card (bottom) ──
-  const marginX = 64;
+  // ── Caption card — LAYOUT ROTATION (Task-31: never the same frame twice) ──
+  const vibe = extra?.vibe ?? VIBES[0];
+  const layout = ((extra?.layout ?? 0) % 4 + 4) % 4;
+  const marginX = layout === 3 ? 0 : 64;
   const cardW = W - marginX * 2;
-  const innerX = marginX + 52;
-  const innerMaxW = cardW - 104;
+  const innerX = marginX + (layout === 2 ? 72 : 52);
+  const innerMaxW = cardW - (layout === 2 ? 144 : 104);
   // Width-based wrap + auto-shrink: character counts lie across fonts.
   const rawLines = wrapOverlay(text, 30).split('\n').slice(0, 3);
   let fontSize = 58;
@@ -227,17 +272,40 @@ async function makeTextOverlayPng(
   const hasHighlight = !!extra?.highlight;
   const priceRowH = extra?.price ? 104 : 0;
   const cardH = 44 + priceRowH + rawLines.length * lineH + (hasHighlight ? 58 : 0) + 30;
-  const cardY = H - 400 - cardH; // safe zone — clear of the bottom UI strip
+  // L0 bottom card · L1 top card · L2 center slab · L3 edge-to-edge lower ribbon
+  const cardY =
+    layout === 1 ? 330 // top (below the Shorts UI strip)
+    : layout === 2 ? Math.round(H * 0.36) // center slab
+    : H - 400 - cardH; // bottom (classic)
 
-  ctx.fillStyle = 'rgba(10, 13, 22, 0.88)';
-  roundRect(marginX, cardY, cardW, cardH, 34);
-  ctx.fill();
-  const grad = ctx.createLinearGradient(marginX, cardY, marginX, cardY + cardH);
-  grad.addColorStop(0, '#8b6cff');
-  grad.addColorStop(1, '#22d3ee');
-  ctx.fillStyle = grad;
-  roundRect(marginX, cardY, 14, cardH, 7);
-  ctx.fill();
+  if (layout !== 3) {
+    ctx.fillStyle = vibe.cardBg;
+    roundRect(marginX, cardY, cardW, cardH, layout === 2 ? 8 : 34);
+    ctx.fill();
+    const grad = ctx.createLinearGradient(marginX, cardY, marginX, cardY + cardH);
+    grad.addColorStop(0, vibe.a1);
+    grad.addColorStop(1, vibe.a2);
+    ctx.fillStyle = grad;
+    if (layout === 2) {
+      // center slab: accent bars top AND bottom
+      roundRect(marginX, cardY, cardW, 12, 6);
+      ctx.fill();
+      roundRect(marginX, cardY + cardH - 12, cardW, 12, 6);
+      ctx.fill();
+    } else {
+      roundRect(marginX, cardY, 14, cardH, 7);
+      ctx.fill();
+    }
+  } else {
+    // ribbon: edge-to-edge translucent strip with a thick accent left edge
+    ctx.fillStyle = vibe.cardBg;
+    ctx.fillRect(0, cardY, W, cardH);
+    const grad = ctx.createLinearGradient(0, cardY, 0, cardY + cardH);
+    grad.addColorStop(0, vibe.a1);
+    grad.addColorStop(1, vibe.a2);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, cardY, 18, cardH);
+  }
 
   // price pill — its OWN row at the top of the card (never overlaps the name)
   let ty = cardY + 44;
@@ -247,7 +315,7 @@ async function makeTextOverlayPng(
     const ph = 68;
     const px = marginX + cardW - 30 - pw;
     const py = cardY + 24;
-    ctx.fillStyle = '#8b6cff';
+    ctx.fillStyle = vibe.pill;
     roundRect(px, py, pw, ph, ph / 2);
     ctx.fill();
     ctx.fillStyle = '#ffffff';
@@ -281,7 +349,7 @@ async function makeTextOverlayPng(
  * brand chip and a thin accent line. Text is baked in, so these scenes skip the
  * floating overlay card.
  */
-async function makeTitleCardPng(title: string, subtitle: string, outPath: string, brand: string): Promise<void> {
+async function makeTitleCardPng(title: string, subtitle: string, outPath: string, brand: string, vibe: Vibe = VIBES[0]): Promise<void> {
   try {
     GlobalFonts.registerFromPath(path.join(process.cwd(), 'src/lib/fonts/DejaVuSans.ttf'), 'DejaVuSans');
     GlobalFonts.registerFromPath(path.join(process.cwd(), 'node_modules/@expo-google-fonts/poppins/500Medium/Poppins_500Medium.ttf'), 'Poppins');
@@ -297,13 +365,13 @@ async function makeTitleCardPng(title: string, subtitle: string, outPath: string
   const ctx = c.getContext('2d');
 
   const g = ctx.createLinearGradient(0, 0, W, H);
-  g.addColorStop(0, '#120b2e');
-  g.addColorStop(0.55, '#241458');
-  g.addColorStop(1, '#0b0e17');
+  g.addColorStop(0, vibe.tGrad[0]);
+  g.addColorStop(0.55, vibe.tGrad[1]);
+  g.addColorStop(1, vibe.tGrad[2]);
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, W, H);
 
-  ctx.strokeStyle = 'rgba(139, 108, 255, 0.35)';
+  ctx.strokeStyle = vibe.tAccent;
   ctx.lineWidth = 5;
   ctx.beginPath();
   ctx.arc(W * 0.82, H * 0.18, 190, 0, Math.PI * 2);
@@ -311,7 +379,7 @@ async function makeTitleCardPng(title: string, subtitle: string, outPath: string
   ctx.beginPath();
   ctx.arc(W * 0.12, H * 0.84, 260, 0, Math.PI * 2);
   ctx.stroke();
-  ctx.fillStyle = 'rgba(34, 211, 238, 0.16)';
+  ctx.fillStyle = vibe.tAccent;
   ctx.beginPath();
   ctx.arc(W * 0.82, H * 0.18, 120, 0, Math.PI * 2);
   ctx.fill();
@@ -331,7 +399,7 @@ async function makeTitleCardPng(title: string, subtitle: string, outPath: string
     ctx.arcTo(bx, by, bx + bw, by, bh / 2);
     ctx.closePath();
     ctx.fill();
-    ctx.fillStyle = '#22d3ee';
+    ctx.fillStyle = vibe.a2;
     ctx.beginPath();
     ctx.arc(bx + 52, by + bh / 2, 13, 0, Math.PI * 2);
     ctx.fill();
@@ -366,7 +434,7 @@ async function makeTitleCardPng(title: string, subtitle: string, outPath: string
       ty += 76;
     }
   }
-  ctx.fillStyle = '#22d3ee';
+  ctx.fillStyle = vibe.a1;
   ctx.fillRect(W * 0.38, H * 0.82, W * 0.24, 10);
   ctx.textAlign = 'left';
   await fs.writeFile(outPath, c.toBuffer('image/png'));
@@ -391,7 +459,7 @@ export async function cachedImagePath(product: Product, index: number): Promise<
 }
 
 /** Render the branded CTA end card as a PNG (real product thumbnail if available). */
-async function renderEndCard(product: Product, config: WebsiteConfig, outPath: string): Promise<void> {
+async function renderEndCard(product: Product, config: WebsiteConfig, outPath: string, vibe: Vibe = VIBES[0]): Promise<void> {
   // Register display fonts — the end card may render before any overlay has.
   try {
     GlobalFonts.registerFromPath(path.join(process.cwd(), 'src/lib/fonts/DejaVuSans.ttf'), 'DejaVuSans');
@@ -406,12 +474,12 @@ async function renderEndCard(product: Product, config: WebsiteConfig, outPath: s
   const canvas = createCanvas(W, H);
   const ctx = canvas.getContext('2d');
   const g = ctx.createLinearGradient(0, 0, W, H);
-  g.addColorStop(0, '#12142b');
-  g.addColorStop(1, '#2a1f5e');
+  g.addColorStop(0, vibe.tGrad[2]);
+  g.addColorStop(1, vibe.tGrad[1]);
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, W, H);
 
-  ctx.fillStyle = 'rgba(139,124,255,0.35)';
+  ctx.fillStyle = vibe.tAccent;
   ctx.beginPath();
   ctx.arc(W * 0.9, H * 0.1, 320, 0, Math.PI * 2);
   ctx.fill();
@@ -459,7 +527,7 @@ async function renderEndCard(product: Product, config: WebsiteConfig, outPath: s
   ctx.font = '500 44px Inter, sans-serif';
   ctx.fillText('Available now at', W / 2, ty + 36);
 
-  ctx.fillStyle = '#8b7cff';
+  ctx.fillStyle = vibe.a2;
   ctx.font = '700 56px Inter, sans-serif';
   const site = domainOf(config.ctaUrl || config.url) || config.name || 'our website';
   ctx.fillText(site, W / 2, ty + 122);
@@ -469,7 +537,7 @@ async function renderEndCard(product: Product, config: WebsiteConfig, outPath: s
   const btnH = 130;
   const bx = (W - btnW) / 2;
   const by = ty + 196;
-  ctx.fillStyle = '#8b7cff';
+  ctx.fillStyle = vibe.a1;
   ctx.beginPath();
   ctx.roundRect(bx, by, btnW, btnH, 65);
   ctx.fill();
@@ -504,15 +572,9 @@ const XF = 0.5; // cross-fade seconds
 
 interface AssembleOptions {
   outDir: string;
+  /** Content-addressed final name avoids serving a stale CDN-cached video. */
+  finalName?: string;
   voiceoverRelPath?: string | null;
-  /**
-   * Per-scene voice lines (voice-driven sync): each entry is one spoken line
-   * with its measured-at-assembly duration; sceneIndex == scenes.length
-   * targets the CTA end card. When present, scene durations are REBUILT
-   * from these lines (see voiceSync.ts) and each line is placed at its
-   * scene's speech start — picture and voice locked by construction.
-   */
-  voiceSegments?: Array<{ absPath: string; sceneIndex: number }>;
   musicRelPath?: string | null;
   subtitles?: boolean;
   /** Scene sources: real product images, designed posters (poster-to-video), or both */
@@ -527,6 +589,15 @@ interface AssembleOptions {
   sceneOverrides?: ({ imageAbsPath?: string | null; isPoster?: boolean } | null | undefined)[];
   /** Resolve a scene's productId to its product (multi-product packs). */
   resolveProduct?: (productId: string) => Product | undefined;
+  /**
+   * Edit Director AI — per-scene transition overrides ('cut' = hard cut /
+   * no transition). Falls back to the alternating vocabulary when null.
+   */
+  transitionOverrides?: (TransitionKind | 'cut' | null | undefined)[];
+  /** Task-28: per-scene camera move driven by the script's beat (tagada edit). */
+  cameraOverrides?: (CameraPreset | null)[] | null;
+  /** Tiny BGM attribution line on the end card (replaces removed caption credits). */
+  endCardCredit?: string | null;
   /** Called before each scene renders — lets the caller write progress + heartbeat. */
   onProgress?: (msg: string) => Promise<void> | void;
 }
@@ -537,13 +608,6 @@ export interface AssembleResult {
   durationSec: number;
   sizeBytes: number;
   log: string[];
-  /** Voice-sync outcome: how the final timeline was timed. */
-  voiceSyncMode: VoiceSyncPlan['mode'];
-  /** Effective per-scene durations actually rendered (voice-driven). */
-  sceneDurationsSec: number[];
-  endCardDurationSec: number;
-  /** The exact plan used — callers (pack music/SFX) plan with the same inputs. */
-  syncPlan: VoiceSyncPlan;
 }
 
 export async function assembleVideo(
@@ -558,54 +622,6 @@ export async function assembleVideo(
   const font = await resolveFont();
   const ffmpeg = await resolveFfmpeg();
   logLines.push(`ffmpeg: ${ffmpeg}`);
-
-  // ── VOICE-DRIVEN TIMELINE (sync fix) ───────────────────────────────────────
-  // The voice decides how long each picture stays on screen — never the
-  // other way round. Per-line segments (preferred) are measured and planned
-  // exactly; a legacy single-file voiceover rescales the blueprint
-  // proportionally so it fits instead of being truncated by -shortest.
-  const END_CARD_FALLBACK_SEC = 3.22;
-  const fallbackDurations = blueprint.scenes.map((s) => Math.max(0.5, s.durationSec));
-  const resolvedSegments: Array<{ absPath: string; sceneIndex: number; durationSec: number }> = [];
-  for (const seg of opts.voiceSegments ?? []) {
-    if (!seg?.absPath || !(await fileExists(seg.absPath))) continue;
-    const d = await probeDurationSec(seg.absPath);
-    if (d && d > 0) resolvedSegments.push({ absPath: seg.absPath, sceneIndex: seg.sceneIndex, durationSec: d });
-    else logLines.push(`voice-sync: segment for scene ${seg.sceneIndex} unmeasurable — skipped`);
-  }
-  let syncPlan: VoiceSyncPlan;
-  if (resolvedSegments.length > 0) {
-    syncPlan = planVoiceSync({
-      fallbackDurations,
-      endCardFallbackSec: END_CARD_FALLBACK_SEC,
-      segments: resolvedSegments,
-    });
-    logLines.push(
-      `voice-sync PER-LINE: ${resolvedSegments.length} line(s) measured — ` +
-        syncPlan.segments.map((s) => `scene ${s.sceneIndex + 1} @${s.startSec.toFixed(2)}s (${s.durationSec.toFixed(2)}s)`).join(', '),
-    );
-  } else {
-    const legacyVoiceAbs = opts.voiceoverRelPath ? path.join(VIDEO_DIR, opts.voiceoverRelPath) : null;
-    const legacyDur = legacyVoiceAbs && (await fileExists(legacyVoiceAbs)) ? await probeDurationSec(legacyVoiceAbs) : null;
-    if (legacyDur && legacyDur > 0) {
-      syncPlan = planRescaledSingleVoice({
-        fallbackDurations,
-        endCardFallbackSec: END_CARD_FALLBACK_SEC,
-        voiceDurationSec: legacyDur,
-      });
-      logLines.push(
-        `voice-sync RESCALED (single-file voice ${legacyDur.toFixed(1)}s): scene durations ×${syncPlan.scaleFactor.toFixed(2)} so picture length follows the voice`,
-      );
-    } else {
-      syncPlan = planVoiceSync({ fallbackDurations, endCardFallbackSec: END_CARD_FALLBACK_SEC, segments: [] });
-      logLines.push('voice-sync FIXED: no voiceover — blueprint durations used as-is');
-    }
-  }
-  const effectiveDurations = syncPlan.scenes.map((s) => s.durationSec);
-  const sceneStarts = syncPlan.scenes.map((s) => s.startSec);
-  logLines.push(
-    `timeline: scenes [${effectiveDurations.map((d) => d.toFixed(2)).join(', ')}] + endcard ${syncPlan.endCard.durationSec.toFixed(2)}s = ${syncPlan.totalSec.toFixed(2)}s`,
-  );
 
   // ── Scene clips ────────────────────────────────────────────────────────────
   // Scene image sources: real product photos and/or the designed posters
@@ -629,23 +645,35 @@ export async function assembleVideo(
     // photo into another product's scene when an override is missing.
     const scenePid = (blueprint.scenes[i] as { productId?: string } | undefined)?.productId;
     const sceneProduct = scenePid ? opts.resolveProduct?.(scenePid) : undefined;
+    if (scenePid && opts.resolveProduct && !sceneProduct) throw new Error(`No product for tagged scene ${i + 1}: ${scenePid}`);
     const base = sceneProduct ?? product;
     const n = Math.max(1, base.images?.length ?? 1);
     return { imgPath: await cachedImagePath(base, i % n), isPoster: false };
   };
 
+  // Task-31: each video gets its own VIBE family (palette + grade + layouts)
+  // seeded by its content — reruns of the same product set stay consistent,
+  // different packs look like different shows.
+  const vibe = vibeFor(...blueprint.scenes.map((s) => s.productId ?? 'x'), blueprint.scenes.length);
   const sceneFiles: string[] = [];
   const specChain: MotionSceneSpec[] = [];
+  let motionClock = 0;
+  // PASS BUDGET (Task-30 stall fix): a lambda pass has ~300s total. The motion
+  // engine can eat 150-200s on ONE scene — that killed every pass before its
+  // scene checkpoint landed, stalling the same scene forever. Strategy: run
+  // the heavy engine only in the FIRST minute of a pass (at most one engine
+  // scene), everything after falls to the fast Ken Burns path, and every
+  // scene render is hard-capped at 110s. Each pass now lands 2-4 checkpoints.
+  const passStart = Date.now();
   for (let i = 0; i < blueprint.scenes.length; i++) {
     const scene = blueprint.scenes[i];
-    // Voice-driven length: the picture stays up exactly as long as its
-    // spoken line (plus transition offset + tail pad) — snapped to frames.
-    const dur = effectiveDurations[i] ?? Math.max(0.5, scene.durationSec);
+    // Exact beat-synced length (scene durations are whole beats of the music).
+    const dur = Math.max(0.5, scene.durationSec);
     let { imgPath, isPoster } = await sceneSource(i);
     const isTitleCard = Boolean((scene as { titleCard?: boolean }).titleCard);
     if (isTitleCard) {
       const cardPng = path.join(workDir, `card_${String(i).padStart(2, '0')}.png`);
-      await makeTitleCardPng(scene.textOverlay ?? '', (scene as { highlightText?: string }).highlightText ?? '', cardPng, config.name || 'Machiavelli');
+      await makeTitleCardPng(scene.textOverlay ?? '', (scene as { highlightText?: string }).highlightText ?? '', cardPng, config.name || 'Machiavelli', vibe);
       imgPath = cardPng;
       isPoster = true; // text is baked in — skip the floating overlay
     }
@@ -653,7 +681,7 @@ export async function assembleVideo(
     // storage): a killed lambda resumes from finished scenes instead of
     // re-rendering everything — this is what keeps the 300s budget safe.
     const clipKey = hashId(
-      `motion-v4sync|${scene.textOverlay ?? ''}|${(scene as { highlightText?: string }).highlightText ?? ''}|${(scene as { priceText?: string }).priceText ?? ''}|${dur}|${Math.round((sceneStarts[i] ?? 0) * SYNC_FPS)}|${isTitleCard}|${path.basename(imgPath ?? 'none')}|${imgPath !== null && i % 5 === 3}`,
+      `kbv1|${scene.textOverlay ?? ''}|${(scene as { highlightText?: string }).highlightText ?? ''}|${(scene as { priceText?: string }).priceText ?? ''}|${dur}|${isTitleCard}|${path.basename(imgPath ?? 'none')}|${imgPath !== null && i % 5 === 3}`,
     ).slice(0, 10);
     const clipRel = `videos/${opts.outDir}/sc_${String(i).padStart(2, '0')}_${clipKey}.mp4`;
     const sceneOut = path.join(VIDEO_DIR, ...clipRel.split('/'));
@@ -671,7 +699,12 @@ export async function assembleVideo(
     }
 
     // ── PRO MOTION ENGINE: full motion-design frames (canvas → rawvideo) ──
-    if (process.env.MOTION_ENGINE !== '0') {
+    // OPT-IN (Task-30 reliability): the canvas→rawvideo engine can outlive its
+    // own timeout as an orphaned ffmpeg child and starve the rest of the pass,
+    // freezing renders at one scene forever. The default is the fast, smooth
+    // Ken Burns path (eased pans/zooms + overlays + SFX). Set MOTION_ENGINE=1
+    // to try the heavy engine for the first minute of a pass.
+    if (process.env.MOTION_ENGINE === '1' && Date.now() - passStart < 60_000) {
       try {
         const scenePid = (scene as { productId?: string }).productId;
         const sceneProduct = scenePid ? opts.resolveProduct?.(scenePid) : undefined;
@@ -694,7 +727,12 @@ export async function assembleVideo(
           : imgPath;
         // Photoroom-style cutout (cached, never fails hard — null = card mode).
         const cutoutPath =
-          heroImg && !(isPoster && !isTitleCard) ? await extractCutout(heroImg, path.join(process.cwd(), 'data', 'cutouts')) : null;
+          heroImg && !(isPoster && !isTitleCard)
+            ? await Promise.race([
+                extractCutout(heroImg, path.join(process.cwd(), 'data', 'cutouts')),
+                new Promise<null>((res) => setTimeout(() => res(null), 25000)), // never stall a scene on cutout
+              ])
+            : null;
         const spec: MotionSceneSpec = {
           kind,
           durationSec: dur,
@@ -704,21 +742,32 @@ export async function assembleVideo(
           callouts: kind === 'productB' && hl ? wrapWords(hl, 26).slice(0, 3) : undefined,
           images: await loadSceneImages([heroImg, isPoster ? null : extraImg]),
           cutout: cutoutPath ? (await loadSceneImages([cutoutPath]))[0] : null,
-          camera: camFor(productIdx, kind === 'productB'),
+          camera: opts.cameraOverrides?.[i] ?? camFor(productIdx, kind === 'productB'),
           accent: accentFor(kind === 'hook' || kind === 'loop' ? 0 : productIdx),
           brand: config.name || 'Machiavelli',
-          clock: sceneStarts[i] ?? 0,
+          clock: motionClock,
         };
+        motionClock += dur;
         const prev = specChain.length > 0 ? specChain[specChain.length - 1] : null;
         specChain.push(spec);
-        await renderMotionClip({
-          spec,
-          prevSpec: i > 0 ? prev : null,
-          transitionIn: i > 0 ? transitionFor(i) : null,
-          outPath: sceneOut,
-          ffmpeg,
-          posterMode: isPoster && !isTitleCard,
-        });
+        const tOv = opts.transitionOverrides?.[i] ?? null;
+        // HARD time bound (Task-30 bugfix): a scene render that outlives the
+        // lambda pass used to die mid-scene and re-die on every resume — stuck
+        // at "scene 9/13" forever. On timeout we throw into the fast Ken Burns
+        // fallback below so the pipeline ALWAYS moves forward.
+        await Promise.race([
+          renderMotionClip({
+            spec,
+            prevSpec: i > 0 ? prev : null,
+            transitionIn: i > 0 ? (tOv === 'cut' ? null : (tOv ?? transitionFor(i))) : null,
+            outPath: sceneOut,
+            ffmpeg,
+            posterMode: isPoster && !isTitleCard,
+          }),
+          new Promise<never>((_res, rej) =>
+            setTimeout(() => rej(new Error(`motion render exceeded 110s budget (scene ${i + 1})`)), 110000),
+          ),
+        ]);
         sceneFiles.push(sceneOut);
         await persistDataFile(clipRel); // checkpoint: survives lambda kills + instance switches
         logLines.push(`scene ${i + 1}/${blueprint.scenes.length} motion-rendered (${dur}s)`);
@@ -760,6 +809,8 @@ export async function assembleVideo(
         price: (scene as { priceText?: string }).priceText,
         highlight: (scene as { highlightText?: string }).highlightText,
         brand: config.name || undefined,
+        vibe,
+        layout: (i + VIBES.indexOf(vibe)) % 4, // different layout per scene AND per video
       });
       textInput.push('-loop', '1', '-t', String(dur), '-i', ovPng);
       // Text animation: quick ease-out slide-up + fade in. On fast beat cuts the
@@ -780,7 +831,7 @@ export async function assembleVideo(
     // Color grade kills the washed-out ("fika") look: richer saturation +
     // contrast, a soft vignette focuses the eye on the subject, and a whisper
     // of film grain unifies mixed-source photos into one aesthetic.
-    const grade = 'eq=saturation=1.30:contrast=1.12:brightness=0.012,vignette=PI/5.5,noise=alls=5';
+    const grade = vibe.grade;
     // Hard cuts between beats keep the edit punchy; only 'fade' scenes dip to black.
     const cut = (scene.transition ?? '').toLowerCase().includes('cut');
     const fades = cut
@@ -832,7 +883,7 @@ export async function assembleVideo(
   }
 
   // ── End card scene ─────────────────────────────────────────────────────────
-  const endDur = syncPlan.endCard.durationSec; // voice-driven (CTA line) or 3.22s fallback
+  const endDur = 3.22; // loop-bridge 2 beats + 2.15s CTA hold — keep in sync with dailyPack's END_CARD_SEC
   const endOut = path.join(workDir, 'scene_end.mp4');
   let endcardDone = false;
   if (process.env.MOTION_ENGINE !== '0') {
@@ -842,13 +893,14 @@ export async function assembleVideo(
         kind: 'endcard',
         durationSec: endDur,
         title: 'Shop Now',
-        sub: `${config.name || 'Machiavelli'} · 5 live picks · verified 4★+`,
+        sub: `${config.name || 'Machiavelli'} · 3 live picks · verified 4★+`,
         badge: '★ 4+ · Curated picks',
         url: siteUrl,
+        credit: opts.endCardCredit ?? undefined,
         images: [],
         accent: accentFor(0),
         brand: config.name || 'Machiavelli',
-        clock: syncPlan.endCard.startSec,
+        clock: motionClock,
       };
       const prev = specChain.length > 0 ? specChain[specChain.length - 1] : null;
       specChain.push(endSpec);
@@ -867,7 +919,7 @@ export async function assembleVideo(
   }
   if (!endcardDone) {
     const endCardPng = path.join(workDir, 'endcard.png');
-    await renderEndCard(product, config, endCardPng);
+    await renderEndCard(product, config, endCardPng, vibe);
     const endRes = await runFfmpeg([
       '-y',
       '-loop',
@@ -877,7 +929,7 @@ export async function assembleVideo(
       '-i',
       endCardPng,
       '-vf',
-      'scale=1080:1920,fade=t=in:st=0:d=0.3,eq=saturation=1.30:contrast=1.12:brightness=0.012,vignette=PI/5.5,noise=alls=5,format=yuv420p',
+      `scale=1080:1920,fade=t=in:st=0:d=0.3,${vibe.grade},format=yuv420p`,
       '-r',
       String(FPS),
       '-c:v',
@@ -894,172 +946,126 @@ export async function assembleVideo(
   }
   sceneFiles.push(endOut);
 
-  // ── Concatenate scene clips ────────────────────────────────────────────────
-  const listPath = path.join(workDir, 'concat.txt');
-  await fs.writeFile(listPath, sceneFiles.map((f) => `file '${f}'`).join('\n'), 'utf-8');
-  const silent = path.join(workDir, 'silent.mp4');
-  const concatRes = await runFfmpeg([
-    '-y',
-    '-f',
-    'concat',
-    '-safe',
-    '0',
-    '-i',
-    listPath,
-    '-c',
-    'copy',
-    silent,
-  ]);
-  if (concatRes.code !== 0) throw new Error(`FFmpeg concat failed: ${concatRes.stderr.slice(-400)}`);
-  logLines.push(`concatenated ${sceneFiles.length} clips`);
-
-  // ── Concat drift guard ─────────────────────────────────────────────────────
-  // Stream-copy concat can inherit per-clip timestamp offsets, which surface
-  // as "picture came early/late" on later scenes. Verify the joined length
-  // against the frame-exact plan; on drift, re-encode once with CFR
-  // timestamps reset so every cut lands on its planned frame.
-  let silentUsable = silent;
-  const expectedSec = syncPlan.totalSec;
-  const joinedSec = await probeDurationSec(silent);
-  if (joinedSec && Math.abs(joinedSec - expectedSec) > 0.2) {
-    logLines.push(`concat drift detected: expected ${expectedSec.toFixed(2)}s, joined ${joinedSec.toFixed(2)}s — normalizing timestamps (CFR re-encode)`);
-    const fixed = path.join(workDir, 'silent_fixed.mp4');
-    const fixRes = await runFfmpeg([
-      '-y', '-i', silent,
-      '-vf', `setpts=PTS-STARTPTS,fps=${FPS},format=yuv420p`,
-      '-r', String(FPS),
-      '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '26', '-an',
-      fixed,
-    ]);
-    if (fixRes.code === 0) {
-      silentUsable = fixed;
-      const fixedSec = await probeDurationSec(fixed);
-      logLines.push(`concat normalized: ${fixedSec?.toFixed(2) ?? '?'}s`);
-    } else {
-      logLines.push(`concat normalization failed (keeping stream-copy): ${fixRes.stderr.slice(-200)}`);
-    }
-  } else if (joinedSec) {
-    logLines.push(`concat check OK: ${joinedSec.toFixed(2)}s vs planned ${expectedSec.toFixed(2)}s`);
-  }
-
-  // ── Synced voice track (per-line placement) ────────────────────────────────
-  // Each measured line is delayed to its scene's speech-start and all lines
-  // are summed into ONE voice track whose timeline IS the plan. The final
-  // mix then treats it like any voice file at t=0 — sample-exact alignment.
-  let syncedVoiceAbs: string | null = null;
-  if (syncPlan.mode === 'per-line' && syncPlan.segments.length > 0) {
-    const bySceneQueue = new Map<number, string[]>();
-    for (const seg of resolvedSegments) {
-      const q = bySceneQueue.get(seg.sceneIndex) ?? [];
-      q.push(seg.absPath);
-      bySceneQueue.set(seg.sceneIndex, q);
-    }
-    const ordered: Array<{ absPath: string; startSec: number }> = [];
-    for (const planned of syncPlan.segments) {
-      const absPath = bySceneQueue.get(planned.sceneIndex)?.shift();
-      if (absPath) ordered.push({ absPath, startSec: planned.startSec });
-    }
-    if (ordered.length === syncPlan.segments.length) {
-      const syncedOut = path.join(workDir, 'voice_synced.wav');
-      const buildFilter = (withNormalize: boolean) => {
-        const parts = ordered.map((o, k) => `[${k}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,adelay=${Math.round(o.startSec * 1000)}|${Math.round(o.startSec * 1000)}[v${k}]`);
-        const labels = ordered.map((_, k) => `[v${k}]`).join('');
-        const amix = withNormalize
-          ? `${labels}amix=inputs=${ordered.length}:duration=longest:normalize=0:dropout_transition=0[vo]`
-          : `${labels}amix=inputs=${ordered.length}:duration=longest:dropout_transition=0,volume=${ordered.length}[vo]`;
-        return [...parts, amix].join(';');
-      };
-      const buildArgs = (withNormalize: boolean): string[] => [
-        '-y',
-        ...ordered.flatMap((o) => ['-i', o.absPath]),
-        '-filter_complex', buildFilter(withNormalize),
-        '-map', '[vo]', '-ac', '2', '-ar', '44100', '-c:a', 'pcm_s16le',
-        syncedOut,
-      ];
-      let built = await runFfmpeg(buildArgs(true));
-      if (built.code !== 0) {
-        // Older ffmpeg without amix normalize=0 — compensate its 1/N mix gain.
-        logLines.push('voice-sync build retry without normalize=0 (older ffmpeg)');
-        built = await runFfmpeg(buildArgs(false));
-      }
-      if (built.code === 0 && (await fileExists(syncedOut))) {
-        syncedVoiceAbs = syncedOut;
-        logLines.push(`voice-sync track built: ${ordered.length} line(s) placed at planned starts`);
-      } else {
-        logLines.push(`voice-sync track build FAILED: ${built.stderr.slice(-300)} — falling back to single voice file if present`);
-      }
-    }
-  }
-
-  // ── Audio mix + optional burned subtitles ──────────────────────────────────
-  const legacyVoiceAbs = opts.voiceoverRelPath ? path.join(VIDEO_DIR, opts.voiceoverRelPath) : null;
-  const voiceAbs = syncedVoiceAbs ?? legacyVoiceAbs;
-  const voiceIsSynced = syncedVoiceAbs !== null;
-  const musicAbs = opts.musicRelPath ? path.join(process.cwd(), 'data', opts.musicRelPath) : null;
+  // ── Task-33: FIVE SECTION CLIPS (owner's architecture) ─────────────────────
+  // A = intro, B/C/D = one product each, E = outro + end card. Every section
+  // becomes its OWN clip carrying its OWN audio slice — product N's clip can
+  // only ever show product N while its voice plays — then the five clips are
+  // concatenated into the final video. Sync across sections is structural:
+  // impossible to show product 3 while the voice talks about product 2.
+  const resolveDataPath = (rel: string) => (path.isAbsolute(rel) ? rel : path.join(DATA_DIR, rel));
+  const voiceAbs = opts.voiceoverRelPath ? resolveDataPath(opts.voiceoverRelPath) : null;
+  const musicAbs = opts.musicRelPath ? resolveDataPath(opts.musicRelPath) : null;
   const hasVoice = voiceAbs ? await fileExists(voiceAbs) : false;
+  if (voiceAbs && !hasVoice) throw new Error('Requested voiceover is missing; refusing to render a silent video');
   const hasMusic = musicAbs ? await fileExists(musicAbs) : false;
 
-  const finalPath = path.join(workDir, 'final.mp4');
-  const args: string[] = ['-y', '-i', silentUsable];
-  if (hasVoice) args.push('-i', voiceAbs!);
-  if (hasMusic) args.push('-i', musicAbs!);
-
-  const filters: string[] = [];
-  const mixParts: string[] = [];
-  // Real assembled length = the voice-driven plan (scenes + CTA end card).
-  const totalSec = syncPlan.totalSec;
+  const finalName = opts.finalName ?? 'final.mp4';
+  if (!/^final(?:-[a-f0-9]{8,32})?\.mp4$/.test(finalName)) throw new Error('Invalid final filename');
+  const finalPath = path.join(workDir, finalName);
+  // Real assembled length = exact scene beats + the CTA end card.
+  const totalSec = blueprint.scenes.reduce((s, sc) => s + Math.max(0.5, sc.durationSec), 0) + endDur;
   const fadeStart = Math.max(0, totalSec - 0.3); // tiny tail fade — the beat must stay on-grid for loops
-  // Synced voice is ALREADY placed on the plan timeline — no extra delay.
-  // Legacy single-file voice keeps its 200ms headroom delay (its rescaled
-  // plan already accounts for that lead-in).
-  const voiceDelay = voiceIsSynced ? '' : ',adelay=200|200';
-  if (hasVoice && hasMusic) {
-    // Voice rides above the bed; sidechain ducking drops the music while the
-    // voice speaks (the professional "audio ducking" move). The MUSIC stays
-    // locked at t=0 so beats/SFX stay glued to the (voice-timed) cuts.
-    filters.push(`[${1}:a]aresample=44100,volume=1.7${voiceDelay}[vo]`);
-    filters.push(`[${2}:a]aresample=44100,volume=0.30[mu]`);
-    filters.push(`[mu][vo]sidechaincompress=threshold=0.06:ratio=10:attack=25:release=350[mud]`);
-    filters.push(`[vo][mud]amix=inputs=2:duration=first:dropout_transition=3[aout]`);
-    mixParts.push('[aout]');
-  } else if (hasVoice) {
-    filters.push(`[${1}:a]aresample=44100,apad${voiceDelay}[aout]`);
-    mixParts.push('[aout]');
-  } else if (hasMusic) {
-    filters.push(`[${1}:a]aresample=44100,volume=0.30,afade=t=out:st=${fadeStart.toFixed(2)}:d=0.3[aout]`);
-    mixParts.push('[aout]');
-  } else {
-    filters.push(`anullsrc=channel_layout=stereo:sample_rate=44100[si]`);
+
+  // Full mixed audio (voice + optional ducked bed) built ONCE, then sliced per
+  // section at exact video-time boundaries. The old 200ms voice delay is GONE:
+  // the voice starts at t=0, locked to the scene windows (Task-33 "perfect
+  // timing"). Audio inputs resolve against the DATA ROOT (not VIDEO_DIR).
+  const mixWav = path.join(workDir, 'mix_full.wav');
+  {
+    const mArgs: string[] = ['-y'];
+    if (hasVoice) mArgs.push('-i', voiceAbs!);
+    if (hasMusic) mArgs.push('-i', musicAbs!);
+    const filters: string[] = [];
+    const mixParts: string[] = [];
+    if (hasVoice && hasMusic) {
+      // Voice rides above the bed; sidechain ducking drops the bed under speech.
+      // Task-41j (owner: "eska volume thoda down lag raha hai. Energetic banao.
+      // Jisse log sunne") — the video voice rides LOUDER (1.7 -> 1.9) behind a
+      // brickwall limiter so it can never clip.
+      // Pad silence after speech so end-card SFX do not disappear when the
+      // voice ends; the graph also splits the sidechain key correctly.
+      filters.push(voiceSfxFilterGraph());
+      mixParts.push('[aout]');
+    } else if (hasVoice) {
+      filters.push(`[0:a]aresample=44100,volume=1.9,alimiter=limit=0.95:level=0,apad[aout]`);
+      mixParts.push('[aout]');
+    } else if (hasMusic) {
+      filters.push(`[0:a]aresample=44100,volume=0.30,afade=t=out:st=${fadeStart.toFixed(2)}:d=0.3[aout]`);
+      mixParts.push('[aout]');
+    }
+    if (mixParts.length > 0) {
+      mArgs.push('-filter_complex', filters.join(';'), '-map', '[aout]');
+    } else {
+      mArgs.push('-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100');
+    }
+    mArgs.push('-t', totalSec.toFixed(3), '-ar', '44100', '-ac', '2', mixWav);
+    const mixRes = await runFfmpeg(mArgs);
+    if (mixRes.code !== 0) throw new Error(`FFmpeg audio mix failed: ${mixRes.stderr.slice(-400)}`);
+    logLines.push(hasVoice ? 'voice mixed (full track)' : hasMusic ? 'bed mixed (full track)' : 'silent audio built');
   }
 
-  // Scene text is already composited per-scene via canvas overlays. ffmpeg-static
-  // has NO drawtext filter (live-verified), so there is no final burn-in pass —
-  // the video stream is copied and only audio is mixed: near-instant.
-  args.push('-filter_complex', filters.join(';'));
-  args.push('-map', '0:v');
-  if (mixParts.length > 0) args.push('-map', '[aout]');
-  else args.push('-map', '[si]');
-  // -shortest + an explicit -t at the planned total on EVERY path: a longer
-  // music bed (or apad'd voice) must never stretch the output past the
-  // picture, and the voice span equals the picture span by construction.
-  args.push('-t', totalSec.toFixed(3), '-shortest', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', finalPath);
+  // Clip durations + section tags (scenes in order; the end card joins E).
+  const clipDurs: number[] = blueprint.scenes.map((sc) => Math.max(0.5, sc.durationSec));
+  clipDurs.push(endDur);
+  const sectionOf: number[] = blueprint.scenes.map((sc) => (sc as { section?: number }).section ?? 4);
+  sectionOf.push(4);
+  // Group CONSECUTIVE clips per section (sections are contiguous by design).
+  const secGroups: Array<{ sec: number; idxs: number[] }> = [];
+  sceneFiles.forEach((_, i) => {
+    const sec = sectionOf[i] ?? 4;
+    const g = secGroups[secGroups.length - 1];
+    if (g && g.sec === sec) g.idxs.push(i);
+    else secGroups.push({ sec, idxs: [i] });
+  });
 
-  const finalRes = await runFfmpeg(args);
-  if (finalRes.code !== 0) throw new Error(`FFmpeg final render failed: ${finalRes.stderr.slice(-600)}`);
-  logLines.push(hasVoice ? `voiceover mixed (${syncPlan.mode}${voiceIsSynced ? ', per-line placed' : ''})` : hasMusic ? 'music mixed' : 'silent track added');
+  const secClips: string[] = [];
+  let audioT = 0;
+  for (const grp of secGroups) {
+    const dur = grp.idxs.reduce((s, i) => s + (clipDurs[i] ?? 0), 0);
+    // 1) this section's silent video = only ITS clips
+    const gList = path.join(workDir, `concat_sec${grp.sec}.txt`);
+    await fs.writeFile(gList, grp.idxs.map((i) => `file '${sceneFiles[i]}'`).join('\n'), 'utf-8');
+    const gSilent = path.join(workDir, `sec${grp.sec}_silent.mp4`);
+    const cRes = await runFfmpeg(['-y', '-f', 'concat', '-safe', '0', '-i', gList, '-c', 'copy', gSilent]);
+    if (cRes.code !== 0) throw new Error(`FFmpeg section ${grp.sec} concat failed: ${cRes.stderr.slice(-300)}`);
+    // 2) mux with THIS section's slice of the mixed audio — its own voice.
+    const gOut = path.join(workDir, `sec${grp.sec}.mp4`);
+    const mRes = await runFfmpeg([
+      '-y', '-i', gSilent,
+      '-ss', audioT.toFixed(3), '-t', dur.toFixed(3), '-i', mixWav,
+      '-map', '0:v', '-map', '1:a',
+      '-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k', '-ar', '44100',
+      gOut,
+    ]);
+    if (mRes.code !== 0) throw new Error(`FFmpeg section ${grp.sec} mux failed: ${mRes.stderr.slice(-300)}`);
+    secClips.push(gOut);
+    audioT += dur;
+    logLines.push(`section ${grp.sec}: ${grp.idxs.length} clip(s), ${dur.toFixed(2)}s with voice`);
+  }
+
+  // 3) join the section clips into the full video (re-encode = safe timestamps).
+  const finalList = path.join(workDir, 'final_concat.txt');
+  await fs.writeFile(finalList, secClips.map((f) => `file '${f}'`).join('\n'), 'utf-8');
+  const finalRes = await runFfmpeg([
+    '-y', '-f', 'concat', '-safe', '0', '-i', finalList,
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20',
+    '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart',
+    finalPath,
+  ]);
+  if (finalRes.code !== 0) throw new Error(`FFmpeg final concat failed: ${finalRes.stderr.slice(-600)}`);
+  logLines.push(`joined ${secClips.length} section clips into final video`);
 
   const stat = await fs.stat(finalPath);
+  // Scene clips are trimmed by the fade-overlap margin (XF) before concatenation
+  const durationSec =
+    blueprint.scenes.reduce((s, sc) => s + Math.max(0.5, sc.durationSec), 0) + endDur;
 
   return {
     videoPath: finalPath,
-    relPath: path.join('videos', opts.outDir, 'final.mp4'),
-    durationSec: Math.round(totalSec * 10) / 10,
+    relPath: path.join('videos', opts.outDir, finalName),
+    durationSec: Math.round(durationSec * 10) / 10,
     sizeBytes: stat.size,
     log: logLines,
-    voiceSyncMode: syncPlan.mode,
-    sceneDurationsSec: effectiveDurations,
-    endCardDurationSec: endDur,
-    syncPlan,
   };
 }
 

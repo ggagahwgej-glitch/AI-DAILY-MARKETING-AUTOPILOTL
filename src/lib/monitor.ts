@@ -16,7 +16,7 @@ import { readDB, updateDB, log } from './store';
 import { fetchStoreCatalog, type StoreProduct } from './providers/storeSync';
 import type { MonitorState, Product, StoreEvent, VisitEvent, VisitorStats } from './types';
 
-const MONITOR_TTL_MS = 15 * 60 * 1000; // re-check feed at most every 15 min (unless forced)
+const MONITOR_TTL_MS = 60 * 1000; // Task-42: LIVE-TIME store awareness — re-check the feed every 60s (owner: "jo bhi product add hota ya ghatta toh live time me pata cal jata")
 const MAX_STORE_EVENTS = 60;
 const MAX_VISIT_EVENTS = 400;
 
@@ -38,10 +38,10 @@ function mapFeedProduct(item: StoreProduct, existingId?: string): Product {
     id: existingId ?? `mch-${slugify(name) || Date.now().toString(36)}`,
     name,
     url: item.link || item.url || '',
-    description: '',
+    description: item.details ?? '',
     price: priceVal ? { value: priceVal, currency: null } : null,
     category: item.category ?? null,
-    images: [],
+    images: feedImages(item),
     highlights: [],
     availability: null,
     brand: item.store ?? null,
@@ -51,7 +51,21 @@ function mapFeedProduct(item: StoreProduct, existingId?: string): Product {
     scrapedAt: new Date().toISOString(),
     source: 'monitor',
     missing: [],
+    // Task-42: this product IS on the live store feed right now — the monitor
+    // must know it as a feed product so its REMOVAL can be detected later.
+    lastSeenInFeedAt: new Date().toISOString(),
+    delistedAt: null,
   } as unknown as Product;
+}
+
+const STORE_ORIGIN = 'https://machiavelli-in.vercel.app';
+
+/** Feed images may be absolute or store-relative ("/products/…") — normalize both. */
+function feedImages(item: StoreProduct): string[] {
+  return (item.images ?? [])
+    .filter((u): u is string => typeof u === 'string' && u.trim() !== '')
+    .map((u) => (u.startsWith('http') ? u : `${STORE_ORIGIN}${u.startsWith('/') ? '' : '/'}${u}`))
+    .slice(0, 6);
 }
 
 function diffDetail(p: Product, item: StoreProduct): string | null {
@@ -140,17 +154,42 @@ export async function runStoreMonitor(force = false): Promise<{
         fresh.id = id;
         touched.set(id, fresh);
         added++;
-        newEvents.push({
-          at: now,
-          type: 'added',
-          productId: id,
-          productName: fresh.name,
-          detail: `new product live on the store${fresh.price?.value ? ` · ${fresh.price.value}` : ''}${fresh.rating ? ` · ★ ${fresh.rating}` : ''}`,
-        });
+        // Same event never recorded twice (concurrent monitor passes race).
+        const dupAdd = (db0.storeEvents ?? []).some(
+          (e) => e.type === 'added' && e.productId === id && Date.now() - new Date(e.at).getTime() < 3600 * 1000,
+        );
+        if (!dupAdd) {
+          newEvents.push({
+            at: now,
+            type: 'added',
+            productId: id,
+            productName: fresh.name,
+            detail: `new product live on the store${fresh.price?.value ? ` · ${fresh.price.value}` : ''}${fresh.rating ? ` · ★ ${fresh.rating}` : ''}`,
+          });
+        }
         continue;
       }
       const detail = diffDetail(hit, item);
-      if (detail) {
+      const feedImgs = feedImages(item);
+      const needsMedia = (hit.images?.length ?? 0) === 0 && feedImgs.length > 0;
+      const needsDesc = !hit.description && Boolean(item.details);
+      // Task-42: RELISTED — the product had vanished from the store feed and is
+      // BACK on the store. Clear the delisted mark and tell the owner live.
+      const wasDelisted = Boolean(hit.delistedAt);
+      const seenNow: Product = { ...hit, lastSeenInFeedAt: now, delistedAt: null };
+      if (wasDelisted) {
+        touched.set(seenNow.id, seenNow);
+        const dupRe = (db0.storeEvents ?? []).some(
+          (e) => e.type === 'relisted' && e.productId === seenNow.id && Date.now() - new Date(e.at).getTime() < 3600 * 1000,
+        );
+        if (!dupRe) {
+          newEvents.push({ at: now, type: 'relisted', productId: seenNow.id, productName: seenNow.name, detail: 'wapas store par aa gaya' });
+        }
+        updated++;
+      } else {
+        touched.set(seenNow.id, seenNow);
+      }
+      if (detail || needsMedia || needsDesc) {
         const feedPrice =
           item.price && String(item.price).trim()
             ? String(item.price).trim()
@@ -162,14 +201,24 @@ export async function runStoreMonitor(force = false): Promise<{
             ? String(item.rating).trim()
             : hit.rating ?? null;
         const next: Product = {
-          ...hit,
+          ...seenNow,
           price: feedPrice ? { value: feedPrice, currency: null } : hit.price,
           rating: feedRating,
+          // Backfill media/description silently — a product without images can
+          // never be selected (eligibility gate), so this matters more than the
+          // cosmetic diff detail.
+          images: (hit.images?.length ?? 0) > 0 ? hit.images : feedImgs,
+          description: hit.description || item.details || '',
           scrapedAt: now,
         };
         touched.set(next.id, next);
-        updated++;
-        newEvents.push({ at: now, type: 'updated', productId: next.id, productName: next.name, detail });
+        if (detail) {
+          updated++;
+          const dupUpd = (db0.storeEvents ?? []).some(
+            (e) => e.type === 'updated' && e.productId === next.id && Date.now() - new Date(e.at).getTime() < 3600 * 1000,
+          );
+          if (!dupUpd) newEvents.push({ at: now, type: 'updated', productId: next.id, productName: next.name, detail });
+        }
       }
     }
 
@@ -179,15 +228,27 @@ export async function runStoreMonitor(force = false): Promise<{
       const u = it.link || it.url;
       feedKeys.add(u ? normUrl(u) : normName(it.name ?? ''));
     }
+    // Task-42 (owner: "jo bhi product add hota ya ghatta toh usai bhi Live
+    // time me pata cal jata. Esai sahi karo") — THE GHATNA (removal) DETECTOR.
+    // The old condition (p.source !== 'monitor') excluded EVERY product the
+    // monitor itself had added — i.e. every real store product — so removals
+    // were NEVER detected. NOW: a product that HAS been seen on the feed
+    // (lastSeenInFeedAt set) and is no longer in it → 'delisted' event + the
+    // product is marked delistedAt (it stays in the pool for history, but the
+    // mark clears when it ever returns — see the relisted branch above).
+    let delistedCount = 0;
     for (const p of db0.products) {
+      if (!p.lastSeenInFeedAt || p.delistedAt) continue; // never a store product, or already reported
       const k = p.url ? normUrl(p.url) : normName(p.name);
-      if (!feedKeys.has(k) && p.source !== 'monitor') {
-        // only report once per product (skip if a delisted event already exists recently)
+      if (!feedKeys.has(k)) {
+        const gone: Product = { ...p, delistedAt: now };
+        touched.set(gone.id, gone);
+        delistedCount++;
         const already = (db0.storeEvents ?? []).some(
-          (e) => e.type === 'delisted' && e.productId === p.id && Date.now() - new Date(e.at).getTime() < 7 * 24 * 3600 * 1000,
+          (e) => e.type === 'delisted' && e.productId === p.id && Date.now() - new Date(e.at).getTime() < 24 * 3600 * 1000,
         );
         if (!already) {
-          newEvents.push({ at: now, type: 'delisted', productId: p.id, productName: p.name, detail: 'no longer on the store feed' });
+          newEvents.push({ at: now, type: 'delisted', productId: p.id, productName: p.name, detail: 'store se hat gaya (no longer on the store feed)' });
         }
       }
     }
@@ -199,6 +260,7 @@ export async function runStoreMonitor(force = false): Promise<{
       trackedCount: db0.products.length + added,
       added,
       updated,
+      delisted: delistedCount,
     };
 
     await updateDB((db) => {
@@ -212,7 +274,7 @@ export async function runStoreMonitor(force = false): Promise<{
     });
 
     if (newEvents.length > 0) {
-      await log('monitor', `Machiavelli monitor: ${added} added, ${updated} updated — ${newEvents.map((e) => e.productName).slice(0, 3).join(', ')}`, 'success');
+      await log('monitor', `Machiavelli monitor: ${added} added, ${updated} updated, ${delistedCount} hat gaye — ${newEvents.map((e) => `${e.type}: ${e.productName}`).slice(0, 4).join(', ')}`, 'success');
     }
     return { monitor, events: (newEvents.length ? newEvents : (db0.storeEvents ?? [])).slice(0, 12) };
   } catch (err) {

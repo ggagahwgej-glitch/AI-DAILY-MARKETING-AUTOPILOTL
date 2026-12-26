@@ -33,12 +33,61 @@ export async function GET(req: Request, ctx: { params: Promise<{ path: string[] 
   if (!abs.startsWith(path.resolve(DATA_DIR))) {
     return new Response('Forbidden', { status: 403 });
   }
+  // Sensitive-file guard — never serve secrets or app data, even if a file
+  // with that name exists on disk or in shared storage. Artifacts are media
+  // and text only; JSON/data/secret material must never leave the server.
+  const base = path.basename(rel).toLowerCase();
+  const fext = path.extname(rel).toLowerCase();
+  const forbidden =
+    base.startsWith('.') ||
+    base === 'secrets.json' ||
+    base === 'db.json' ||
+    base.includes('secret') ||
+    base.includes('credential') ||
+    base.includes('token') ||
+    base === '.env' ||
+    base.startsWith('.env') ||
+    fext === '.json' ||
+    fext === '.env';
+  if (forbidden) {
+    return new Response('Forbidden', { status: 403 });
+  }
   let stat;
   try {
     stat = await fsp.stat(abs);
     if (!stat.isFile()) return new Response('Not found', { status: 404 });
   } catch {
-    return new Response('Not found', { status: 404 });
+    // Local disk miss — serverless lambdas don't share a filesystem, so fall
+    // back to shared storage (readDataFile also caches the file locally).
+    const { readDataFile } = await import('@/lib/store');
+    const buf = await readDataFile(rel);
+    if (!buf) return new Response('Not found', { status: 404 });
+    const ext = path.extname(abs).toLowerCase();
+    const headers = new Headers({
+      'Content-Type': MIME[ext] ?? 'application/octet-stream',
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'no-store',
+      'Content-Length': String(buf.length),
+    });
+    const download = new URL(req.url).searchParams.get('download');
+    if (download) {
+      headers.set('Content-Disposition', `attachment; filename="${path.basename(abs)}"`);
+    }
+    const range = req.headers.get('range');
+    const m = range ? /^bytes=(\d*)-(\d*)$/.exec(range.trim()) : null;
+    if (m) {
+      let start = m[1] ? parseInt(m[1], 10) : 0;
+      let end = m[2] ? parseInt(m[2], 10) : buf.length - 1;
+      if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= buf.length) {
+        headers.set('Content-Range', `bytes */${buf.length}`);
+        return new Response(null, { status: 416, headers });
+      }
+      end = Math.min(end, buf.length - 1);
+      headers.set('Content-Range', `bytes ${start}-${end}/${buf.length}`);
+      headers.set('Content-Length', String(end - start + 1));
+      return new Response(new Uint8Array(buf.subarray(start, end + 1)), { status: 206, headers });
+    }
+    return new Response(new Uint8Array(buf), { status: 200, headers });
   }
 
   const ext = path.extname(abs).toLowerCase();
