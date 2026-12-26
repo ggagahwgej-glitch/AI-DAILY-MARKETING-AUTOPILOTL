@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, Card, Spinner, StatusPill } from '@/components/ui';
 
-const SYNC_SIG = 'audio-handoff-v3';
+const SYNC_SIG = 'audio-handoff-v4';
 
 interface PackItem {
   productId: string;
@@ -254,7 +254,7 @@ export default function PackPage() {
       {pack?.status === 'failed' && (
         <div className="card border-red-400/40 bg-red-400/10 px-4 py-3 text-sm text-white">
           {pack.errors[pack.errors.length - 1] || 'Pack generate nahi ho paya.'} —{' '}
-          {pack.sectionAlignmentFailure?.syncSig !== 'audio-handoff-v3' && (
+          {pack.sectionAlignmentFailure?.syncSig !== 'audio-handoff-v4' && (
             <button className="underline" onClick={() => void ensure(false)}>AI se phir try karein</button>
           )}{' '}
           {pack.errors.some((e) => e.includes('Could not align product handoffs'))

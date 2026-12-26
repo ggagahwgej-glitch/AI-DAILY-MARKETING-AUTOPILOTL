@@ -35,7 +35,7 @@ import { assembleVideo, cachedImagePath } from './video/assemble';
 import { generateHookScript, hasOrderedProductBlocks, type HookScript } from './video/hookScript';
 import { generateEditPlan, mergeSfx, type EditPlan } from './video/editDirector';
 import { sceneScriptEdits, scriptCues, shapeVoiceToScript, mixCheck, videoSeed, type ScriptLine } from './video/scriptSync';
-import { locateSpokenHandoffs, detectVoicePauses, fallbackHandoffs, sectionTimeline, type TaggedLine } from './video/sectionSync';
+import { locateSpokenHandoffs, detectVoicePauses, safeFallbackHandoffs, safeSectionTimeline, sectionTimeline, type TaggedLine } from './video/sectionSync';
 import { geminiKeyPool } from './providers/text';
 import { executeWithFallback } from './providers/manager';
 
@@ -181,7 +181,7 @@ function priceText(p: Product): string {
   return p.price ? `${p.price.value}${p.price.currency ? ` ${p.price.currency}` : ''}` : '';
 }
 
-function buildPackBlueprint(
+export function buildPackBlueprint(
   products: Product[],
   siteName: string,
   segments?: Array<{ line?: string; beat?: string; product?: number }>,
@@ -239,7 +239,7 @@ function buildPackBlueprint(
 
   if (hasTimeline && segments && timing) {
     // Group consecutive segments into per-product windows.
-    const groups: Array<{ prod: number; start: number; end: number; lines: string[]; beats: string[] }> = [];
+    const groups: Array<{ prod: number; start: number; end: number; lines: string[]; beats: string[]; lineStarts: number[] }> = [];
     for (let i = 0; i < segments.length; i++) {
       const prod = productOf(i);
       const g = groups[groups.length - 1];
@@ -247,9 +247,26 @@ function buildPackBlueprint(
         g.end = timing[i].end;
         g.lines.push(segments[i].line ?? '');
         g.beats.push(segments[i].beat ?? '');
+        g.lineStarts.push(timing[i].start);
       } else {
-        groups.push({ prod, start: timing[i].start, end: timing[i].end, lines: [segments[i].line ?? ''], beats: [segments[i].beat ?? ''] });
+        groups.push({ prod, start: timing[i].start, end: timing[i].end, lines: [segments[i].line ?? ''], beats: [segments[i].beat ?? ''], lineStarts: [timing[i].start] });
       }
+    }
+    // TRANSITION LEAD-IN: the motion engine composites the incoming scene
+    // over its first 6 frames (0.24s @25fps). If the cut lands exactly ON
+    // the spoken word, the picture is still arriving while the name is
+    // already being spoken ("picture aane me slow"). Begin every cut
+    // TRANSITION_LEAD seconds BEFORE its spoken boundary so the picture is
+    // settled exactly when the word lands. Internal sub-cuts below use the
+    // same lead against their line starts.
+    const TRANSITION_LEAD = 0.24;
+    for (let gi = 1; gi < groups.length; gi++) {
+      const shifted = Math.min(
+        groups[gi].end - 0.6,
+        Math.max(groups[gi - 1].start + 0.6, groups[gi].start - TRANSITION_LEAD),
+      );
+      groups[gi - 1].end = shifted;
+      groups[gi].start = shifted;
     }
     groups.forEach((g) => {
       const dur = g.end - g.start;
@@ -266,15 +283,28 @@ function buildPackBlueprint(
         const p = products[g.prod - 1];
         if (!p) return;
         const sub = dur > 5.5 ? 2 : 1; // long windows get 2 cuts (tagada pacing)
+        let consumed = 0; // seconds of this group already assigned to earlier sub-scenes
         for (let k = 0; k < sub; k++) {
           const half = dur / sub;
+          // Sub-scene cuts inside a product window snap to real LINE starts
+          // (with the same lead-in) — never blind arithmetic midpoints that
+          // slice a word in half or lag the spoken line. The last sub-scene
+          // always fills to the group end so the window total is exact.
+          let sceneDur = half;
+          if (k < sub - 1 && g.lineStarts[k + 1] !== undefined) {
+            const endTarget = g.lineStarts[k + 1] - TRANSITION_LEAD - g.start; // offset from group start
+            sceneDur = Math.max(0.6, Math.min(dur - 0.6 * (sub - 1 - k) - consumed, endTarget - consumed));
+          } else if (k === sub - 1) {
+            sceneDur = Math.max(0.6, dur - consumed);
+          }
+          consumed += sceneDur;
           const line = g.lines[Math.min(k, g.lines.length - 1)] ?? '';
           const hl = g.lines[Math.min(k + 1, g.lines.length - 1)] ?? '';
-          scenes.push(mk(half, shortName(line || p.name, 46), `Real product photo showcase: ${p.name}`, {
+          scenes.push(mk(sceneDur, shortName(line || p.name, 46), `Real product photo showcase: ${p.name}`, {
             productId: p.id,
             priceText: priceBadge(g.prod),
             highlightText: k === 0 ? shortName(p.highlights?.[0] ?? hl, 64) || undefined : shortName(hl, 64) || undefined,
-            transition: k === 0 ? 'cut' : 'cut',
+            transition: 'cut',
             section: g.prod, // section B/C/D = product 1/2/3 — its own clip
           }));
         }
@@ -852,31 +882,45 @@ async function generatePackInner(
       // Locate the audible start of each product and CTA on the EXISTING MP3.
       // No re-synthesis, tempo change, or cut to the owner's approved voice.
       const cached = pack?.sectionAlignment;
-      const reuse = cached?.voiceRelPath === voiceRel &&
+      // Cached boundaries are only reused when they still validate against
+      // the current script/duration — stale cuts must never 500 the pack.
+      let reuse = cached?.voiceRelPath === voiceRel &&
         cached.productIds.join('|') === products.map((p) => p.id).join('|') &&
         Math.abs(cached.durationSec - voiceDurStep4) < 0.3;
+      if (reuse && cached) {
+        try {
+          sectionTimeline(segs4 as TaggedLine[], products.length, voiceDurStep4, cached.boundaries);
+        } catch {
+          reuse = false;
+        }
+      }
       let boundaries: number[];
       let syncMethod: 'gemini-audio' | 'local-acoustic' | 'script-estimate' | 'owner-manual';
-      if (reuse) {
+      if (reuse && cached) {
         boundaries = cached.boundaries;
         syncMethod = cached.method;
       } else {
         const originalVoice = await fs.readFile(absOf(voiceRel));
+        // Local estimate FIRST (never throws): breath-snapped where the take
+        // pauses, script-proportional otherwise. It is both the fallback and
+        // the plausibility cross-check for the AI timestamps.
+        const pauses = await detectVoicePauses(originalVoice).catch(() => []);
+        const local = safeFallbackHandoffs(segs4 as TaggedLine[], products.length, voiceDurStep4, pauses);
         try {
-          boundaries = await locateSpokenHandoffs(originalVoice, products.map((p) => p.name), voiceDurStep4, await geminiKeyPool());
+          boundaries = await locateSpokenHandoffs(originalVoice, products.map((p) => p.name), voiceDurStep4, await geminiKeyPool(), fetch, local.boundaries);
           syncMethod = 'gemini-audio';
         } catch (err) {
           // Audio models can 404 even when listed. Do not deadlock the pack or
-          // re-synthesize the approved voice: use local ffmpeg breath positions.
-          // If a handoff has no breath, it stays an estimate and needs review.
-          const pauses = await detectVoicePauses(originalVoice).catch(() => []);
-          const local = fallbackHandoffs(segs4 as TaggedLine[], products.length, voiceDurStep4, pauses);
+          // re-synthesize the approved voice, and never let the fallback
+          // itself throw — the video renders on the local estimate and the
+          // owner-review warning carries the honesty. Sync must NEVER be the
+          // reason a pack generation fails.
           boundaries = local.boundaries;
           syncMethod = local.method;
-          await log('pack', `Audio AI unavailable (${(err as Error).message.slice(0, 90)}); local ${syncMethod} handoffs — owner review required`, 'warn');
+          await log('pack', `Audio AI unavailable (${(err as Error).message.slice(0, 120)}); local ${syncMethod} handoffs — owner review required`, 'warn');
         }
       }
-      const sTiming = sectionTimeline(segs4 as TaggedLine[], products.length, voiceDurStep4, boundaries);
+      const sTiming = safeSectionTimeline(segs4 as TaggedLine[], products.length, voiceDurStep4, boundaries);
       if (!reuse) {
         await persistPack((p) => {
           p.sectionAlignment = { voiceRelPath: voiceRel!, productIds: products.map((x) => x.id), durationSec: voiceDurStep4, boundaries, method: syncMethod };
@@ -1128,7 +1172,7 @@ export async function getDailyPack(date = todayStr()): Promise<DailyPack | null>
  * product selection) on the next trigger.
  */
 export const AUDIO_SIG = 'slot-v14-all-voices-uncut-audio-gated'; // Preserve the approved voice take.
-export const VIDEO_SYNC_SIG = 'audio-handoff-v3'; // Re-edit visuals only, never re-synthesize voice for a sync policy change.
+export const VIDEO_SYNC_SIG = 'audio-handoff-v4'; // Re-edit visuals only, never re-synthesize voice for a sync policy change.
 
 export async function ensureDailyPack(opts: { force?: boolean; date?: string } = {}): Promise<DailyPack> {
   const date = opts.date ?? todayStr();

@@ -2,7 +2,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import { NextRequest } from 'next/server';
 import { DATA_DIR, readDataFile } from '@/lib/store';
-import { ensureDailyPack, getDailyPack } from '@/lib/dailyPack';
+import { ensureDailyPack, getDailyPack, AUDIO_SIG, VIDEO_SYNC_SIG } from '@/lib/dailyPack';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -48,8 +48,14 @@ export async function GET(req: NextRequest) {
 
   const pack = (await getDailyPack()) ?? null;
 
-  // 1) Serve existing file INSTANTLY — no regeneration, no waiting.
-  if (pack) {
+  // 1) Serve existing file INSTANTLY — no regeneration, no waiting. BUT a
+  //    video built under an older audio/sync policy is STALE: never hand the
+  //    owner the old cut ("purana video download ho gaya"). Stale videos fall
+  //    through to the heal path below (single-flight ensure rebuilds them);
+  //    fresh videos still serve instantly. Probes stay read-only/instant.
+  const videoStale = Boolean(pack) && kind === 'video' &&
+    ((pack?.audioSig ?? '') !== AUDIO_SIG || (pack?.videoSyncSig ?? '') !== VIDEO_SYNC_SIG);
+  if (pack && !videoStale) {
     let rel: string | null = null;
     if (kind === 'video') rel = pack.videoRelPath;
     else if (kind === 'pdf') rel = pack.pdfRelPath;
@@ -60,6 +66,12 @@ export async function GET(req: NextRequest) {
       const buf = await readDataFile(rel);
       if (buf) return respond(buf, rel, kind, pack.date, productId, inline, probe);
     }
+  } else if (videoStale && probe) {
+    // Report staleness honestly so the UI can show "naya ban raha hai…".
+    return Response.json({
+      ok: false, kind, exists: false, reason: 'stale-signature',
+      packStatus: pack?.status ?? 'none', progress: pack?.progress ?? null, errors: pack?.errors ?? [],
+    });
   }
 
   // 2) File or record missing on this instance. Probes are STRICTLY read-only:
