@@ -510,6 +510,7 @@ async function generatePack(date: string, force: boolean): Promise<DailyPack> {
       p.status = 'failed';
       p.progress = null;
       p.errors.push(`Generation interrupted: ${(err as Error).message}`);
+      p.errors = p.errors.slice(-6); // do not grow an unbounded error list on retries
     }, date).catch(() => undefined);
     throw err;
   }
@@ -854,13 +855,26 @@ async function generatePackInner(
       const reuse = cached?.voiceRelPath === voiceRel &&
         cached.productIds.join('|') === products.map((p) => p.id).join('|') &&
         Math.abs(cached.durationSec - voiceDurStep4) < 0.3;
-      const boundaries = reuse
-        ? cached.boundaries
-        : await locateSpokenHandoffs(await fs.readFile(absOf(voiceRel)), products.map((p) => p.name), voiceDurStep4, await geminiKeyPool());
+      let boundaries: number[];
+      if (reuse) boundaries = cached.boundaries;
+      else {
+        const previousFailure = pack?.sectionAlignmentFailure;
+        if (previousFailure?.voiceRelPath === voiceRel && previousFailure.syncSig === VIDEO_SYNC_SIG) {
+          throw new Error(previousFailure.message);
+        }
+        try {
+          boundaries = await locateSpokenHandoffs(await fs.readFile(absOf(voiceRel)), products.map((p) => p.name), voiceDurStep4, await geminiKeyPool());
+        } catch (err) {
+          const message = (err as Error).message;
+          await persistPack((p) => { p.sectionAlignmentFailure = { voiceRelPath: voiceRel!, syncSig: VIDEO_SYNC_SIG, message }; }, date);
+          throw err;
+        }
+      }
       const sTiming = sectionTimeline(segs4 as TaggedLine[], products.length, voiceDurStep4, boundaries);
       if (!reuse) {
         await persistPack((p) => {
           p.sectionAlignment = { voiceRelPath: voiceRel!, productIds: products.map((x) => x.id), durationSec: voiceDurStep4, boundaries, method: 'gemini-audio' };
+          p.sectionAlignmentFailure = undefined;
         }, date);
       }
       await log('pack', `Voice-aligned handoffs: ${boundaries.map((t) => t.toFixed(2)).join('s, ')}s (approved voice unchanged)`, 'success');
@@ -1011,6 +1025,7 @@ async function generatePackInner(
         p.videoDurationSec = videoDur;
         p.audioSig = AUDIO_SIG;
         p.videoSyncSig = VIDEO_SYNC_SIG;
+        p.errors = p.errors.filter((e) => !e.includes('Could not align product handoffs'));
         p.scriptTimeline = sTiming.map((t) => ({ start: t.start, end: t.end }));
         // (Caption credits removed with captions — with music gone there is no
         // end-card credit line either; see the OWNER POLICY note above.)
@@ -1021,6 +1036,7 @@ async function generatePackInner(
       await persistPack((p) => {
         p.videoRelPath = null;
         p.errors.push(`Video failed: ${(err as Error).message} — retry needed; do not mark this pack ready.`);
+        p.errors = p.errors.slice(-6);
       }, date);
       throw err;
     }
@@ -1106,7 +1122,7 @@ export async function getDailyPack(date = todayStr()): Promise<DailyPack | null>
  * product selection) on the next trigger.
  */
 export const AUDIO_SIG = 'slot-v14-all-voices-uncut-audio-gated'; // Preserve the approved voice take.
-export const VIDEO_SYNC_SIG = 'audio-handoff-v1'; // Re-edit visuals only, never re-synthesize voice for a sync policy change.
+export const VIDEO_SYNC_SIG = 'audio-handoff-v2'; // Re-edit visuals only, never re-synthesize voice for a sync policy change.
 
 export async function ensureDailyPack(opts: { force?: boolean; date?: string } = {}): Promise<DailyPack> {
   const date = opts.date ?? todayStr();

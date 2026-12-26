@@ -1,4 +1,6 @@
 import { NextRequest, after } from 'next/server';
+import { timingSafeEqual } from 'node:crypto';
+import { sectionTimeline, type TaggedLine } from '@/lib/video/sectionSync';
 import { readDB, updateDB } from '@/lib/store';
 import { ensureDailyPack, getDailyPack, PACK_SIZE } from '@/lib/dailyPack';
 import { generateSocialCaptions } from '@/lib/publisher/captions';
@@ -71,7 +73,44 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: Request) {
   try {
-    const body = (await req.json().catch(() => ({}))) as { action?: string };
+    const body = (await req.json().catch(() => ({}))) as { action?: string; boundaries?: number[] };
+    if (body.action === 'set-sync') {
+      // This page can be public: only someone holding a privately configured
+      // review token may change the voice/video cut points. Never store it in
+      // the browser, database, URL, or logs.
+      const expected = process.env.PACK_REVIEW_TOKEN || process.env.CRON_SECRET || '';
+      const supplied = req.headers.get('x-pack-review-token') || '';
+      if (expected.length < 16) return fail('Set PACK_REVIEW_TOKEN (16+ characters) privately in Vercel first.', 503);
+      const expectedBytes = Buffer.from(expected);
+      const suppliedBytes = Buffer.from(supplied);
+      if (suppliedBytes.length !== expectedBytes.length || !timingSafeEqual(suppliedBytes, expectedBytes)) {
+        return fail('Review token invalid.', 401);
+      }
+      const pack = await getDailyPack();
+      if (!pack?.voiceoverRelPath || !pack.voiceDurSec || !pack.hookScript?.segments) return fail('Saved voice not available for this pack.', 409);
+      const cuts = body.boundaries;
+      if (!Array.isArray(cuts)) return fail('Four spoken handoff times are required.');
+      try {
+        sectionTimeline(pack.hookScript.segments as TaggedLine[], pack.productIds.length, pack.voiceDurSec, cuts);
+      } catch (err) { return fail((err as Error).message); }
+      await updateDB((db) => {
+        const current = db.packs.find((p) => p.date === pack.date);
+        if (!current || current.voiceoverRelPath !== pack.voiceoverRelPath || current.productIds.join('|') !== pack.productIds.join('|')) {
+          throw new Error('Pack changed while marking cuts; reload and listen again.');
+        }
+        current.sectionAlignment = {
+          voiceRelPath: pack.voiceoverRelPath!, productIds: [...pack.productIds],
+          durationSec: pack.voiceDurSec!, boundaries: [...cuts], method: 'owner-manual',
+        };
+        current.videoSyncSig = undefined;
+        current.sectionAlignmentFailure = undefined;
+        current.videoRelPath = null;
+        current.status = 'failed'; // ensureDailyPack resumes video-only; voice signature remains untouched
+        current.errors = [];
+      });
+      after(() => ensureDailyPack({ force: false }));
+      return ok({ started: true, message: 'Spoken cuts saved. Rebuilding pictures against the SAME voice.' });
+    }
     const force = body.action === 'regenerate';
     // Background generation via after() — survives tab close / client
     // disconnect (the function keeps running until the pipeline finishes).

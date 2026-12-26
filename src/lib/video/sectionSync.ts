@@ -45,7 +45,11 @@ export async function locateSpokenHandoffs(
   if (!audio.length || !productNames.length || !keys.length) throw new Error('Voice alignment requires audio, product names, and a Gemini key');
   const labels = productNames.map((name, i) => `Product ${i + 1}: ${name.slice(0, 120)}`).join('\n');
   const prompt = `Listen to the attached Hindi/Hinglish marketing voice recording. Find the exact audio timestamp in seconds at which the narrator STARTS talking about each successive product and then STARTS the final closing/CTA line. Do not use the written scene times or guess by word counts. Intro starts at zero. The order is:\n${labels}\nClosing/CTA: after the last product discussion.\nReturn ONLY JSON {"times":[number for product 1 start, product 2 start, ... , final CTA start]}. Total recording ${duration.toFixed(2)} seconds. If you cannot hear a boundary, return an empty array instead of guessing.`;
-  const models = [process.env.GEMINI_ALIGN_MODEL, 'gemini-2.5-flash'].filter((m): m is string => Boolean(m));
+  // Audio-capable generation model availability differs by key/project. The
+  // previous hard-coded 2.5-flash returned HTTP 404 on the preview deployment.
+  // Try the transcribe/audio models shown by models.list before the generic
+  // text model; if none work, the owner can set manual cuts in /pack.
+  const models = [...new Set([process.env.GEMINI_ALIGN_MODEL, 'gemini-3.5-transcribe', 'gemini-transcribe-1', 'gemini-flash-latest', 'gemini-2.5-flash'])].filter((m): m is string => Boolean(m));
   const deadline = Date.now() + 45_000;
   let lastError = 'no confident audio timestamps returned';
   for (const key of keys.slice(0, 3)) {

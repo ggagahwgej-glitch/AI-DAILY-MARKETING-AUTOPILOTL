@@ -25,6 +25,7 @@ interface Pack {
   items: PackItem[];
   videoRelPath: string | null;
   voiceoverRelPath: string | null;
+  voiceDurSec?: number;
   pdfRelPath: string | null;
   videoDurationSec: number | null;
   sectionAlignment?: { boundaries: number[]; method: string };
@@ -66,6 +67,11 @@ export default function PackPage() {
   const [busy, setBusy] = useState(false);
   const [capsBusy, setCapsBusy] = useState(false);
   const [caps, setCaps] = useState<SocialCaptions | null>(null);
+  const [cuts, setCuts] = useState<Array<number | null>>([]);
+  const [reviewToken, setReviewToken] = useState(''); // memory only — never localStorage
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [syncMessage, setSyncMessage] = useState('');
+  const voicePlayerRef = useRef<HTMLAudioElement>(null);
   const startedRef = useRef(false);
   const attemptsRef = useRef(0);
 
@@ -124,7 +130,7 @@ export default function PackPage() {
         const r = await fetch('/api/pack', { cache: 'no-store' });
         const d = await r.json();
         const p: Pack | null = d.pack ?? null;
-        if (!p || p.status !== 'ready') await ensure(false);
+        if (!p || (p.status !== 'ready' && !p.errors?.some((e) => e.includes('Could not align product handoffs')))) await ensure(false);
       }
     })();
   }, [fetchPack, ensure]);
@@ -141,7 +147,8 @@ export default function PackPage() {
   // a fresh heartbeat means work is happening — never interrupt it). Max 4
   // attempts per page load.
   useEffect(() => {
-    if (loading || busy || pack?.status === 'ready') return;
+    if (loading || busy || pack?.status === 'ready' ||
+        pack?.errors?.some((e) => e.includes('Could not align product handoffs'))) return;
     const heartbeatFresh = pack?.status === 'generating' && pack.heartbeatAt && Date.now() - Date.parse(pack.heartbeatAt) < 60_000;
     if (heartbeatFresh) return; // work in progress — just poll
     const delay = pack?.status === 'failed' ? 3000 : 75_000;
@@ -152,7 +159,7 @@ export default function PackPage() {
       }
     }, delay);
     return () => clearTimeout(t);
-  }, [loading, busy, pack?.status, pack?.heartbeatAt, ensure]);
+  }, [loading, busy, pack?.status, pack?.heartbeatAt, pack?.errors, ensure]);
 
   // Task-42: the video's Facebook + Instagram captions — auto-generated the
   // moment the pack is ready ("haar baar video ke hisab se Acha captions,
@@ -171,17 +178,42 @@ export default function PackPage() {
   }, []);
 
   useEffect(() => {
-    if (pack?.status !== 'ready') return;
+    if (!pack) return;
     if (pack.socialCaptions) {
       setCaps((cur) => cur ?? pack.socialCaptions ?? null);
       return;
     }
     if (!caps && !capsBusy) void fetchCaptions(false);
-  }, [pack?.status, pack?.socialCaptions, caps, capsBusy, fetchCaptions]);
+  }, [pack, caps, capsBusy, fetchCaptions]);
 
   const ready = pack?.status === 'ready';
   const hasDeliverables = Boolean(pack && (ready || pack.items?.length));
   const file = (kind: string, extra = '') => `/api/pack/file?kind=${kind}${extra}`;
+  const saveSpokenCuts = async () => {
+    if (!pack?.voiceoverRelPath || !pack.voiceDurSec || cuts.length !== pack.items.length + 1 ||
+        cuts.some((t) => t === null) || !reviewToken.trim()) {
+      setSyncMessage('Saare start points aur private review token bhariye.');
+      return;
+    }
+    setSyncBusy(true);
+    setSyncMessage('Visuals ko isi voice par dobara bana rahe hain…');
+    try {
+      const res = await fetch('/api/pack', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-pack-review-token': reviewToken.trim() },
+        body: JSON.stringify({ action: 'set-sync', boundaries: cuts }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.message || 'Sync save failed');
+      setReviewToken('');
+      setSyncMessage('Cuts save ho gaye. Same voice ke saath naya video ban raha hai; is page par status dekhiye.');
+      await fetchPack();
+    } catch (err) {
+      setSyncMessage((err as Error).message);
+    } finally {
+      setSyncBusy(false);
+    }
+  };
 
   return (
     <div className="space-y-6 animate-fade-in">
@@ -222,7 +254,9 @@ export default function PackPage() {
           <button className="underline" onClick={() => void ensure(true)}>
             dobara try karein
           </button>{' '}
-          (auto-retry bhi chal raha hai)
+          {pack.errors.some((e) => e.includes('Could not align product handoffs'))
+            ? '(automatic retry band — neeche voice sunke start points set kar sakte hain)'
+            : '(auto-retry bhi chal raha hai)'}
         </div>
       )}
 
@@ -253,6 +287,45 @@ export default function PackPage() {
             </div>
           </div>
 
+          {pack.voiceoverRelPath && (
+            <details className="card px-4 py-4" open={pack.status === 'failed'}>
+              <summary className="cursor-pointer font-semibold text-white">🎧 Voice sunke visuals ka exact timing set karein</summary>
+              <p className="muted mt-3 text-sm">AI audio alignment fail ho sakta hai. Isi approved voice ko play karein; jab product/closing bolna START ho, uska button dabayein. Voice bilkul nahi badlegi.</p>
+              <audio ref={voicePlayerRef} controls preload="metadata" className="mt-3 w-full" src={file('voice', '&inline=1')} />
+              <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                {[...pack.items.map((it, i) => `Product ${i + 1}: ${it.productName}`), 'Closing / CTA'].map((label, i) => (
+                  <div key={i} className="rounded-lg border border-white/10 p-3 text-sm text-white">
+                    <div className="mb-2 truncate" title={label}>{label}</div>
+                    <div className="flex items-center gap-2">
+                      <button type="button" className="btn-ghost btn-sm" onClick={() => {
+                        const time = voicePlayerRef.current?.currentTime;
+                        if (time === undefined || !Number.isFinite(time)) return;
+                        setCuts((prev) => {
+                          const next = Array.from({ length: pack.items.length + 1 }, (_, j) => prev[j] ?? null);
+                          next[i] = Math.round(time * 100) / 100;
+                          return next;
+                        });
+                      }}>Yahan shuru</button>
+                      <input aria-label={`${label} start seconds`} type="number" min="0" max={pack.voiceDurSec ?? 120} step="0.01" value={cuts[i] ?? ''} onChange={(e) => {
+                        setCuts((prev) => {
+                          const next = Array.from({ length: pack.items.length + 1 }, (_, j) => prev[j] ?? null);
+                          next[i] = e.target.value === '' ? null : Number(e.target.value);
+                          return next;
+                        });
+                      }} className="w-20 rounded bg-white/10 px-2 py-1 text-white" />s
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <p className="muted mt-3 text-xs">Pehle Vercel preview protection ON karein. Private PACK_REVIEW_TOKEN (ya CRON_SECRET) Vercel environment mein set karein; chat/GitHub mein kabhi na bhejein. Token submit ke baad rotate karein.</p>
+              <input aria-label="Private review token" type="password" autoComplete="off" value={reviewToken} onChange={(e) => setReviewToken(e.target.value)} placeholder="Private review token" className="mt-2 w-full rounded bg-white/10 px-3 py-2 text-white" />
+              <button type="button" disabled={syncBusy} className="btn-primary btn-sm mt-3" onClick={() => void saveSpokenCuts()}>
+                {syncBusy ? 'Saving…' : 'Same voice se video re-edit karo'}
+              </button>
+              {syncMessage && <p className="muted mt-2 text-sm">{syncMessage}</p>}
+            </details>
+          )}
+
           {ready && pack.videoRelPath && (
             <Card title="🎬 Voice + product sync review" subtitle="Pehle poora dekhiye/suniye. Approval ke bina YouTube par upload nahi hoga.">
               <video controls playsInline preload="metadata" className="mx-auto max-h-[65vh] w-full max-w-sm rounded-xl bg-black" src={file('video', '&inline=1')} />
@@ -270,7 +343,7 @@ export default function PackPage() {
 
           {/* Task-42: per-video captions + #hashtags — one set for Facebook,
               one for Instagram. The Download ZIP was removed on request. */}
-          {ready && (
+          {(ready || caps || pack.socialCaptions) && (
             <Card
               title="📣 Video ke Captions & #Hashtags"
               subtitle="Har video ke liye alag — ek Facebook ke liye, ek Instagram ke liye (AI likhta hai, copy karke seedha post karein)"
@@ -342,7 +415,7 @@ export default function PackPage() {
 
           {pack.errors.length > 0 && (
             <div className="card border-yellow-400/30 bg-yellow-400/10 px-4 py-3 text-xs text-yellow-100">
-              {pack.errors.join(' · ')}
+              {Array.from(new Set(pack.errors)).slice(-2).join(' · ')}
             </div>
           )}
         </>
