@@ -32,6 +32,7 @@ import { resolveSecret } from '../store';
 import { edgeTtsSynth, EDGE_VOICES } from '../providers/edgeVoice';
 import { textToIndianScript } from './hinglishG2p';
 import { geminiSpeechText } from './pronunciation';
+import { joinPcmSentences } from './pcmJoin';
 
 // node-edge-tts can leak unhandled rejections when its WebSocket cannot
 // connect (e.g. blocked egress) — on modern Node that KILLS the process,
@@ -537,11 +538,10 @@ async function synthPcmSegmented(
   // sentence synthesis injected Kokoro's own leading/trailing silence (~400ms
   // EACH) plus our gaps = 1.1-SECOND HOLES mid-speech (measured objectively:
   // raw model 5.83s clean vs segmented pipeline 8.45s with 1120ms silences!).
-  // NOW: the whole text is synthesized in ONE continuous model call — the
-  // model's own trained prosody handles commas/dashes/sentence ends naturally,
-  // exactly like a human single take. Only very long texts (>420 chars) are
-  // split at sentence boundaries with a 60ms crossfade so no seam is audible.
-  void engine;
+  // Short texts stay one take. Longer scripts (>420 characters) still require
+  // multiple synthesis calls; trim only long silence at their seams, then
+  // crossfade instead of inserting extra dead air. This is not a true single
+  // take and must be listened to before publishing.
   const units: string[] = [];
   const flat = text.replace(/\s+/g, ' ').trim();
   if (flat.length <= 420) {
@@ -563,11 +563,8 @@ async function synthPcmSegmented(
     const seg = await engine(units[i], i);
     if (!seg || seg.length < 512) throw new Error(`segment ${i + 1} produced no audio`);
     parts.push(seg);
-    if (i < units.length - 1) {
-      parts.push(Buffer.alloc(Math.round(24000 * 2 * 0.06))); // 60ms — imperceptible seam
-    }
   }
-  return Buffer.concat(parts);
+  return joinPcmSentences(parts);
 }
 
 /** Compressed (mp3) engines: one call for the whole script — mp3 frames

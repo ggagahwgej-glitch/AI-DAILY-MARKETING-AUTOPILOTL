@@ -42,7 +42,7 @@ An AI-powered **daily marketing automation platform** for product listing websit
   CTA end card; `bin/ffmpeg` locally, `FFMPEG_PATH`, `ffmpeg-static`, or PATH)
 - **File-backed JSON store** (`data/db.json`) behind a small adapter — swap in
   Supabase/Postgres later without touching route handlers or domain logic
-- Server-side secret storage (`data/secrets.json`, mode 0600, masked in UI)
+- Existing in-app secret storage is **plaintext** (`data/secrets.json`) and key-save APIs lack app-level auth. Do not enter keys on a publicly reachable site; use private server environment variables. See [PORTABILITY.md](PORTABILITY.md).
 
 ## Quick start
 

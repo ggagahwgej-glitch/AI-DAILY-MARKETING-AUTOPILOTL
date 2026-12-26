@@ -261,8 +261,8 @@ function resampleLinear(input: Float32Array, fromSR: number, toSR: number): Floa
 
 /**
  * Synthesize DEVANAGARI text with the native priyamvada voice → 24 kHz mono
- * s16le PCM. `speed` > 1 = faster. Throws on any failure — the caller falls
- * back to the Kokoro path (the voice NEVER dies).
+ * s16le PCM. `speed` > 1 = faster. Throws on failure; the caller must not
+ * silently substitute Kokoro's owner-rejected accent in a published video.
  */
 export async function synthesizePiperPcm(devanagariText: string, speed = 1.0, voiceName = 'priyamvada'): Promise<{ pcm: Buffer; sampleRate: number }> {
   const { config, modelPath } = await ensurePiperModel(voiceName);
