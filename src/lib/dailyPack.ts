@@ -5,7 +5,7 @@ import { resolveBgm } from './music/freeToUse';
 import { runFfmpeg } from './video/assemble';
 import { syncProductData, ratingPriceBadge } from './providers/storeSync';
 import { seedRatingFor } from './seed';
-import { runStoreMonitor } from './monitor';
+import { runStoreMonitor, getUnpromotedNewProducts } from './monitor';
 import { synthesizeVoicePack, polishPcmToMp3 } from './voice/pack';
 import {
   readDB,
@@ -72,14 +72,19 @@ function nameBrandWord(name: string): string {
   return WEAK_WORDS.has(w) || w.length < 3 ? '' : w;
 }
 
-function pickFiveProducts(db: Database, date: string, usedIds: Set<string> = new Set()): Product[] {
-  // OWNER RULE (Task-31): "Jo bana tha, wo products kabhi nahi ayega" +
-  // "kitana AGEasy ka products dekhiyega?" — ABSOLUTE rotation:
-  //   Queue 1 = product never served AND brand never served (har din bilkul alag)
-  //   Queue 2 = product never served (brand seen before) — only if Q1 runs out
+function pickFiveProducts(
+  db: Database,
+  date: string,
+  usedIds: Set<string> = new Set(),
+  priorityIds: string[] = [],
+): Product[] {
+  // OWNER RULE (Task-31 + Machiavelli New-Product Priority):
+  //   Pass 0 = NEWLY LISTED Machiavelli products (unpromoted, newest first) —
+  //            as soon as a new product arrives on Machiavelli it jumps to the
+  //            front of the next video!
+  //   Queue 1 = active product never served AND brand never served
+  //   Queue 2 = active product never served (brand seen before)
   //   Queue 3 = least-recently-served — only when the catalog is exhausted
-  const promoCount = (productId: string): number =>
-    db.promotions.filter((pr) => pr.productId === productId && pr.status !== 'rejected').length;
   const lastPromo = (productId: string): string =>
     db.promotions
       .filter((pr) => pr.productId === productId && pr.status !== 'rejected')
@@ -103,16 +108,34 @@ function pickFiveProducts(db: Database, date: string, usedIds: Set<string> = new
     if (prod) for (const k of brandKeysOf(prod)) servedBrands.add(k);
   }
 
-  const q1 = db.products.filter(
+  // Never pick a product that was removed (delisted) from Machiavelli.
+  const activePool = db.products.filter((x) => !x.delistedAt);
+  const picks: Product[] = [];
+  const brands = new Set<string>();
+  const cats = new Set<string>();
+
+  // Pass 0: newly listed Machiavelli products jump straight to the front
+  // (up to PACK_SIZE), even if their brand was featured on an earlier day.
+  for (const id of priorityIds) {
+    if (picks.length >= PACK_SIZE) break;
+    const p = activePool.find((x) => x.id === id);
+    if (!p || (p.images?.length ?? 0) === 0) continue;
+    if (picks.some((x) => x.id === p.id)) continue;
+    picks.push(p);
+    for (const k of brandKeysOf(p)) brands.add(k);
+    cats.add(p.category ?? 'Other');
+  }
+  if (picks.length >= PACK_SIZE) return picks;
+
+  const q1 = activePool.filter(
     (x) => !usedIds.has(x.id) && brandKeysOf(x).every((k) => !servedBrands.has(k)),
   );
   // Brand last-seen dates (packs carry the real history; promotions only the
   // published few). Q2 = never-served SKUs of the LEAST-RECENTLY-SEEN brands
-  // first — "kitana AGEasy ka products dekhiyega" means when fresh brands run
-  // out we rotate the OLDEST brands back in, never yesterday's.
+  // first — when fresh brands run out we rotate the OLDEST brands back in.
   const brandLast = new Map<string, string>();
   const keysOfId = new Map<string, string[]>();
-  for (const prod of db.products) keysOfId.set(prod.id, brandKeysOf(prod));
+  for (const prod of activePool) keysOfId.set(prod.id, brandKeysOf(prod));
   for (const pk of [...db.packs].sort((a, b) => a.date.localeCompare(b.date))) {
     for (const it of pk.items ?? []) {
       for (const k of keysOfId.get(it.productId) ?? []) {
@@ -127,13 +150,13 @@ function pickFiveProducts(db: Database, date: string, usedIds: Set<string> = new
   }
   const brandAge = (p: Product): string => {
     let best = '9999';
-    for (const k of brandKeysOf(p)) {
+    for (const k of keysOfId.get(p.id) ?? brandKeysOf(p)) {
       const v = brandLast.get(k);
       if (v && v < best) best = v;
     }
     return best === '9999' ? '0000' : best; // never-seen brand = oldest
   };
-  const q2 = db.products
+  const q2 = activePool
     .filter((x) => !usedIds.has(x.id) && !q1.includes(x))
     .sort((a, b) => brandAge(a).localeCompare(brandAge(b)) || a.id.localeCompare(b.id));
   const selfAge = (p: Product): string => {
@@ -143,22 +166,21 @@ function pickFiveProducts(db: Database, date: string, usedIds: Set<string> = new
     }
     return last || lastPromo(p.id);
   };
-  const q3 = db.products
+  const q3 = activePool
     .filter((x) => usedIds.has(x.id))
     .sort((a, b) => selfAge(a).localeCompare(selfAge(b)) || a.id.localeCompare(b.id));
 
-  const picks: Product[] = [];
-  const brands = new Set<string>();
-  const cats = new Set<string>();
   // Pass 1: 1 per brand + 1 per category. Pass 2: relax category only.
-  for (const relaxCat of [false, true]) {
+  // Pass 3: if still short (tiny catalogue), allow remaining active products.
+  for (const relaxMode of [0, 1, 2]) {
     for (const p of [...q1, ...q2, ...q3]) {
       if (picks.length >= PACK_SIZE) break;
       if (picks.some((x) => x.id === p.id)) continue;
+      if ((p.images?.length ?? 0) === 0 && relaxMode < 2) continue;
       const keys = brandKeysOf(p);
-      if (keys.some((k) => brands.has(k))) continue;
+      if (relaxMode < 2 && keys.some((k) => brands.has(k))) continue;
       const c = p.category ?? 'Other';
-      if (!relaxCat && cats.has(c)) continue;
+      if (relaxMode === 0 && cats.has(c)) continue;
       picks.push(p);
       for (const k of keys) brands.add(k);
       cats.add(c);
@@ -528,11 +550,15 @@ async function persistPack(mutate: (pack: DailyPack, db: Database) => void, date
   });
 }
 
-async function generatePack(date: string, force: boolean): Promise<DailyPack> {
+async function generatePack(
+  date: string,
+  force: boolean,
+  opts: { preferNewProducts?: boolean; via?: 'poll' | 'webhook' | 'cron' } = {},
+): Promise<DailyPack> {
   const started = Date.now();
   const elapsed = () => Date.now() - started;
   try {
-    return await generatePackInner(date, force, elapsed);
+    return await generatePackInner(date, force, elapsed, opts);
   } catch (err) {
     // NEVER leave the pack stuck at 'generating' — record the failure so the
     // UI can show it and retry.
@@ -550,12 +576,14 @@ async function generatePackInner(
   date: string,
   force: boolean,
   elapsed: () => number,
+  opts: { preferNewProducts?: boolean; via?: 'poll' | 'webhook' | 'cron' } = {},
 ): Promise<DailyPack> {
+  // Agentic Machiavelli monitor: pick up new products + listing timestamps +
+  // price/rating changes BEFORE anything renders, so posters and videos always
+  // use fresh store data. Never throws; throttled to one live pass per 60s
+  // (forced on cron/webhook/manual force).
+  await runStoreMonitor(force || opts.via === 'webhook' || opts.via === 'cron', { via: opts.via }).catch(() => undefined);
   const db0 = await readDB();
-  // Agentic Machiavelli monitor: pick up new products + price/rating changes
-  // BEFORE anything renders, so posters and videos always use fresh store
-  // data. Never throws; throttled to one feed pass per 15 minutes.
-  await runStoreMonitor(force).catch(() => undefined);
   // Rating floor FIRST: the store feed publishes exact ratings ("4.5", "4.3",
   // …). Products that carry no rating yet get the store's own number (verbatim
   // seed data) — a badge must never show a generic "4+" while the site has a
@@ -577,54 +605,36 @@ async function generatePackInner(
     await log('pack', `Rating floor: exact store ratings applied to ${floorApplied} products`, 'success');
   }
 
-  // Bind EXACT price + EXACT star rating from the Machiavelli store data
-  // source (Google-Sheet-backed /api/products) before anything renders.
-  // Non-fatal: on network failure the crawled prices stay as-is.
+  // Bind EXACT price + EXACT star rating + listing metadata from the
+  // Machiavelli store data source (uses the 60s cache just refreshed above).
   try {
-    const { products: synced, matched } = await syncProductData(db0.products);
+    const { products: synced, matched } = await syncProductData(db0.products, { storeUrl: db0.website?.url });
     if (matched > 0) {
       await updateDB((db) => {
         db.products = synced;
       });
       db0.products = synced;
-      await log('pack', `Store sync: exact price + rating bound for ${matched}/${synced.length} products`, 'success');
+      await log('pack', `Store sync: exact price + rating + listedAt bound for ${matched}/${synced.length} products`, 'success');
     }
   } catch {
     /* keep crawled values */
   }
   let pack = db0.packs.find((p) => p.date === date);
 
-  // NEW-PRODUCT PROMPTNESS (owner's core rule): a product the monitor caught
-  // in the last 7 days that has NEVER been promoted must ship in the very
-  // next pack — it even unlocks today's locked selection when it would be
-  // left out. After it ships once, the normal no-repeat rotation takes over.
-  const FRESH_MS = 7 * 24 * 3600 * 1000;
-  const freshIds = new Set(
-    (db0.storeEvents ?? [])
-      .filter((e) => (e.type === 'added' || e.type === 'updated') && Date.now() - new Date(e.at).getTime() < FRESH_MS)
-      .map((e) => e.productId),
-  );
-  const missingFresh = [...freshIds].filter(
-    (id) =>
-      db0.products.some((p) => p.id === id) &&
-      !db0.promotions.some((r) => r.productId === id && r.status !== 'rejected') &&
-      !(pack?.productIds ?? []).includes(id),
-  );
+  // NEW-PRODUCT PROMPTNESS (owner's core rule): newly listed products the
+  // Machiavelli monitor caught that have NEVER been promoted jump to the very
+  // front of the next pack — even unlocking today's locked selection when they
+  // would be left out. Minor price/rating updates do NOT trigger a full rebuild.
+  const queuedNew = getUnpromotedNewProducts(db0);
+  const priorityNewIds = queuedNew.map((x) => x.id);
+  const missingFresh = priorityNewIds.filter((id) => !(pack?.productIds ?? []).includes(id));
   // When a brand-new product unlocks a re-pick, the CONTENT must regenerate
   // too (voice + video) — otherwise the selection says "new" while the video
-  // still shows the old five.
+  // still shows the old three.
   let rePicked = false;
 
   // Step 1 — selection
   let products: Product[];
-  // Same-day rule: once today's five are picked they STAY picked — a force
-  // run regenerates content only, never reshuffles the selection. EXCEPTION:
-  // a brand-new store product left out of today's selection unlocks an
-  // immediate re-pick so the store's new arrival reaches the audience at once.
-  // Task-30 "Har baar alag": the same-day lock holds ONLY for a CLEAN
-  // selection (5 unique brands, none already made before today). A dirty
-  // legacy lock — like today's 2×EarthCraft + 2×MuscleBlaze — re-picks with
-  // strict never-served rotation.
   const everUsed = new Set<string>(pack?.productIds ?? []); // today's lock is also served
   for (const id of db0.servedProductIds ?? []) everUsed.add(id); // APPEND-ONLY truth
   for (const h of db0.promotions) if (h.status !== 'rejected') everUsed.add(h.productId);
@@ -639,53 +649,46 @@ async function generatePackInner(
     if (h.status !== 'rejected' && h.selectionDate < date) priorUsed.add(h.productId);
   for (const pk of db0.packs)
     if (pk.date !== date) for (const it of pk.items ?? []) priorUsed.add(it.productId);
-  // "alag-alag brand" test = same double-key rule as the picker (brand field
-  // OR name-first-word) — "AGEasy Relief" + "AGEasy One Touch" is NOT clean.
   const keyHits = new Map<string, number>();
   for (const p of lockedProducts) {
     const keys = new Set([brandKeyOf(p), nameBrandWord(p.name)].filter(Boolean));
     for (const k of keys) keyHits.set(k, (keyHits.get(k) ?? 0) + 1);
   }
+  const hasDelistedInLock = lockedProducts.some((p) => Boolean(p.delistedAt));
   const lockClean =
     (pack?.productIds ?? []).length === PACK_SIZE &&
+    !hasDelistedInLock &&
     [...keyHits.values()].every((n) => n <= 1) &&
     !(pack?.productIds ?? []).some((id) => priorUsed.has(id));
 
-  // Task-41l (owner: "Esai ache se theek karo. Taki baad me marking videos
-  // bane toh koi bhi problems na ho") — THE RE-PICK FLIP-FLOP IS DEAD. When
-  // MORE products are fresh than PACK_SIZE, every run saw the other three as
-  // "missing fresh" and re-picked -> selection oscillated A<->B -> each flip
-  // rewrote the hook script (correctly!) -> new scene clip keys -> full
-  // re-render -> the 300s lambda died at scene 8/10 -> next run flipped again.
-  // The video could NEVER complete, so promotions were never recorded, so the
-  // products stayed "never promoted", so they stayed "fresh" — a perfect
-  // stall circle. NOW: the fresh-product promptness unlock fires AT MOST ONCE
-  // per day (rePickedAt). The other fresh products ship in the NEXT pack —
-  // still "the very next pack", exactly the owner's 3-per-day rule.
+  // Task-41l: keep the anti-flip-flop guard for automatic polling (one fresh-
+  // product unlock per day), while allowing an explicit `preferNewProducts`
+  // request (webhook push or dashboard button) to immediately ship the newly
+  // listed Machiavelli product(s).
   const alreadyRePickedToday = Boolean(pack?.rePickedAt && pack.rePickedAt.slice(0, 10) === date);
-  if (pack && pack.productIds.length > 0 && (alreadyRePickedToday || (missingFresh.length === 0 && lockClean))) {
-    products = pack.productIds
-      .map((id) => db0.products.find((p) => p.id === id))
-      .filter((p): p is Product => Boolean(p));
+  const shouldUnlockForNew =
+    missingFresh.length > 0 && (!alreadyRePickedToday || Boolean(opts.preferNewProducts));
+  if (pack && pack.productIds.length > 0 && !shouldUnlockForNew && lockClean) {
+    products = lockedProducts;
   } else {
-    if (pack && missingFresh.length > 0) {
+    if (pack && shouldUnlockForNew) {
       rePicked = true;
       await persistPack((p) => {
-        p.rePickedAt = new Date().toISOString(); // Task-41l: today's ONE fresh-product unlock — no more flip-flopping
-      }, date);
-      await persistPack((p) => {
+        p.rePickedAt = new Date().toISOString();
         p.productIds = [];
         p.items = [];
+        p.videoRelPath = null;
+        p.voiceoverRelPath = null;
+        p.socialCaptions = null;
       }, date);
-      await log('pack', `NEW product(s) on the store (${missingFresh.length}) — re-picking today's selection so they ship now.`, 'success');
-    }
-    if (pack && pack.productIds.length > 0 && !lockClean) {
-      await log('pack', `Dirty selection lock (${(pack.productIds ?? []).join(', ').slice(0, 60)}…) — re-picking with strict never-served rotation.`, 'success');
+      await log('pack', `NEW Machiavelli product(s) (${missingFresh.length}) — re-picking today's video to feature them immediately!`, 'success');
+    } else if (pack && pack.productIds.length > 0 && !lockClean) {
+      await log('pack', `Selection lock needs refresh (${hasDelistedInLock ? 'product delisted' : 'duplicate/repeat'}) — re-picking cleanly.`, 'success');
       await persistPack((p) => {
-        p.rePickedAt = new Date().toISOString(); // Task-41l: counts as today's one re-pick too
+        p.rePickedAt = new Date().toISOString();
       }, date);
     }
-    products = pickFiveProducts(db0, date, everUsed);
+    products = pickFiveProducts(db0, date, everUsed, priorityNewIds);
     // APPEND-ONLY history: once a product's video is made it is DONE forever.
     {
       const seen = new Set(db0.servedProductIds ?? []);
@@ -704,6 +707,7 @@ async function generatePackInner(
       }, date);
       throw new Error('No eligible products for today’s pack.');
     }
+    const newCount = products.filter((x) => priorityNewIds.includes(x.id)).length;
     await persistPack((p) => {
       p.status = 'generating';
       p.productIds = products.map((x) => x.id);
@@ -715,9 +719,11 @@ async function generatePackInner(
         captionVariants: [],
       }));
       p.errors = [];
-      p.progress = `AI ne ${products.length} products chune — posters bana rahe hain…`;
+      p.progress = newCount > 0
+        ? `Naye ${newCount} Machiavelli product(s) detect hue — video bana rahe hain…`
+        : `AI ne ${products.length} products chune — video bana rahe hain…`;
     }, date);
-    await log('pack', `Daily pack ${date}: AI picked ${products.length} products — ${products.map((p) => p.name).join(' | ')}`, 'success');
+    await log('pack', `Daily pack ${date}: AI picked ${products.length} products (${newCount} brand-new from Machiavelli) — ${products.map((p) => p.name).join(' | ')}`, 'success');
   }
 
   // (Posters + captions removed on request — the pack is the VIDEO only.)
@@ -1174,11 +1180,27 @@ export async function getDailyPack(date = todayStr()): Promise<DailyPack | null>
 export const AUDIO_SIG = 'slot-v14-all-voices-uncut-audio-gated'; // Preserve the approved voice take.
 export const VIDEO_SYNC_SIG = 'audio-handoff-v4'; // Re-edit visuals only, never re-synthesize voice for a sync policy change.
 
-export async function ensureDailyPack(opts: { force?: boolean; date?: string } = {}): Promise<DailyPack> {
+export async function ensureDailyPack(opts: {
+  force?: boolean;
+  date?: string;
+  preferNewProducts?: boolean;
+  via?: 'poll' | 'webhook' | 'cron';
+} = {}): Promise<DailyPack> {
   const date = opts.date ?? todayStr();
-  if (packInFlight && packInFlight.date === date && !opts.force) return packInFlight.promise;
+  if (packInFlight && packInFlight.date === date && !opts.force && !opts.preferNewProducts) {
+    return packInFlight.promise;
+  }
 
   const run = (async () => {
+    // Always sync with the live Machiavelli store feed FIRST (60s TTL; forced
+    // on cron/webhook/manual force) so even when today's pack is already
+    // 'ready', newly listed products are detected right away and trigger a new
+    // video without waiting for someone to open the dashboard.
+    await runStoreMonitor(
+      Boolean(opts.force || opts.via === 'cron' || opts.via === 'webhook'),
+      { via: opts.via },
+    ).catch(() => undefined);
+
     const existing = await getDailyPack(date);
 
     // A 'generating' pack with a dead heartbeat is an interrupted run
@@ -1197,6 +1219,7 @@ export async function ensureDailyPack(opts: { force?: boolean; date?: string } =
     // don't start a duplicate. force=true always regenerates.
     if (
       !opts.force &&
+      !opts.preferNewProducts &&
       existing?.status === 'generating' &&
       !stale &&
       existing.heartbeatAt &&
@@ -1207,18 +1230,12 @@ export async function ensureDailyPack(opts: { force?: boolean; date?: string } =
 
     if (existing && existing.status === 'ready' && !opts.force &&
         (existing.audioSig ?? '') === AUDIO_SIG && (existing.videoSyncSig ?? '') === VIDEO_SYNC_SIG) {
-      // Complete = today's selection + the video on disk + no brand-new store
-      // product left out (a fresh product unlocks an automatic re-pick) + the
-      // video built under the current audio policy.
       const dbNow = await readDB();
-      const freshMissing = (dbNow.storeEvents ?? []).some(
-        (e) =>
-          (e.type === 'added' || e.type === 'updated') &&
-          Date.now() - new Date(e.at).getTime() < 7 * 24 * 3600 * 1000 &&
-          dbNow.products.some((p) => p.id === e.productId) &&
-          !dbNow.promotions.some((r) => r.productId === e.productId && r.status !== 'rejected') &&
-          !existing.productIds.includes(e.productId),
-      );
+      const queuedNew = getUnpromotedNewProducts(dbNow);
+      const alreadyRePickedToday = Boolean(existing.rePickedAt && existing.rePickedAt.slice(0, 10) === date);
+      const freshMissing =
+        queuedNew.some((q) => !existing.productIds.includes(q.id)) &&
+        (!alreadyRePickedToday || Boolean(opts.preferNewProducts));
       const complete =
         existing.productIds.length > 0 &&
         existing.items.length > 0 &&
@@ -1229,7 +1246,10 @@ export async function ensureDailyPack(opts: { force?: boolean; date?: string } =
       // Piece-wise generation restores only what's missing (video/voice).
       if (complete) return existing;
     }
-    return generatePack(date, Boolean(opts.force));
+    return generatePack(date, Boolean(opts.force), {
+      preferNewProducts: opts.preferNewProducts,
+      via: opts.via,
+    });
   })();
 
   packInFlight = { date, promise: run };

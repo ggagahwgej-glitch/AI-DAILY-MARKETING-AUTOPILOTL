@@ -39,6 +39,16 @@ interface Pack {
   socialCaptions?: SocialCaptions | null;
 }
 
+interface NewProductQueueItem {
+  id: string;
+  name: string;
+  price: string | null;
+  rating: string | null;
+  listedAt: string | null;
+  firstDetectedAt: string | null;
+  detectedAt: string;
+}
+
 function CopyButton({ text, label }: { text: string; label: string }) {
   const [done, setDone] = useState(false);
   return (
@@ -66,6 +76,7 @@ function CopyButton({ text, label }: { text: string; label: string }) {
 
 export default function PackPage() {
   const [pack, setPack] = useState<Pack | null>(null);
+  const [newQueue, setNewQueue] = useState<NewProductQueueItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [capsBusy, setCapsBusy] = useState(false);
@@ -84,6 +95,9 @@ export default function PackPage() {
       const data = await res.json();
       // Never downgrade to null during polling — a cold instance may not see
       // the pack that a warm instance is generating.
+      if (data.ok && Array.isArray(data.newProductsQueue)) {
+        setNewQueue(data.newProductsQueue as NewProductQueueItem[]);
+      }
       if (data.ok && data.pack) {
         setPack(data.pack as Pack);
         try {
@@ -99,10 +113,10 @@ export default function PackPage() {
   }, []);
 
   const ensure = useCallback(
-    async (force = false) => {
+    async (action: 'ensure' | 'regenerate' | 'make-new-video' = 'ensure') => {
       setBusy(true);
       try {
-        const res = await api('/api/pack', 'POST', { action: force ? 'regenerate' : 'ensure' });
+        const res = await api('/api/pack', 'POST', { action });
         if (res.ok && res.pack) setPack(res.pack as Pack);
         else await fetchPack();
       } catch {
@@ -133,7 +147,7 @@ export default function PackPage() {
         const r = await fetch('/api/pack', { cache: 'no-store' });
         const d = await r.json();
         const p: Pack | null = d.pack ?? null;
-        if (!p || (p.status !== 'ready' || p.videoSyncSig !== SYNC_SIG) && p.sectionAlignmentFailure?.syncSig !== SYNC_SIG) await ensure(false);
+        if (!p || (p.status !== 'ready' || p.videoSyncSig !== SYNC_SIG) && p.sectionAlignmentFailure?.syncSig !== SYNC_SIG) await ensure('ensure');
       }
     })();
   }, [fetchPack, ensure]);
@@ -143,7 +157,25 @@ export default function PackPage() {
     if (loading || (pack?.status === 'ready' && pack.videoSyncSig === SYNC_SIG)) return;
     const t = setInterval(() => void fetchPack(), 5000);
     return () => clearInterval(t);
-  }, [loading, pack?.status, fetchPack]);
+  }, [loading, pack?.status, pack?.videoSyncSig, fetchPack]);
+
+  // Quiet background Machiavelli live sync (every 60s) so newly listed
+  // products appear here immediately even though the dashboard is hidden.
+  useEffect(() => {
+    const ping = () => {
+      fetch('/api/monitor?run=1', { cache: 'no-store' })
+        .then((r) => r.json())
+        .then((j) => {
+          if (j.ok && Array.isArray(j.newProductsQueue)) {
+            setNewQueue(j.newProductsQueue as NewProductQueueItem[]);
+          }
+        })
+        .catch(() => undefined);
+    };
+    ping();
+    const t = setInterval(ping, 60_000);
+    return () => clearInterval(t);
+  }, []);
 
   // Watchdog: re-trigger generation when it failed, or when an interrupted run
   // is stuck on 'generating' with a DEAD heartbeat (server resumes piece-wise;
@@ -158,7 +190,7 @@ export default function PackPage() {
     const t = setTimeout(() => {
       if (attemptsRef.current < 4) {
         attemptsRef.current += 1;
-        void ensure(false);
+        void ensure('ensure');
       }
     }, delay);
     return () => clearTimeout(t);
@@ -226,17 +258,30 @@ export default function PackPage() {
             📦 Aaj ka <span className="gradient-text">Pack</span>
           </h1>
           <p className="muted mt-1">
-            Roz subah 7 baje se pehle ready — AI khud 5 products chunta hai, video banata hai.{' '}
+            Roz subah 7 baje se pehle ready — AI khud 3 products chunta hai (naye Machiavelli listings sabse pehle!), video banata hai.{' '}
             <span className="text-mint">Aap sirf download karein.</span>
           </p>
         </div>
         <div className="flex items-center gap-2">
           {pack && <StatusPill kind={ready ? 'ok' : pack.status === 'failed' ? 'err' : 'info'}>{ready ? 'ready' : pack.status}</StatusPill>}
-          <button className="btn-ghost btn-sm" disabled={busy} onClick={() => void ensure(true)}>
+          {newQueue.length > 0 && (
+            <button className="btn-primary btn-sm" disabled={busy} onClick={() => void ensure('make-new-video')}>
+              ▶ New ({newQueue.length}) Video Banao
+            </button>
+          )}
+          <button className="btn-ghost btn-sm" disabled={busy} onClick={() => void ensure('regenerate')}>
             ↻ Regenerate
           </button>
         </div>
       </div>
+
+      {newQueue.length > 0 && (
+        <div className="card border-mint/40 bg-mint/10 px-4 py-3 text-sm text-white">
+          <strong>🆕 {newQueue.length} naya product{newQueue.length > 1 ? 's' : ''} Machiavelli pe list hua hai!</strong>{' '}
+          {newQueue.slice(0, 4).map((it) => `${it.name}${it.listedAt ? ` (${it.listedAt.slice(0, 10)})` : ''}`).join(' · ')}
+          {newQueue.length > 4 ? ` +${newQueue.length - 4} more` : ''} — next video me sabse pehle pick honge.
+        </div>
+      )}
 
       {(loading || busy || pack?.status === 'generating') && (
         <div className="card flex items-center gap-3 px-4 py-4 text-sm text-white">
@@ -255,7 +300,7 @@ export default function PackPage() {
         <div className="card border-red-400/40 bg-red-400/10 px-4 py-3 text-sm text-white">
           {pack.errors[pack.errors.length - 1] || 'Pack generate nahi ho paya.'} —{' '}
           {pack.sectionAlignmentFailure?.syncSig !== 'audio-handoff-v4' && (
-            <button className="underline" onClick={() => void ensure(false)}>AI se phir try karein</button>
+            <button className="underline" onClick={() => void ensure('ensure')}>AI se phir try karein</button>
           )}{' '}
           {pack.errors.some((e) => e.includes('Could not align product handoffs'))
             ? '(automatic retry band — neeche voice sunke start points set kar sakte hain)'
@@ -406,12 +451,12 @@ export default function PackPage() {
           )}
 
           {/* Today's picks — simple list (posters/captions removed on request) */}
-          <Card title="Aaj ke 5 Products" subtitle="AI ne chune — video inhi par bana hai">
+          <Card title={`Aaj ke ${pack.items.length} Products`} subtitle="AI ne chune — naye Machiavelli listings sabse pehle">
             <div className="space-y-2">
               {pack.items.map((it, idx) => (
                 <div key={it.productId} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-white/[0.02] px-4 py-2.5">
-                  <div className="text-sm text-white">
-                    {idx + 1}. {it.productName}
+                  <div className="flex items-center gap-2 text-sm text-white">
+                    <span>{idx + 1}. {it.productName}</span>
                   </div>
                   <a className="text-xs text-mint underline" href={it.productUrl} target="_blank" rel="noreferrer">
                     buy link →

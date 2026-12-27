@@ -3,6 +3,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { sectionTimeline, type TaggedLine } from '@/lib/video/sectionSync';
 import { readDB, updateDB } from '@/lib/store';
 import { ensureDailyPack, getDailyPack, PACK_SIZE } from '@/lib/dailyPack';
+import { getUnpromotedNewProducts, isProductFreshNew } from '@/lib/monitor';
 import { generateSocialCaptions } from '@/lib/publisher/captions';
 import { ok, fail } from '@/lib/api';
 
@@ -46,11 +47,13 @@ export async function GET(req: NextRequest) {
     const regen = sp.get('regen') === '1';
     if (!cur.socialCaptions || regen) {
       const prices = new Map<string, string>();
+      const productMeta = new Map<string, { listedAt?: string | null; isNew?: boolean }>();
       for (const prod of db.products) {
         if (prod.price?.value) prices.set(prod.id, prod.price.value);
+        productMeta.set(prod.id, { listedAt: prod.listedAt ?? prod.firstDetectedAt ?? null, isNew: isProductFreshNew(prod) });
       }
       const siteUrl = db.website.ctaUrl || db.website.url;
-      const social = await generateSocialCaptions(cur, prices, siteUrl);
+      const social = await generateSocialCaptions(cur, prices, siteUrl, productMeta);
       const date = cur.date;
       await updateDB((d) => {
         const p = d.packs.find((x) => x.date === date);
@@ -68,6 +71,7 @@ export async function GET(req: NextRequest) {
     pack: pack ?? null,
     packSize: PACK_SIZE,
     ready: pack?.status === 'ready',
+    newProductsQueue: getUnpromotedNewProducts(db),
   });
 }
 
@@ -112,11 +116,20 @@ export async function POST(req: Request) {
       return ok({ started: true, message: 'Spoken cuts saved. Rebuilding pictures against the SAME voice.' });
     }
     const force = body.action === 'regenerate';
+    const preferNewProducts = body.action === 'make-new-video';
     // Background generation via after() — survives tab close / client
     // disconnect (the function keeps running until the pipeline finishes).
-    after(() => ensureDailyPack({ force }));
+    after(() => ensureDailyPack({ force, preferNewProducts }));
     const current = await getDailyPack();
-    return ok({ started: true, force, message: 'Generation started in the background.', pack: current ?? null });
+    return ok({
+      started: true,
+      force,
+      preferNewProducts,
+      message: preferNewProducts
+        ? 'Naye Machiavelli products ke saath video banana shuru ho gaya.'
+        : 'Generation started in the background.',
+      pack: current ?? null,
+    });
   } catch (err) {
     return fail(err instanceof Error ? err.message : String(err), 500);
   }

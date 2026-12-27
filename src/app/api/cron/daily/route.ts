@@ -1,4 +1,5 @@
 import { ensureDailyPack } from '@/lib/dailyPack';
+import { runStoreMonitor } from '@/lib/monitor';
 import { updateDB, log } from '@/lib/store';
 import { pruneStorage } from '@/lib/storage';
 import { ok, fail } from '@/lib/api';
@@ -40,7 +41,17 @@ export async function GET(req: Request) {
     // cuts the connection — the pack is generated in the true background.
     after(async () => {
       try {
-        const pack = await ensureDailyPack({});
+        // Force a live Machiavelli feed check first so newly listed products
+        // are caught even if nobody opened the dashboard today.
+        const sync = await runStoreMonitor(true, { via: 'cron' });
+        if (sync.newProductsQueue.length > 0) {
+          await log(
+            'cron',
+            `Machiavelli new products waiting (${sync.newProductsQueue.length}): ${sync.newProductsQueue.map((p) => p.name).slice(0, 4).join(' | ')}`,
+            'success',
+          );
+        }
+        const pack = await ensureDailyPack({ via: 'cron' });
         await updateDB((db) => {
           db.settings.lastAutomationRun = new Date().toISOString();
           return undefined;

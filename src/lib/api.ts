@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { readDB, todayStr, EPHEMERAL_MODE } from './store';
 import { PROVIDERS } from './providers/registry';
 import { ensureProviderStates } from './providers/manager';
+import { getUnpromotedNewProducts } from './monitor';
 
 // Build a client-safe snapshot: secrets never leave the server; keys are masked.
 export async function clientState() {
@@ -42,6 +43,9 @@ export async function clientState() {
       },
     })),
     logs: db.logs.slice(-60),
+    monitor: db.monitor ?? null,
+    storeEvents: (db.storeEvents ?? []).slice(0, 20),
+    newProductsQueue: getUnpromotedNewProducts(db),
     serverTime: new Date().toISOString(),
     ephemeralMode: EPHEMERAL_MODE,
   };

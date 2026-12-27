@@ -29,12 +29,20 @@ function names(pack: DailyPack): string[] {
   return pack.items.slice(0, 5).map((i) => i.productName.split(',')[0].trim());
 }
 
-function facts(pack: DailyPack, prices: Map<string, string>): string {
+function facts(
+  pack: DailyPack,
+  prices: Map<string, string>,
+  productMeta?: Map<string, { listedAt?: string | null; isNew?: boolean }>,
+): string {
   return pack.items
     .slice(0, 5)
     .map((it, i) => {
       const price = prices.get(it.productId);
-      return `${i + 1}. ${it.productName}${price ? ` — listed price: ${price}` : ' — price: not listed'}`;
+      const meta = productMeta?.get(it.productId);
+      const freshTag = meta?.isNew
+        ? ` [NEWLY LISTED${meta.listedAt ? ` ${meta.listedAt.slice(0, 10)}` : ''}]`
+        : '';
+      return `${i + 1}. ${it.productName}${freshTag}${price ? ` — listed price: ${price}` : ' — price: not listed'}`;
     })
     .join('\n');
 }
@@ -281,17 +289,22 @@ function cleanTags(tags: unknown, max: number): string[] {
  * (Gemini → Groq → Cerebras, one call writes both), rotating honest
  * templates as the fallback — this NEVER throws and NEVER blocks.
  */
-export async function generateSocialCaptions(pack: DailyPack, prices: Map<string, string>, siteUrl: string): Promise<SocialCaptions> {
+export async function generateSocialCaptions(
+  pack: DailyPack,
+  prices: Map<string, string>,
+  siteUrl: string,
+  productMeta?: Map<string, { listedAt?: string | null; isNew?: boolean }>,
+): Promise<SocialCaptions> {
   const hook = scriptHook(pack);
   const system = `${GUARDRAILS}
 
-You write social-media captions for a daily shopping-finds video from an Indian store (Machiavelli). Voice: young, friendly Hinglish (Hindi in English letters) mixed with English, 1-3 emojis, zero cringe. You ONLY receive the real video script opening, product names${prices.size ? ' and real listed prices' : ''} — work only with those facts.`;
+You write social-media captions for a daily shopping-finds video from an Indian store (Machiavelli). Voice: young, friendly Hinglish (Hindi in English letters) mixed with English, 1-3 emojis, zero cringe. You ONLY receive the real video script opening, product names${prices.size ? ' and real listed prices' : ''} — work only with those facts. If a product is tagged [NEWLY LISTED], highlight that it just launched on Machiavelli.`;
 
   const user = `VIDEO SCRIPT OPENING (the actual voiceover — captions must match its vibe):
 ${hook || '(no script available)'}
 
 PRODUCTS FEATURED IN TODAY'S VIDEO:
-${facts(pack, prices)}
+${facts(pack, prices, productMeta)}
 STORE LINK: ${siteUrl}
 
 TASK: Return STRICT JSON only:
