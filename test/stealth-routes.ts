@@ -25,7 +25,6 @@ const allowed = [
   '/api/cron/daily',
   '/api/webhooks/machiavelli',
   '/_next/static/chunk.js',
-  '/music/ambient-morning-drift.mp3',
   '/r/abc123',
   '/ai/ort.wasm',
   '/favicon.ico',

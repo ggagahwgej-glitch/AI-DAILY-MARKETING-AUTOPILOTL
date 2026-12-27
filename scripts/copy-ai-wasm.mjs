@@ -120,13 +120,16 @@ for (const [f, min] of [['espeak-ng.data', 20_000_000], ['espeak-ng.js', 400_000
   }
 }
 
-// 4) Task-40: the Indian Hindi female voices (hf_alpha/hf_beta) + all audition
-//    voices -> public/ai so ?voice=hf_beta|hf_alpha|af_mia|af_heart|… works live.
+// 4) Copy ONLY the Indian Hindi female voice used as fallback (hf_beta) —
+//    avoids bloating every Vercel deployment with 50+ unused audition voices.
+const EXTRA_VOICES = ['hf_beta'];
 let hf = 0;
-for (const f of readdirSync(voicesDir)) {
-  if (f.endsWith('.bin') && !existsSync(join(dst, f))) {
-    copyFileSync(join(voicesDir, f), join(dst, f));
+for (const name of EXTRA_VOICES) {
+  const f = `${name}.bin`;
+  const srcVoice = join(voicesDir, f);
+  if (existsSync(srcVoice) && !existsSync(join(dst, f))) {
+    copyFileSync(srcVoice, join(dst, f));
     hf++;
   }
 }
-console.log(`prepare-ai-runtime: +${hf} audition voice bin(s) -> public/ai/ (incl. hf_alpha/hf_beta Indian voices)`);
+console.log(`prepare-ai-runtime: +${hf} fallback voice bin(s) -> public/ai/ (kept lean; skipped unused audition voices)`);

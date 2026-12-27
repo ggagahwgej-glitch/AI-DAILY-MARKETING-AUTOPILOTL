@@ -1,9 +1,9 @@
 /**
- * Postbuild: copy the Kokoro voice embeddings into .next/server/voices/ — the
- * bundled kokoro-js resolves `__dirname/../voices/<name>.bin` from its server
- * chunk, i.e. exactly this directory inside the lambda.
+ * Postbuild: copy ONLY the active Kokoro voice embeddings into
+ * .next/server/voices/ (avoids duplicating 50+ unused audition voices into
+ * every Vercel serverless bundle).
  */
-import { copyFileSync, mkdirSync, readdirSync, existsSync } from 'fs';
+import { copyFileSync, mkdirSync, existsSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -14,15 +14,17 @@ if (!existsSync(from)) {
   console.log('postbuild-ai: no voices dir (prepare-ai-runtime should have created one)');
   process.exit(0);
 }
+const KEEP_VOICES = ['af_mia.bin', 'af_bella.bin', 'hf_beta.bin'];
 mkdirSync(to, { recursive: true });
 let n = 0;
-for (const f of readdirSync(from)) {
-  if (f.endsWith('.bin')) {
-    copyFileSync(join(from, f), join(to, f));
+for (const f of KEEP_VOICES) {
+  const src = join(from, f);
+  if (existsSync(src)) {
+    copyFileSync(src, join(to, f));
     n++;
   }
 }
-console.log(`postbuild-ai: ${n} voice file(s) -> .next/server/voices/`);
+console.log(`postbuild-ai: ${n} active voice file(s) -> .next/server/voices/ (skipped unused audition voices)`);
 
 // Task-40: eSpeak NG runtime (JS blob + 24 MB voice data, incl. Hindi) ->
 // .next/server/espeak/ — loaded at runtime by absolute path from

@@ -638,21 +638,6 @@ export interface MonitorState {
   lastError?: string | null;
 }
 
-/** One dashboard visit (anonymised visitor id = first-party cookie uuid). */
-export interface VisitEvent {
-  at: string;
-  vid: string; // short anonymised id
-  path: string;
-}
-
-/** Unique-visitor stats — repeats by the same visitor NEVER inflate `unique`. */
-export interface VisitorStats {
-  visitorIds: string[]; // every distinct visitor, all time
-  totalVisits: number; // repeat visits counted here only
-  events: VisitEvent[]; // recent activity ("kab aaye") — pruned
-  updatedAt: string | null;
-}
-
 export interface Database {
   website: WebsiteConfig;
   products: Product[];
@@ -686,8 +671,6 @@ export interface Database {
   /** Agentic Machiavelli store monitor — recent change events (newest first). */
   storeEvents?: StoreEvent[];
   monitor?: MonitorState;
-  /** Unique visitor tracking (dashboard). */
-  visitors?: VisitorStats;
   /** Instagram auto-publish log (newest first). */
   instagramLog?: IgPublishRecord[];
   /** Encrypted Meta app credentials (dashboard-pasted; never plaintext). */

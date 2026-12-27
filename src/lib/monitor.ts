@@ -20,11 +20,10 @@ import {
   parseStoreTimestamp,
   type StoreProduct,
 } from './providers/storeSync';
-import type { Database, MonitorState, Product, StoreEvent, VisitEvent, VisitorStats } from './types';
+import type { Database, MonitorState, Product, StoreEvent } from './types';
 
 const MONITOR_TTL_MS = 60 * 1000; // LIVE-TIME store awareness — re-check the feed every 60s
 const MAX_STORE_EVENTS = 80;
-const MAX_VISIT_EVENTS = 400;
 export const NEW_PRODUCT_WINDOW_MS = 14 * 24 * 3600 * 1000; // 14-day queue window for newly listed products
 
 const normUrl = (u: string): string =>
@@ -524,39 +523,4 @@ export async function runStoreMonitor(
     };
     return { monitor, events: [], newEvents: [], newProductsQueue: [] };
   }
-}
-
-/* ── Unique visitors ─────────────────────────────────────────────────────── */
-
-/**
- * Record a dashboard visit for `vid` (first-party cookie uuid). Repeat visits
- * by the same vid never increase `unique` — only `totalVisits`.
- */
-export async function recordVisit(vid: string, path: string): Promise<{ unique: number; totalVisits: number; lastAt: string }> {
-  const at = new Date().toISOString();
-  return updateDB((db) => {
-    const v: VisitorStats = db.visitors ?? { visitorIds: [], totalVisits: 0, events: [], updatedAt: null };
-    if (!v.visitorIds.includes(vid)) v.visitorIds.push(vid);
-    v.totalVisits += 1;
-    const ev: VisitEvent = { at, vid: vid.slice(0, 8), path };
-    v.events = [ev, ...v.events].slice(0, MAX_VISIT_EVENTS);
-    v.updatedAt = at;
-    db.visitors = v;
-    return { unique: v.visitorIds.length, totalVisits: v.totalVisits, lastAt: at };
-  });
-}
-
-export function visitorSnapshot(v: VisitorStats | undefined): {
-  unique: number;
-  totalVisits: number;
-  lastAt: string | null;
-  recent: VisitEvent[];
-} {
-  const s = v ?? { visitorIds: [], totalVisits: 0, events: [], updatedAt: null };
-  return {
-    unique: s.visitorIds.length,
-    totalVisits: s.totalVisits,
-    lastAt: s.updatedAt,
-    recent: s.events.slice(0, 5),
-  };
 }

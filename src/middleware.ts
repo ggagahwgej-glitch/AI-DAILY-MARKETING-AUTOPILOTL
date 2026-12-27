@@ -33,7 +33,6 @@ const EXACT_ALLOWED = new Set([
 
 const PREFIX_ALLOWED = [
   '/_next/',
-  '/music/',
   '/r/',
   '/ai/',
 ];

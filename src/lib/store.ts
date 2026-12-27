@@ -34,7 +34,6 @@ export const DATA_DIR = resolveDataRoot();
 /** True when persistence is not durable (e.g. Vercel serverless /tmp). */
 export const EPHEMERAL_MODE = !DATA_DIR.startsWith(process.cwd());
 export const CACHE_DIR = path.join(DATA_DIR, 'cache');
-export const POSTER_DIR = path.join(DATA_DIR, 'posters');
 export const VIDEO_DIR = path.join(DATA_DIR, 'videos');
 export const AUDIO_DIR = path.join(DATA_DIR, 'audio');
 export const EXPORT_DIR = path.join(DATA_DIR, 'exports');
@@ -112,6 +111,9 @@ function defaultDB(): Database {
         placements: { reel: true, story: true, post: true },
         audioName: 'Skins — KREZUS, Surreal_dvd',
       },
+      youtube: {
+        enabled: true,
+      },
     },
     checklist: {
       promotionId: null,
@@ -149,7 +151,7 @@ let dirsReady: Promise<void> | null = null;
 async function ensureDirs() {
   if (!dirsReady) {
     dirsReady = (async () => {
-      for (const d of [DATA_DIR, CACHE_DIR, POSTER_DIR, VIDEO_DIR, AUDIO_DIR, EXPORT_DIR]) {
+      for (const d of [DATA_DIR, CACHE_DIR, VIDEO_DIR, AUDIO_DIR, EXPORT_DIR]) {
         await fs.mkdir(d, { recursive: true });
       }
     })();

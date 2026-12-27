@@ -1,5 +1,6 @@
 import { ensureDailyPack } from '@/lib/dailyPack';
 import { runStoreMonitor } from '@/lib/monitor';
+import { publishDailyPackToYoutube } from '@/lib/publisher/youtube';
 import { updateDB, log } from '@/lib/store';
 import { pruneStorage } from '@/lib/storage';
 import { ok, fail } from '@/lib/api';
@@ -13,7 +14,7 @@ export const maxDuration = 300;
  * Secured like standard Vercel Cron: the scheduler sends
  * `Authorization: Bearer ${CRON_SECRET}`. The same endpoint works with any
  * cron service via `?secret=<AUTOMATION_SECRET>`.
- * Runs the complete multi-agent workflow (never publishes).
+ * Runs the complete multi-agent workflow and auto-publishes ready Shorts to YouTube.
  */
 export async function GET(req: Request) {
   const url = new URL(req.url);
@@ -33,10 +34,9 @@ export async function GET(req: Request) {
   }
 
   try {
-    // The fully-automatic daily 5-pack: AI picks 5 products, writes captions,
-    // renders 5 posters, assembles ONE combined video with voiceover, and
-    // builds the captions PDF. Idempotent — the safety cron re-run only fills
-    // missing pieces. Nothing is ever auto-published.
+    // The fully-automatic daily pack: AI picks products, assembles ONE
+    // combined video with voiceover, and auto-publishes ready Shorts to
+    // connected YouTube channels (idempotent per day + channel).
     // Runs via after() so the pipeline completes even if the cron HTTP client
     // cuts the connection — the pack is generated in the true background.
     after(async () => {
@@ -57,10 +57,26 @@ export async function GET(req: Request) {
           return undefined;
         });
         await log('cron', `Daily pack ${pack.date}: ${pack.status} (${pack.productIds.length} products, video ${pack.videoDurationSec ?? '?'}s)`, pack.status === 'ready' ? 'success' : 'warn');
-        // Housekeeping: drop artifacts older than 7 days from shared storage
-        // (keeps the free tier comfortably within quota).
-        const pruned = await pruneStorage(7).catch(() => 0);
-        if (pruned > 0) await log('cron', `Storage prune: ${pruned} old artifacts removed`, 'success');
+        // Auto-publish ready YouTube Shorts (idempotent per date + channel;
+        // respects YOUTUBE_AUTO_PUBLISH=false kill-switch and DB toggle).
+        if (pack.status === 'ready') {
+          try {
+            const yt = await publishDailyPackToYoutube();
+            if (yt.skipped) {
+              await log('cron', `YouTube auto-publish skipped: ${yt.skipped}`, 'info');
+            } else {
+              const okCount = yt.results.filter((r) => r.status === 'ok').length;
+              const summary = yt.results.map((r) => `${r.channel}:${r.status}${r.videoId ? `(${r.videoId})` : ''}`).join(', ') || 'already published';
+              await log('cron', `YouTube auto-publish: ${okCount}/${yt.results.length} uploaded (${summary})`, okCount === yt.results.length ? 'success' : 'warn');
+            }
+          } catch (ytErr) {
+            await log('cron', `YouTube auto-publish error: ${ytErr instanceof Error ? ytErr.message : String(ytErr)}`, 'warn');
+          }
+        }
+        // Housekeeping: drop artifacts older than 2 days + clear dead legacy
+        // posters/exports folders to keep free-tier storage comfortably low.
+        const pruned = await pruneStorage(2).catch(() => 0);
+        if (pruned > 0) await log('cron', `Storage prune: ${pruned} old/unused artifacts removed`, 'success');
       } catch (err) {
         await log('cron', `Daily pack cron failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
       }
