@@ -178,6 +178,7 @@ function parseJSONBlock<T>(raw: string): T | null {
 }
 
 import { segmentTimeline, type ScriptLine } from './scriptSync';
+import { isProductFreshNew } from '../monitor';
 
 // ── Real product facts only (Task-11: never invent) ─────────────────────────
 
@@ -185,6 +186,10 @@ function facts(products: Product[]): string {
   return products
     .map((p, i) => {
       const bits = [`#${i + 1}: ${p.name}`];
+      if (isProductFreshNew(p)) {
+        const listed = (p.listedAt ?? p.firstDetectedAt ?? '').slice(0, 10);
+        bits.push(`NEWLY LISTED ON MACHIAVELLI${listed ? ` (${listed})` : ''}`);
+      }
       if (p.price?.value) bits.push(`price ${p.price.value}${p.price.currency ? ' ' + p.price.currency : ''}`);
       if (p.rating) bits.push(`★ ${p.rating}`);
       (p.highlights ?? []).slice(0, 2).forEach((h) => bits.push(`highlight: ${h}`));
@@ -205,6 +210,7 @@ STRUCTURE (fast cuts, no dead air):
 - 0-4s: stop-the-scroll hook about STATUS/transformation ("gym me entry maarni hai", "glow game", "level up"), never about the products' features.
 - Then EVERY listed product in the EXACT order given (product 1 first!), and START each product block with a clear spoken hand-off line the LISTENER hears (e.g. "Ab baari hai…", "Dusra number pe…", "Aur last me…") so they always know which product is being shown. EACH product gets EXACTLY 3 lines (EQUAL time for all — never more for one and fewer for another): (1) the DREAM line = what it does for their image/life/status; (2) the LIFESTYLE line = where/how it upgrades their day; (3) the PROOF line = price + rating + at most ONE spec, the excuse to buy. Tag every segment with its product number (1..N).
 - Close = payoff + CTA: the dream is one click away.
+- When a product is marked "NEWLY LISTED ON MACHIAVELLI", briefly highlight that it just dropped fresh on the store ("abhi-abhi Machiavelli pe list hua hai!" / "fresh arrival!").
 - The voice speaks at a NORMAL human pace (like a friend talking — NOT rushed, NOT slow). So write SHORT SPOKEN lines (6-9 words): 12-13 lines, TOTAL ~95-105 words — COUNT THEM; this is a HARD limit. The video will follow the voice length.
 
 LANGUAGE: natural conversational HINGLISH (Hindi + English in Latin letters — how Indian creators talk), unless told English.

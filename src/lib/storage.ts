@@ -113,23 +113,31 @@ async function listPrefix(prefix: string): Promise<ListEntry[]> {
 
 /**
  * Delete generated artifacts older than `days`, recursively under the artifact
- * folders. db.json / secrets.json are never touched. Best-effort: failures are
- * swallowed (pruning is maintenance, not correctness).
+ * folders. Dead legacy folders (`data/posters`, `data/exports`) are cleared
+ * completely regardless of age. `db.json` / `secrets.json` / `models/piper`
+ * are never touched. Best-effort: failures are swallowed.
  */
-export async function pruneStorage(days = 7): Promise<number> {
+export async function pruneStorage(days = 2): Promise<number> {
   if (!sharedStorageEnabled) return 0;
   const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
-  const roots = ['data/audio', 'data/videos', 'data/posters', 'data/pdfs', 'data/scenes', 'data/exports'];
+  const roots = [
+    { path: 'data/audio', purgeAll: false },
+    { path: 'data/videos', purgeAll: false },
+    { path: 'data/scenes', purgeAll: false },
+    { path: 'data/posters', purgeAll: true },
+    { path: 'data/pdfs', purgeAll: true },
+    { path: 'data/exports', purgeAll: true },
+  ];
   let deleted = 0;
   for (const root of roots) {
     try {
       // Include nested dirs: listPrefix returns folder entries (name ends in '/').
-      const entries = await listPrefix(`${root}/`);
+      const entries = await listPrefix(`${root.path}/`);
       const files = entries.filter((e) => e.name && !e.name.endsWith('/'));
       const folders = entries.filter((e) => e.name && e.name.endsWith('/'));
       for (const folder of folders) {
         try {
-          const nested = await listPrefix(`${root}/${folder.name}`);
+          const nested = await listPrefix(`${root.path}/${folder.name}`);
           files.push(
             ...nested
               .filter((e) => e.name && !e.name.endsWith('/'))
@@ -141,9 +149,9 @@ export async function pruneStorage(days = 7): Promise<number> {
       }
       for (const f of files) {
         const ts = f.created_at ? Date.parse(f.created_at) : NaN;
-        if (Number.isFinite(ts) && ts < cutoff) {
+        if (root.purgeAll || (Number.isFinite(ts) && ts < cutoff)) {
           try {
-            await storageDelete(`${root}/${f.name}`);
+            await storageDelete(`${root.path}/${f.name}`);
             deleted++;
           } catch {
             /* best-effort */

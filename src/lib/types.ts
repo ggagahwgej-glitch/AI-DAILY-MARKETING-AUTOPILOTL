@@ -39,15 +39,24 @@ export interface WebsiteConfig {
 
 export interface Product {
   id: string;
+  /** Original product ID on the Machiavelli store feed (e.g. "001", "PROD-42"). */
+  storeId?: string | null;
+  /** Canonical product detail page on Machiavelli (e.g. https://machiavelli-in.vercel.app/product/001). */
+  productPageUrl?: string | null;
   name: string;
   url: string;
   description: string | null;
   price: { value: string; currency: string | null } | null;
+  originalPrice?: string | null;
   category: string | null;
+  collection?: string | null;
   images: string[];
   highlights: string[];
   availability: string | null;
   brand: string | null;
+  badge?: string | null;
+  delivery?: string | null;
+  featured?: boolean;
   scrapedAt: string;
   source: ScanMethod;
   /** Fields that were not available on the website — explicitly marked, never invented */
@@ -56,6 +65,10 @@ export interface Product {
   rating?: string | null;
   /** Where the rating/price were synced from (store API / Google Sheet). */
   syncedFrom?: string | null;
+  /** Listing/update timestamp published by Machiavelli's feed (`updated_at`). */
+  listedAt?: string | null;
+  /** Exact ISO timestamp when our AI monitor FIRST detected this product live. */
+  firstDetectedAt?: string | null;
   /** Task-42: last time this product was SEEN on the live Machiavelli store
    *  feed. Set = the store monitor knows it as a store product; when it stops
    *  appearing in the feed the monitor fires a 'delisted' (ghat gaya) event —
@@ -593,34 +606,36 @@ export interface StoreEvent {
   at: string;
   type: 'added' | 'updated' | 'delisted' | 'relisted';
   productId: string;
+  storeId?: string | null;
   productName: string;
   detail: string;
+  /** When Machiavelli itself reported this product listed/updated (`updated_at`). */
+  listedAt?: string | null;
+  /** True when the event was triggered by a webhook push vs polling. */
+  via?: 'poll' | 'webhook' | 'cron';
 }
 
 export interface MonitorState {
   lastRunAt: string | null;
-  lastStatus: 'ok' | 'unreachable' | 'never';
+  lastStatus: 'ok' | 'fallback' | 'unreachable' | 'never';
+  /** Live source reported by Machiavelli's /api/products endpoint. */
+  feedSource?: 'google-sheets' | 'fallback-cache' | 'custom-url' | 'unknown' | null;
+  /** Timestamp Machiavelli's feed reported in `lastUpdated`. */
+  feedLastUpdated?: string | null;
+  /** Store feed endpoint currently linked. */
+  apiUrl?: string | null;
+  storeOrigin?: string | null;
   feedCount: number;
+  totalInactive?: number;
   trackedCount: number;
   added: number;
   updated: number;
   /** Task-42: products that vanished from the store feed in the last pass. */
   delisted?: number;
-}
-
-/** One dashboard visit (anonymised visitor id = first-party cookie uuid). */
-export interface VisitEvent {
-  at: string;
-  vid: string; // short anonymised id
-  path: string;
-}
-
-/** Unique-visitor stats — repeats by the same visitor NEVER inflate `unique`. */
-export interface VisitorStats {
-  visitorIds: string[]; // every distinct visitor, all time
-  totalVisits: number; // repeat visits counted here only
-  events: VisitEvent[]; // recent activity ("kab aaye") — pruned
-  updatedAt: string | null;
+  /** Last time an instant webhook ping arrived from Machiavelli / Sheets. */
+  lastWebhookAt?: string | null;
+  /** Diagnostic message when feed is in fallback or unreachable mode. */
+  lastError?: string | null;
 }
 
 export interface Database {
@@ -656,8 +671,6 @@ export interface Database {
   /** Agentic Machiavelli store monitor — recent change events (newest first). */
   storeEvents?: StoreEvent[];
   monitor?: MonitorState;
-  /** Unique visitor tracking (dashboard). */
-  visitors?: VisitorStats;
   /** Instagram auto-publish log (newest first). */
   instagramLog?: IgPublishRecord[];
   /** Encrypted Meta app credentials (dashboard-pasted; never plaintext). */

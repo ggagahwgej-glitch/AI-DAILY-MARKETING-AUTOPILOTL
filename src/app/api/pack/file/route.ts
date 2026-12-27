@@ -58,9 +58,7 @@ export async function GET(req: NextRequest) {
   if (pack && !videoStale) {
     let rel: string | null = null;
     if (kind === 'video') rel = pack.videoRelPath;
-    else if (kind === 'pdf') rel = pack.pdfRelPath;
     else if (kind === 'voice') rel = pack.voiceoverRelPath;
-    else if (kind === 'poster') rel = pack.items.find((i) => i.productId === productId)?.posterRelPath ?? null;
     if (rel) {
       // Local disk first, then shared storage — any instance can serve any file.
       const buf = await readDataFile(rel);
@@ -99,9 +97,7 @@ export async function GET(req: NextRequest) {
 
   let rel: string | null = null;
   if (kind === 'video') rel = healed.videoRelPath;
-  else if (kind === 'pdf') rel = healed.pdfRelPath;
   else if (kind === 'voice') rel = healed.voiceoverRelPath;
-  else if (kind === 'poster') rel = healed.items.find((i) => i.productId === productId)?.posterRelPath ?? null;
   if (!rel) {
     return probe
       ? Response.json({ ok: false, kind, exists: false, reason: 'not-generated', packStatus: healed.status, errors: healed.errors })
