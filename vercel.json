@@ -9,6 +9,7 @@
   "functions": {
     "src/app/api/pack/route.ts": { "memory": 2048, "maxDuration": 300 },
     "src/app/api/pack/file/route.ts": { "memory": 2048, "maxDuration": 300 },
+    "src/app/api/video/route.ts": { "memory": 2048, "maxDuration": 300 },
     "src/app/api/cron/daily/route.ts": { "memory": 2048, "maxDuration": 300 }
   }
 }

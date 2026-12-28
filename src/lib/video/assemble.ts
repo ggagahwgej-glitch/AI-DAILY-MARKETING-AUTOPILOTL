@@ -886,7 +886,11 @@ export async function assembleVideo(
   const endDur = 3.22; // loop-bridge 2 beats + 2.15s CTA hold — keep in sync with dailyPack's END_CARD_SEC
   const endOut = path.join(workDir, 'scene_end.mp4');
   let endcardDone = false;
-  if (process.env.MOTION_ENGINE !== '0') {
+  // Keep the end card on the same opt-in heavy engine as ordinary scenes.
+  // The previous `!== '0'` made the expensive canvas renderer run by default,
+  // so a Vercel pass could time out here even though every scene used the fast
+  // Ken Burns path. Default production renders must always take the fast path.
+  if (process.env.MOTION_ENGINE === '1') {
     try {
       const siteUrl = config.url ?? config.ctaUrl ?? SEED_WEBSITE_URL;
       const endSpec: MotionSceneSpec = {
@@ -955,6 +959,14 @@ export async function assembleVideo(
   const resolveDataPath = (rel: string) => (path.isAbsolute(rel) ? rel : path.join(DATA_DIR, rel));
   const voiceAbs = opts.voiceoverRelPath ? resolveDataPath(opts.voiceoverRelPath) : null;
   const musicAbs = opts.musicRelPath ? resolveDataPath(opts.musicRelPath) : null;
+  // The manual video route can land on a cold lambda too. Hydrate shared
+  // voice/SFX inputs before checking them, just like the daily-pack route.
+  const hydrateInput = async (rel: string | null | undefined, abs: string | null) => {
+    if (!rel || !abs || path.isAbsolute(rel) || (await fileExists(abs))) return;
+    await readDataFile(rel);
+  };
+  await hydrateInput(opts.voiceoverRelPath, voiceAbs);
+  await hydrateInput(opts.musicRelPath, musicAbs);
   const hasVoice = voiceAbs ? await fileExists(voiceAbs) : false;
   if (voiceAbs && !hasVoice) throw new Error('Requested voiceover is missing; refusing to render a silent video');
   const hasMusic = musicAbs ? await fileExists(musicAbs) : false;

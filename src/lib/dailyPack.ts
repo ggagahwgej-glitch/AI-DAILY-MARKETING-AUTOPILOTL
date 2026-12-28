@@ -64,6 +64,23 @@ function absOf(rel: string): string {
   return path.join(DATA_DIR, rel);
 }
 
+/**
+ * Check an artifact on this instance first, then hydrate it from Supabase.
+ * Vercel lambdas do not share /tmp: a local-only check makes an existing
+ * Supabase video look missing on every cold instance and starts a full render
+ * again. The shared artifact is the source of truth in that case.
+ */
+async function dataFileExists(rel: string | null | undefined): Promise<boolean> {
+  if (!rel) return false;
+  try {
+    return (await fs.stat(absOf(rel))).size > 0;
+  } catch {
+    // Cold lambda — try the shared copy below.
+  }
+  const buf = await readDataFile(rel);
+  return Boolean(buf && buf.length > 0);
+}
+
 // ── 1. Selection: 5 products, scored + category-diverse, no repeats ──────────
 
 const WEAK_WORDS = new Set(['the', 'a', 'an', 'my', 'our', 'new', 'big', 'best', 'top', 'super', 'mega']);
@@ -777,7 +794,7 @@ async function generatePackInner(
   const hookRegenerated = (hookForVoice.full ?? null) !== prevHookFull;
   // Task-43c: "missing file" now means missing BOTH locally AND in Supabase
   // (readDataFile hydrates the local copy when the shared one exists).
-  const voiceMissingEverywhere = !voiceRel || (!(await fileExists(absOf(voiceRel))) && !(await readDataFile(voiceRel)));
+  const voiceMissingEverywhere = !(await dataFileExists(voiceRel));
   if (hookRegenerated || staleVoiceAudio || voiceMissingEverywhere) {
     voiceRel = null;
     try {
@@ -859,12 +876,12 @@ async function generatePackInner(
     await persistPack((p) => {
       p.voiceoverRelPath = voiceRel;
     }, date);
-    if (voiceRel) await persistDataFile(voiceRel);
+    if (voiceRel) await persistDataFile(voiceRel, { required: true });
   }
 
   // The headline deliverable must actually contain a voiceover. Never let an
   // SFX-only track masquerade as a complete marketing video.
-  if (!voiceRel || !(await fileExists(absOf(voiceRel)))) throw new Error('Voiceover missing before video render');
+  if (!(await dataFileExists(voiceRel))) throw new Error('Voiceover missing before video render');
 
   // Step 4 — ONE combined video (all 3 products)
   let videoRel: string | null = pack?.videoRelPath ?? null;
@@ -873,7 +890,8 @@ async function generatePackInner(
   // build) is STALE even if the file exists — rebuild it, same selection.
   const staleAudio = (pack?.audioSig ?? '') !== AUDIO_SIG;
   const staleSync = (pack?.videoSyncSig ?? '') !== VIDEO_SYNC_SIG;
-  if (force || rePicked || staleAudio || staleSync || !videoRel || !(await fileExists(absOf(videoRel)))) {
+  const videoMissingEverywhere = !(await dataFileExists(videoRel));
+  if (force || rePicked || staleAudio || staleSync || videoMissingEverywhere) {
     await persistPack((p) => {
       p.progress = `Combined video bana rahe hain (${products.length} products, 9:16 short)…`;
     }, date);
@@ -1086,7 +1104,9 @@ async function generatePackInner(
         // (Caption credits removed with captions — with music gone there is no
         // end-card credit line either; see the OWNER POLICY note above.)
       }, date);
-      await persistDataFile(videoRel); // checkpoint the final video
+      // A final video is not durable until Supabase acknowledges the upload.
+      // Never mark the pack ready with an ephemeral-only /tmp file.
+      await persistDataFile(videoRel, { required: true });
       await log('pack', `Combined pack video assembled: ${res.relPath} (${res.durationSec}s)`, 'success');
     } catch (err) {
       await persistPack((p) => {
@@ -1144,16 +1164,29 @@ async function generatePackInner(
     return undefined;
   });
 
-  // Final state — always 'ready'  // Final state — always 'ready' (never stuck at 'generating'); any skipped or
-  // failed piece is listed in errors[] and heals on the next ensure run.
+  // Do not report READY unless both headline deliverables exist locally or in
+  // Supabase. A failed upload used to leave a ready record pointing at a /tmp
+  // file that disappeared with the lambda.
+  const videoReady = Boolean(videoRel && (await dataFileExists(videoRel)));
+  const voiceReady = Boolean(voiceRel && (await dataFileExists(voiceRel)));
+  const complete = videoReady && voiceReady;
   let final: DailyPack | null = null;
   await persistPack((p) => {
-    p.status = 'ready';
-    p.readyAt = new Date().toISOString();
-    p.progress = null;
+    p.status = complete ? 'ready' : 'failed';
+    p.readyAt = complete ? new Date().toISOString() : null;
+    p.progress = complete ? null : 'Video/voice file missing after generation — retry needed';
+    if (!complete) {
+      p.errors = p.errors.filter((e) => !e.startsWith('Pack not ready:'));
+      p.errors.push(`Pack not ready: ${!videoReady ? 'video' : ''}${!videoReady && !voiceReady ? ' + ' : ''}${!voiceReady ? 'voiceover' : ''} missing; retry needed.`);
+      p.errors = p.errors.slice(-6);
+    }
     final = p;
   }, date);
-  await log('pack', `Daily pack ${date} READY: ${products.length} products · ${videoDur ?? '?'}s video`, 'success');
+  if (complete) {
+    await log('pack', `Daily pack ${date} READY: ${products.length} products · ${videoDur ?? '?'}s video`, 'success');
+  } else {
+    await log('pack', `Daily pack ${date} NOT READY: deliverable missing after generation`, 'error');
+  }
   return final!;
 }
 
@@ -1241,8 +1274,8 @@ export async function ensureDailyPack(opts: {
         existing.items.length > 0 &&
         Boolean(existing.videoRelPath && existing.voiceoverRelPath) &&
         !freshMissing &&
-        (!existing.videoRelPath || (await fileExists(absOf(existing.videoRelPath)))) &&
-        (!existing.voiceoverRelPath || Boolean(await readDataFile(existing.voiceoverRelPath)));
+        (!existing.videoRelPath || (await dataFileExists(existing.videoRelPath))) &&
+        (!existing.voiceoverRelPath || (await dataFileExists(existing.voiceoverRelPath)));
       // Piece-wise generation restores only what's missing (video/voice).
       if (complete) return existing;
     }

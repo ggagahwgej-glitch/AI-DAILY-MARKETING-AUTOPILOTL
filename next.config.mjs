@@ -1,3 +1,11 @@
+/** Assets needed by every route that can invoke FFmpeg or render text. */
+const heavyRouteAssets = [
+  './src/lib/fonts/**',
+  './node_modules/ffmpeg-static/**',
+  './node_modules/@ffmpeg-installer/**',
+  './node_modules/@expo-google-fonts/**',
+];
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
@@ -15,30 +23,16 @@ const nextConfig = {
   // Assets reached through dynamic fs paths are invisible to file tracing:
   //  - the full-featured ffmpeg binary (@ffmpeg-installer — drawtext/eq/…)
   //  - canvas fonts (Poppins/Inter via @expo-google-fonts)
-  // NOTE: every active heavy route keeps the byte-identical include list —
-  // unique per-route file sets split routes out of shared lambda groups and
-  // blow the Hobby plan's 12-serverless-function limit. Dead routes
-  // (/api/posters, /api/exports, /api/captions, /api/video) and unused pdfkit
-  // were removed to shrink every deployment bundle.
+  // Every FFmpeg-capable route uses the exact same include list. Unique
+  // per-route file sets split routes out of shared lambda groups and can blow
+  // the Hobby plan's function limit. In particular, /api/video and /api/tts
+  // are active routes and must not be omitted like the old dead routes.
   outputFileTracingIncludes: {
-    '/api/pack': [
-      './src/lib/fonts/**',
-      './node_modules/ffmpeg-static/**',
-      './node_modules/@ffmpeg-installer/**',
-      './node_modules/@expo-google-fonts/**',
-    ],
-    '/api/cron/daily': [
-      './src/lib/fonts/**',
-      './node_modules/ffmpeg-static/**',
-      './node_modules/@ffmpeg-installer/**',
-      './node_modules/@expo-google-fonts/**',
-    ],
-    '/api/pack/file': [
-      './src/lib/fonts/**',
-      './node_modules/ffmpeg-static/**',
-      './node_modules/@ffmpeg-installer/**',
-      './node_modules/@expo-google-fonts/**',
-    ],
+    '/api/pack': heavyRouteAssets,
+    '/api/cron/daily': heavyRouteAssets,
+    '/api/pack/file': heavyRouteAssets,
+    '/api/video': heavyRouteAssets,
+    '/api/tts': heavyRouteAssets,
   },
   experimental: {
     serverActions: { bodySizeLimit: '8mb' },

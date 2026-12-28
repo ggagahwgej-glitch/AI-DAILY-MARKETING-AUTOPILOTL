@@ -172,6 +172,12 @@ async function writeDBFile(db: Database, opts: { upload?: boolean } = {}) {
       await storagePut('data/db.json', Buffer.from(raw));
     } catch (err) {
       console.warn('[storage] db.json upload failed:', (err as Error).message);
+      // On serverless the local file is only a per-instance cache. If the
+      // shared write fails, do not let callers believe a content update (for
+      // example READY + videoRelPath) was persisted across instances.
+      if (EPHEMERAL_MODE) {
+        throw new Error(`Shared database update failed: ${(err as Error).message}`, { cause: err });
+      }
     }
   }
 }
@@ -217,26 +223,38 @@ async function loadDBFromDisk(): Promise<Database> {
       }
       storageEmpty = true; // reachable and empty — safe to seed below
     } catch (err) {
-      console.warn('[storage] db.json fetch failed, using local disk:', (err as Error).message);
+      console.warn('[storage] db.json fetch failed:', (err as Error).message);
+      // A cold lambda must never read a stale /tmp database after a shared
+      // read failure and then upload it back over the live pack state.
+      if (EPHEMERAL_MODE) {
+        throw new Error(`Shared database read failed: ${(err as Error).message}`, { cause: err });
+      }
     }
   }
-  // 2) Local disk (per-instance cache, or the whole store in FS-only mode).
-  try {
-    const raw = await fs.readFile(DB_PATH, 'utf-8');
-    return mergeDB(JSON.parse(raw) as Partial<Database>);
-  } catch {
-    const fresh = defaultDB();
-    // Persist ONCE to LOCAL disk only. Never upload a pristine seed to shared
-    // storage: the first real content write (updateDB) creates the shared db,
-    // and a seeded upload from a cold instance would clobber the live one.
+
+  // 2) Local disk is a cache only in serverless shared-storage mode. If the
+  //    shared object is genuinely absent, start from defaults rather than
+  //    resurrecting an old per-instance db.json.
+  if (!sharedStorageEnabled || !EPHEMERAL_MODE || !storageEmpty) {
     try {
-      await fs.mkdir(DATA_DIR, { recursive: true });
-      await fs.writeFile(DB_PATH, JSON.stringify(fresh));
+      const raw = await fs.readFile(DB_PATH, 'utf-8');
+      return mergeDB(JSON.parse(raw) as Partial<Database>);
     } catch {
-      /* read-only fs — ephemeral mode */
+      /* fall through to a fresh local database */
     }
-    return fresh;
   }
+
+  const fresh = defaultDB();
+  // Persist ONCE to LOCAL disk only. Never upload a pristine seed to shared
+  // storage: the first real content write (updateDB) creates the shared db,
+  // and a seeded upload from a cold instance would clobber the live one.
+  try {
+    await fs.mkdir(DATA_DIR, { recursive: true });
+    await fs.writeFile(DB_PATH, JSON.stringify(fresh));
+  } catch {
+    /* read-only fs — ephemeral mode */
+  }
+  return fresh;
 }
 
 async function getDB(): Promise<Database> {
@@ -337,14 +355,27 @@ export async function readDataFile(rel: string): Promise<Buffer | null> {
   }
 }
 
-/** Upload a locally generated artifact to shared storage (no-op when disabled). */
-export async function persistDataFile(rel: string): Promise<void> {
-  if (!sharedStorageEnabled) return;
+/**
+ * Upload a locally generated artifact to shared storage.
+ *
+ * Scene checkpoints are best-effort, but final voice/video uploads use
+ * `{ required: true }`: on an ephemeral serverless filesystem an upload
+ * failure must fail the generation instead of silently losing the deliverable.
+ */
+export async function persistDataFile(rel: string, opts: { required?: boolean } = {}): Promise<void> {
+  if (!sharedStorageEnabled) {
+    if (opts.required && EPHEMERAL_MODE) {
+      throw new Error('Shared storage is not configured. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in Vercel, then redeploy.');
+    }
+    return;
+  }
   const abs = path.join(DATA_DIR, rel);
   try {
     const buf = await fs.readFile(abs);
     await storagePut(`data/${rel.replace(/\\/g, '/')}`, buf);
   } catch (err) {
+    const message = `Artifact upload failed for ${rel}: ${(err as Error).message}`;
+    if (opts.required) throw new Error(message, { cause: err });
     console.warn('[storage] artifact upload failed:', rel, (err as Error).message);
   }
 }

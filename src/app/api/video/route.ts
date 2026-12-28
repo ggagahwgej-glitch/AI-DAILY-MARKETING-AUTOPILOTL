@@ -1,5 +1,5 @@
 import path from 'path';
-import { readDB, updateDB, log, VIDEO_DIR, DATA_DIR } from '@/lib/store';
+import { readDB, updateDB, log, VIDEO_DIR, DATA_DIR, persistDataFile } from '@/lib/store';
 import { buildBlueprint } from '@/lib/video/blueprint';
 import { assembleVideo } from '@/lib/video/assemble';
 import { promptFor } from '@/lib/providers/video';
@@ -78,6 +78,9 @@ export async function POST(req: Request) {
         sourceMode: db.settings.video.sourceMode ?? 'mixed',
         posterAbsPaths: rec.content.posterFiles.map((f) => path.resolve(DATA_DIR, f)),
       });
+      // The route must not report success with a video that exists only in
+      // this lambda's ephemeral /tmp directory.
+      await persistDataFile(res.relPath, { required: true });
       await updateDB((d) => {
         const r = d.promotions.find((p) => p.id === rec.id);
         if (r) {
