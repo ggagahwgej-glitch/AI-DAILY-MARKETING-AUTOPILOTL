@@ -677,8 +677,8 @@ export interface Database {
   publisherAuth?: { encAppId: string; encAppSecret: string; at: string };
   /** Instagram accounts connected through the dashboard (tokens encrypted). */
   instagramAccounts?: IgStoredAccount[];
-  /** Encrypted Google OAuth client credentials + pending OAuth state. */
-  youtubeAuth?: { encClientId: string; encClientSecret: string; pendingState?: string; pendingStateAt?: string; at: string };
+  /** Pending OAuth state only. Google client credentials come exclusively from server-side environment variables. */
+  youtubeAuth?: { pendingState?: string; pendingStateAt?: string; pendingRedirect?: string; at: string };
   /** YouTube channels connected through the dashboard (refresh tokens encrypted). */
   youtubeAccounts?: YtStoredAccount[];
   /** YouTube auto-publish log (newest first). */

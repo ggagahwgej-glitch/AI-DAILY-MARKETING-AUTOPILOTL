@@ -3,8 +3,8 @@
  *
  * The daily pack video goes out automatically as a YouTube Short (30s, 9:16 →
  * Shorts feed + channel + search, the three surfaces the owner cares about).
- * The whole connection flow lives in the dashboard form: Google Cloud client
- * id/secret are pasted once (stored AES-256-GCM encrypted, see igAuth), each
+ * Google Cloud client id/secret are read only from server-side Vercel
+ * environment variables; the website never accepts or stores them. Each
  * channel connects through one "Sign in with Google" click (offline refresh
  * token, auto-renewed on every publish). Idempotent per (date, channel) —
  * never publishes the same pack twice. Never throws; failures become records.
@@ -35,29 +35,13 @@ const SCOPES = [
   'https://www.googleapis.com/auth/youtube',
 ].join(' ');
 
-export async function saveYtCredentials(clientId: string, clientSecret: string): Promise<boolean> {
-  const encId = encryptSecret(clientId.trim());
-  const encSecret = encryptSecret(clientSecret.trim());
-  if (!encId || !encSecret) return false;
-  await updateDB((db) => {
-    db.youtubeAuth = { encClientId: encId, encClientSecret: encSecret, at: new Date().toISOString() };
-    return undefined;
-  });
-  return true;
-}
-
 async function ytCredentials(): Promise<{ clientId: string; clientSecret: string } | null> {
-  // Accept the common env var spellings (the owner saved YOUTUBE_CLIENT_ID /
-  // YOUTUBE_CLIENT_SECRET as team-shared Vercel variables).
+  // Client credentials are accepted only from server-side environment variables.
+  // Never fall back to website-saved database credentials.
   const envId = process.env.YT_CLIENT_ID || process.env.YOUTUBE_CLIENT_ID || process.env.GOOGLE_CLIENT_ID;
   const envSecret = process.env.YT_CLIENT_SECRET || process.env.YOUTUBE_CLIENT_SECRET || process.env.GOOGLE_CLIENT_SECRET;
-  if (envId && envSecret) return { clientId: envId, clientSecret: envSecret };
-  const db = await readDB();
-  const auth = db.youtubeAuth;
-  if (!auth) return null;
-  const clientId = decryptSecret(auth.encClientId);
-  const clientSecret = decryptSecret(auth.encClientSecret);
-  return clientId && clientSecret ? { clientId, clientSecret } : null;
+  if (!envId || !envSecret) return null;
+  return { clientId: envId, clientSecret: envSecret };
 }
 
 export async function ytAuthReady(): Promise<boolean> {
@@ -67,7 +51,7 @@ export async function ytAuthReady(): Promise<boolean> {
 /** Build the Google sign-in URL (state stored server-side; redirect_uri = this site). */
 export async function ytAuthUrl(origin: string): Promise<{ ok: true; url: string } | { ok: false; error: string }> {
   const creds = await ytCredentials();
-  if (!creds) return { ok: false, error: 'Save the Google Client ID/Secret first (box ①).' };
+  if (!creds) return { ok: false, error: 'Set YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET in Vercel first.' };
   const state = crypto.randomBytes(16).toString('hex');
   // Always use the CANONICAL production domain for the OAuth redirect: the
   // generated Vercel alias hosts change with every deploy and would break the
@@ -75,7 +59,7 @@ export async function ytAuthUrl(origin: string): Promise<{ ok: true; url: string
   const canonical = process.env.YT_REDIRECT_ORIGIN ?? 'https://ai-daily-marketing-autopilot.vercel.app';
   const redirectUri = `${canonical}/api/publish/youtube/callback`;
   await updateDB((db) => {
-    const a = db.youtubeAuth ?? { encClientId: '', encClientSecret: '', at: new Date().toISOString() };
+    const a = db.youtubeAuth ?? { at: new Date().toISOString() };
     a.pendingState = state;
     a.pendingStateAt = new Date().toISOString();
     (a as { pendingRedirect?: string }).pendingRedirect = redirectUri;

@@ -36,8 +36,6 @@ export default function SettingsPage() {
   } | null>(null);
   const [ytCheck, setYtCheck] = useState<{ name: string; ok: boolean; subscribers?: string; error?: string }[] | null>(null);
   const [ytBusy, setYtBusy] = useState<string | null>(null);
-  const [ytClientId, setYtClientId] = useState('');
-  const [ytClientSecret, setYtClientSecret] = useState('');
   const [authId, setAuthId] = useState('');
   const [authSecret, setAuthSecret] = useState('');
   const [connName, setConnName] = useState('');
@@ -371,26 +369,13 @@ export default function SettingsPage() {
           <div className="space-y-3">
             <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-3">
               <div className="flex items-center justify-between">
-                <div className="text-sm font-medium text-white">① Google Client (ek baar)</div>
-                <StatusPill kind={yt?.credentialsSaved ? 'ok' : 'idle'}>{yt?.credentialsSaved ? 'saved ✓' : 'pending'}</StatusPill>
+                <div className="text-sm font-medium text-white">① Google Client</div>
+                <StatusPill kind={yt?.credentialsSaved ? 'ok' : 'idle'}>{yt?.credentialsSaved ? 'Vercel env ✓' : 'Vercel env required'}</StatusPill>
               </div>
-              <div className="mt-2 grid gap-2 sm:grid-cols-2">
-                <input className="input" placeholder="Client ID" onBlur={(e) => { setYtClientId(e.target.value); }} defaultValue={ytClientId} />
-                <input className="input" type="password" placeholder="Client Secret" onBlur={(e) => { setYtClientSecret(e.target.value); }} defaultValue={ytClientSecret} />
-              </div>
-              <button
-                className="btn-ghost btn-sm mt-2"
-                disabled={ytBusy !== null}
-                onClick={async () => {
-                  setYtBusy('auth');
-                  const r = await api('/api/publish/youtube', 'POST', { action: 'save-auth', clientId: ytClientId, clientSecret: ytClientSecret });
-                  setToast(r.message ?? 'Saved');
-                  await loadYt();
-                  setYtBusy(null);
-                }}
-              >
-                {ytBusy === 'auth' ? 'Saving…' : '💾 Save Google credentials'}
-              </button>
+              <p className="mt-2 text-xs leading-relaxed text-gray-400">
+                Client ID aur Client Secret website me save nahi kiye jaate. Inhe Vercel → Settings → Environment Variables me privately set karein:
+                <code className="text-mint"> YOUTUBE_CLIENT_ID</code> aur <code className="text-mint">YOUTUBE_CLIENT_SECRET</code>.
+              </p>
             </div>
 
             <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-3">
@@ -444,7 +429,7 @@ export default function SettingsPage() {
                 </li>
                 <li><strong>OAuth consent screen</strong> → External → bas naam daalein → <strong>Publish</strong> (Testing me refresh token 7 din me marta hai — isliye Publish zaroor)</li>
                 <li><strong>Credentials → Create → OAuth client ID → Web application</strong> → Authorized redirect URI me yeh daalein: <code className="text-mint">https://ai-daily-marketing-autopilot.vercel.app/api/publish/youtube/callback</code></li>
-                <li>Client ID + Client Secret copy karke <strong>UPAR paste</strong> karein → Save</li>
+                <li>Vercel me <strong>YOUTUBE_CLIENT_ID</strong> + <strong>YOUTUBE_CLIENT_SECRET</strong> privately set karein — website me paste nahi karein</li>
                 <li><strong>“Sign in with Google”</strong> dabayein — apne channel wale account se. Bas! 🎉</li>
               </ol>
             </div>

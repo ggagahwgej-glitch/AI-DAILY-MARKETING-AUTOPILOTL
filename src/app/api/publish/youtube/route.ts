@@ -1,7 +1,6 @@
 import { NextRequest } from 'next/server';
 import { ok, fail } from '@/lib/api';
 import {
-  saveYtCredentials,
   ytAuthReady,
   ytAuthUrl,
   checkYtConnection,
@@ -21,8 +20,8 @@ export const maxDuration = 300;
  * GET  /api/publish/youtube?withdraw=1 — UNDO: delete published videos and
  *      switch auto-publish OFF (owner said publish nahi karna tha).
  * POST /api/publish/youtube — one of:
- *   { action: 'save-auth', clientId, clientSecret }  save Google OAuth client
  *   { action: 'connect' }   → { url } the Google sign-in URL for this site
+ * Google client credentials are environment-only; website saving is disabled.
  *   { action: 'disconnect', id }
  *   { action: 'check' }     verify every channel's token
  *   { action: 'publish-now' }
@@ -82,16 +81,12 @@ export async function POST(req: NextRequest) {
   try {
     const body = (await req.json().catch(() => ({}))) as {
       action?: string;
-      clientId?: string;
-      clientSecret?: string;
       id?: string;
     };
     const action = body.action ?? 'publish-now';
 
     if (action === 'save-auth') {
-      if (!body.clientId?.trim() || !body.clientSecret?.trim()) return fail('clientId and clientSecret required', 400);
-      const saved = await saveYtCredentials(body.clientId, body.clientSecret);
-      return saved ? ok({ saved: true, message: 'Google credentials saved (encrypted).' }) : fail('could not encrypt — set SUPABASE_SERVICE_ROLE_KEY or IG_TOKENS_KEY', 500);
+      return fail('Website credential saving is disabled. Set YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET in Vercel.', 403);
     }
 
     if (action === 'connect') {
