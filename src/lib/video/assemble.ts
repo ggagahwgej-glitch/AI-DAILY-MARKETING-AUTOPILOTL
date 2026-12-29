@@ -1,7 +1,9 @@
 import { spawn } from 'child_process';
+import { createHash } from 'crypto';
 import fs from 'fs/promises';
 import path from 'path';
 import { createCanvas, loadImage, GlobalFonts } from '@napi-rs/canvas';
+import type { SKRSContext2D } from '@napi-rs/canvas';
 import type { Product, VideoBlueprint, WebsiteConfig } from '../types';
 import { VIDEO_DIR, DATA_DIR, CACHE_DIR, hashId, fileExists, readDataFile, persistDataFile } from '../store';
 import { domainOf } from '../scanner/fetcher';
@@ -98,7 +100,64 @@ function wrapOverlay(text: string, maxChars = 22): string {
     } else cur = (cur + ' ' + w).trim();
   }
   if (cur) lines.push(cur);
-  return lines.slice(0, 3).join('\n');
+  // Never drop the end of a spoken line here. The canvas layout below does
+  // width-aware wrapping and shrinking instead of character-count truncation.
+  return lines.join('\n');
+}
+
+/** Wrap without losing words, using the actual font metrics. */
+function wrapTextToWidth(ctx: SKRSContext2D, text: string, maxWidth: number): string[] {
+  const words = text.replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+  const lines: string[] = [];
+  let current = '';
+  for (const word of words) {
+    const candidate = current ? `${current} ${word}` : word;
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      current = candidate;
+      continue;
+    }
+    if (current) {
+      lines.push(current);
+      current = '';
+    }
+    if (ctx.measureText(word).width <= maxWidth) {
+      current = word;
+      continue;
+    }
+    // An unusually long URL/token must wrap too; never silently cut it off.
+    let chunk = '';
+    for (const char of word) {
+      if (chunk && ctx.measureText(chunk + char).width > maxWidth) {
+        lines.push(chunk);
+        chunk = char;
+      } else chunk += char;
+    }
+    current = chunk;
+  }
+  if (current) lines.push(current);
+  return lines.length ? lines : [''];
+}
+
+function fitTextToWidth(
+  ctx: SKRSContext2D,
+  text: string,
+  maxWidth: number,
+  startSize: number,
+  minSize: number,
+  maxLines: number,
+  setFont: (size: number) => void,
+): { lines: string[]; size: number } {
+  let size = startSize;
+  let lines: string[] = [];
+  for (; size >= minSize; size -= 2) {
+    setFont(size);
+    lines = wrapTextToWidth(ctx, text, maxWidth);
+    if (lines.length <= maxLines) return { lines, size };
+  }
+  // Very long copy may need more lines, but it is still rendered in full.
+  setFont(minSize);
+  lines = wrapTextToWidth(ctx, text, maxWidth);
+  return { lines, size: minSize };
 }
 
 const FONT_CANDIDATES = [
@@ -259,24 +318,34 @@ async function makeTextOverlayPng(
   const cardW = W - marginX * 2;
   const innerX = marginX + (layout === 2 ? 72 : 52);
   const innerMaxW = cardW - (layout === 2 ? 144 : 104);
-  // Width-based wrap + auto-shrink: character counts lie across fonts.
-  const rawLines = wrapOverlay(text, 30).split('\n').slice(0, 3);
-  let fontSize = 58;
-  ctx.font = `600 ${fontSize}px ${pop}, DejaVuSans, sans-serif`;
-  let widest = Math.max(...rawLines.map((l) => ctx.measureText(l).width), 1);
-  if (widest > innerMaxW) {
-    fontSize = Math.max(38, Math.floor(fontSize * (innerMaxW / widest)));
-    ctx.font = `600 ${fontSize}px ${pop}, DejaVuSans, sans-serif`;
-  }
+  // Width-based wrap + auto-shrink: character counts lie across fonts. Fit
+  // the complete spoken line instead of slicing it to three lines or adding
+  // an ellipsis; the voice and the on-screen text must say the same thing.
+  const setCaptionFont = (size: number) => {
+    ctx.font = `600 ${size}px ${pop}, DejaVuSans, sans-serif`;
+  };
+  const captionFit = fitTextToWidth(ctx, text, innerMaxW, 58, 30, 4, setCaptionFont);
+  const rawLines = captionFit.lines;
+  const fontSize = captionFit.size;
+  setCaptionFont(fontSize);
   const lineH = Math.round(fontSize * 1.32);
   const hasHighlight = !!extra?.highlight;
+  const setHighlightFont = (size: number) => {
+    ctx.font = `400 ${size}px ${pop}, DejaVuSans, sans-serif`;
+  };
+  const highlightFit = hasHighlight
+    ? fitTextToWidth(ctx, extra?.highlight ?? '', innerMaxW, 36, 26, 3, setHighlightFont)
+    : { lines: [] as string[], size: 36 };
+  const highlightLineH = Math.round(highlightFit.size * 1.35);
+  const highlightBlockH = hasHighlight ? 12 + highlightFit.lines.length * highlightLineH : 0;
   const priceRowH = extra?.price ? 104 : 0;
-  const cardH = 44 + priceRowH + rawLines.length * lineH + (hasHighlight ? 58 : 0) + 30;
-  // L0 bottom card · L1 top card · L2 center slab · L3 edge-to-edge lower ribbon
+  const cardH = 44 + priceRowH + rawLines.length * lineH + highlightBlockH + 30;
+  // L0 bottom card · L1 top card · L2 center slab · L3 edge-to-edge lower ribbon.
+  // The top layout starts below the brand chip (which ends at y=378).
   const cardY =
-    layout === 1 ? 330 // top (below the Shorts UI strip)
-    : layout === 2 ? Math.round(H * 0.36) // center slab
-    : H - 400 - cardH; // bottom (classic)
+    layout === 1 ? 430
+    : layout === 2 ? Math.round(H * 0.36)
+    : H - 400 - cardH;
 
   if (layout !== 3) {
     ctx.fillStyle = vibe.cardBg;
@@ -334,11 +403,11 @@ async function makeTextOverlayPng(
   if (hasHighlight) {
     ty += 6;
     ctx.fillStyle = '#9aa3b2';
-    ctx.font = `400 36px ${pop}, DejaVuSans, sans-serif`;
-    const hlRaw = wrapOverlay(extra?.highlight ?? '', 46).split('\n')[0] ?? '';
-    const hlW = ctx.measureText(hlRaw).width;
-    const hl = hlW > innerMaxW ? `${hlRaw.slice(0, Math.floor(hlRaw.length * (innerMaxW / hlW)) - 1)}…` : hlRaw;
-    if (hl) ctx.fillText(hl, innerX, ty);
+    setHighlightFont(highlightFit.size);
+    for (const line of highlightFit.lines) {
+      ctx.fillText(line, innerX, ty);
+      ty += highlightLineH;
+    }
   }
 
   await fs.writeFile(outPath, c.toBuffer('image/png'));
@@ -440,22 +509,66 @@ async function makeTitleCardPng(title: string, subtitle: string, outPath: string
   await fs.writeFile(outPath, c.toBuffer('image/png'));
 }
 
+async function isDecodableImage(buf: Buffer): Promise<boolean> {
+  if (!buf.length) return false;
+  try {
+    const image = await loadImage(buf);
+    return image.width > 0 && image.height > 0;
+  } catch {
+    // A 200 response can still be an HTML error page. Never cache or render
+    // that as a product photo.
+    return false;
+  }
+}
+
+async function writeImageCache(cachePath: string, cacheRel: string, buf: Buffer): Promise<string | null> {
+  if (!(await isDecodableImage(buf))) return null;
+  await fs.mkdir(CACHE_DIR, { recursive: true });
+  await fs.writeFile(cachePath, buf);
+  // Images are shared checkpoints too: a cold lambda should not need to
+  // re-download every product photo when Supabase already has the bytes.
+  await persistDataFile(cacheRel).catch(() => undefined);
+  return cachePath;
+}
+
 export async function cachedImagePath(product: Product, index: number): Promise<string | null> {
   const url = product.images[index % (product.images.length || 1)];
   if (!url) return null;
-  const cachePath = path.join(CACHE_DIR, `${hashId(url)}.img`);
-  if (await fileExists(cachePath)) return cachePath;
+  const filename = `${hashId(url)}.img`;
+  const cachePath = path.join(CACHE_DIR, filename);
+  const cacheRel = `cache/${filename}`;
+
+  if (await fileExists(cachePath)) {
+    const cached = await fs.readFile(cachePath).catch(() => null);
+    if (cached && (await isDecodableImage(cached))) return cachePath;
+  }
+
+  // Local disk is only an instance cache. Hydrate the shared copy before
+  // going back to the product's external image URL on a cold instance.
+  const shared = await readDataFile(cacheRel);
+  if (shared && (await isDecodableImage(shared))) {
+    await fs.mkdir(CACHE_DIR, { recursive: true });
+    await fs.writeFile(cachePath, shared);
+    return cachePath;
+  }
+
   try {
     const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
-    if (res.ok) {
-      const buf = Buffer.from(await res.arrayBuffer());
-      await fs.writeFile(cachePath, buf);
-      return cachePath;
-    }
+    if (!res.ok) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    return await writeImageCache(cachePath, cacheRel, buf);
   } catch {
-    /* ignore */
+    return null;
   }
-  return null;
+}
+
+async function imageFingerprint(imgPath: string | null): Promise<string> {
+  if (!imgPath) return 'none';
+  try {
+    return createHash('sha1').update(await fs.readFile(imgPath)).digest('hex').slice(0, 12);
+  } catch {
+    return 'missing';
+  }
 }
 
 /** Render the branded CTA end card as a PNG (real product thumbnail if available). */
@@ -677,11 +790,19 @@ export async function assembleVideo(
       imgPath = cardPng;
       isPoster = true; // text is baked in — skip the floating overlay
     }
+    // Never turn a failed image download into a polished-looking blank card.
+    // The owner requires the real product photo in every product scene.
+    if (!isTitleCard && !isPoster && !imgPath) {
+      throw new Error(`Real product image unavailable for scene ${i + 1}${scene.productId ? ` (${scene.productId})` : ''}; refusing to render a blank video`);
+    }
+    const imageKey = await imageFingerprint(imgPath);
     // Scene clips are content-addressed + checkpointed (local disk and shared
     // storage): a killed lambda resumes from finished scenes instead of
     // re-rendering everything — this is what keeps the 300s budget safe.
+    // The image bytes are part of the key, so replacing a missing/bad cached
+    // photo can never reuse an old blank scene clip.
     const clipKey = hashId(
-      `kbv1|${scene.textOverlay ?? ''}|${(scene as { highlightText?: string }).highlightText ?? ''}|${(scene as { priceText?: string }).priceText ?? ''}|${dur}|${isTitleCard}|${path.basename(imgPath ?? 'none')}|${imgPath !== null && i % 5 === 3}`,
+      `kbv2|${scene.textOverlay ?? ''}|${(scene as { highlightText?: string }).highlightText ?? ''}|${(scene as { priceText?: string }).priceText ?? ''}|${dur}|${isTitleCard}|${imageKey}|${path.basename(imgPath ?? 'none')}|${imgPath !== null && i % 5 === 3}`,
     ).slice(0, 10);
     const clipRel = `videos/${opts.outDir}/sc_${String(i).padStart(2, '0')}_${clipKey}.mp4`;
     // clipRel is DATA_DIR-relative (and readDataFile/persistDataFile use that
@@ -800,7 +921,7 @@ export async function assembleVideo(
       `crop=1080:1920:x='(iw-1080)*${E}':y='(ih-1920)*(1-${E})'`,
     ][i % 5];
 
-    const overlayText = wrapOverlay(scene.textOverlay);
+    const overlayText = scene.textOverlay ?? '';
     // Text overlay is BAKED to a full-frame PNG with canvas and composited via
     // the core `overlay` filter at 0:0. ffmpeg-static is built WITHOUT drawtext
     // (live-verified) — text as pixels also removes every quoting hazard.

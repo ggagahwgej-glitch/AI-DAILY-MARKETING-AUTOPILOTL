@@ -1,12 +1,33 @@
-/** Quick visual test: overlay layout + color grade on a REAL photo. */
+/** Quick visual test: overlay layout + color grade on a local image fixture. */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { createCanvas } from '@napi-rs/canvas';
 import { assembleVideo } from '../src/lib/video/assemble';
 import { SEED_WEBSITE } from '../src/lib/seed';
 
 async function main() {
-  const img = path.join(process.cwd(), 'image-search', 'knee-support-brace-product-photo-white-b-1.jpg');
+  // Keep this manual visual test hermetic: the old ignored image-search
+  // fixture was not present in a fresh checkout and silently produced a blank
+  // card. Generate a non-empty local image instead of depending on downloads.
+  const img = path.join(process.cwd(), 'data', 'tmp', 'visual-test-product.png');
+  await fs.mkdir(path.dirname(img), { recursive: true });
+  const fixture = createCanvas(900, 1200);
+  const fctx = fixture.getContext('2d');
+  const bg = fctx.createLinearGradient(0, 0, 900, 1200);
+  bg.addColorStop(0, '#d9e5ef');
+  bg.addColorStop(1, '#f7f7f7');
+  fctx.fillStyle = bg;
+  fctx.fillRect(0, 0, 900, 1200);
+  fctx.fillStyle = '#17202a';
+  fctx.fillRect(250, 250, 400, 700);
+  fctx.fillStyle = '#ffffff';
+  fctx.font = '700 64px sans-serif';
+  fctx.textAlign = 'center';
+  fctx.fillText('AGEasy', 450, 360);
+  fctx.font = '500 34px sans-serif';
+  fctx.fillText('LOCAL VISUAL TEST', 450, 850);
+  await fs.writeFile(img, fixture.toBuffer('image/png'));
   const product = {
     id: 'visual-test',
     name: 'AGEasy Wrap-Cross Knee Support',

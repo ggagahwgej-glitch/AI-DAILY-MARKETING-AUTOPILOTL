@@ -216,6 +216,10 @@ function shortName(name: string, max = 52): string {
   return `${cut.slice(0, lastSpace > 10 ? lastSpace : max - 1).replace(/[,;:\-–]$/, '')}…`;
 }
 
+function overlayLine(text: string, fallback = ''): string {
+  return (text || fallback).replace(/\s+/g, ' ').trim();
+}
+
 function priceText(p: Product): string {
   return p.price ? `${p.price.value}${p.price.currency ? ` ${p.price.currency}` : ''}` : '';
 }
@@ -339,10 +343,13 @@ export function buildPackBlueprint(
           consumed += sceneDur;
           const line = g.lines[Math.min(k, g.lines.length - 1)] ?? '';
           const hl = g.lines[Math.min(k + 1, g.lines.length - 1)] ?? '';
-          scenes.push(mk(sceneDur, shortName(line || p.name, 46), `Real product photo showcase: ${p.name}`, {
+          // On the second cut, `hl` is the same proof line as `line`. Do not
+          // print that sentence twice; retain the product's concise benefit.
+          const sceneHighlight = overlayLine(p.highlights?.[0] ?? (k === 0 ? hl : ''));
+          scenes.push(mk(sceneDur, overlayLine(line, p.name), `Real product photo showcase: ${p.name}`, {
             productId: p.id,
             priceText: priceBadge(g.prod),
-            highlightText: k === 0 ? shortName(p.highlights?.[0] ?? hl, 64) || undefined : shortName(hl, 64) || undefined,
+            highlightText: sceneHighlight || undefined,
             transition: 'cut',
             section: g.prod, // section B/C/D = product 1/2/3 — its own clip
           }));
@@ -353,9 +360,9 @@ export function buildPackBlueprint(
         const chunks = Math.min(3, Math.max(1, Math.round(dur / 4.5)));
         for (let k = 0; k < chunks; k++) {
           const line = g.lines[Math.min(k, g.lines.length - 1)] ?? '';
-          scenes.push(mk(dur / chunks, shortName(line || 'Level up.', 46), 'Payoff card — bold type', {
+          scenes.push(mk(dur / chunks, overlayLine(line, 'Level up.'), 'Payoff card — bold type', {
             titleCard: true,
-            highlightText: k === chunks - 1 ? shortName(g.lines[g.lines.length - 1] ?? '', 64) || undefined : undefined,
+            highlightText: k === chunks - 1 ? overlayLine(g.lines[g.lines.length - 1] ?? '') || undefined : undefined,
             transition: 'cut',
             section: 4, // section E = outro
           }));
@@ -375,16 +382,16 @@ export function buildPackBlueprint(
     products.forEach((p, pi) => {
       const highlight = (p.highlights?.[0] ?? p.description ?? '').replace(/\s+/g, ' ').trim();
       scenes.push(
-        mk(perProduct / 2, shortName(p.name, 42), `Real product photo showcase: ${p.name}`, {
+        mk(perProduct / 2, overlayLine(p.name), `Real product photo showcase: ${p.name}`, {
           productId: p.id,
           priceText: ratingPriceBadge(p) || '4★+ curated',
           transition: 'cut',
           section: pi + 1,
         }),
-        mk(perProduct / 2, shortName(p.name, 42), `Real product photo detail: ${p.name}`, {
+        mk(perProduct / 2, overlayLine(p.name), `Real product photo detail: ${p.name}`, {
           productId: p.id,
           priceText: ratingPriceBadge(p) || '4★+ curated',
-          highlightText: shortName(highlight, 64) || undefined,
+          highlightText: overlayLine(highlight) || undefined,
           transition: 'cut',
           section: pi + 1,
         }),
