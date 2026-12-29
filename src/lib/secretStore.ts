@@ -38,14 +38,14 @@ export function hasSharedSecretsStore(): boolean {
 }
 
 /** Read-only bootstrap credential check; response bodies are never exposed. */
-export async function sharedSecretsStoreReachable(): Promise<boolean> {
+export async function sharedSecretsStoreReachable(timeoutMs = TIMEOUT_MS): Promise<boolean> {
   const { url, key } = bootstrap();
   if (!url || !key) return false;
   try {
     const res = await fetch(`${url}/storage/v1/bucket`, {
       headers: { Authorization: `Bearer ${key}` },
       cache: 'no-store',
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     return res.ok;
   } catch {

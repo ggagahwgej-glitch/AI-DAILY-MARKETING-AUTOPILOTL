@@ -57,6 +57,9 @@ export async function POST(req: NextRequest) {
     if (!['save', 'test-supabase', 'ensure-bucket'].includes(action)) return fail('Unknown runtime-config action', 400);
     const access = await checkConnectionAccess(req, values, action === 'save');
     if (!access.allowed) return fail(access.error ?? 'Owner access required.', 401);
+    // A stale browser-autofilled URL must never replace the existing Vercel
+    // project after its service key has been validated against that project.
+    if (access.bootstrap && access.ignoreSuppliedUrl) delete values.SUPABASE_URL;
 
     if (action === 'test-supabase') {
       const result = await testSupabaseConnection(values);
@@ -73,6 +76,16 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    const clear = Array.isArray(body.clear) ? body.clear : [];
+    if (body.createBucket !== true && Object.keys(values).length === 0 && clear.length === 0) {
+      // An empty save is useful after the owner session is established: report
+      // the existing Vercel fallback accurately instead of pretending that a
+      // new secret was written.
+      return ok({
+        ...(await getRuntimeConfigStatus()),
+        message: 'Existing Vercel configuration is active; no values were changed.',
+      });
+    }
     // Do not create a bucket and then fail the registry save halfway through.
     if (body.createBucket === true && !(await sharedSecretsStoreReachable())) {
       return fail('Shared secret registry is not connected; no bucket was created and no values were saved.', 503);
@@ -81,7 +94,7 @@ export async function POST(req: NextRequest) {
     // bucket. This prevents a typo in a newly pasted Supabase key from being
     // persisted as though it were a working configuration.
     const bucketResult = body.createBucket === true ? await ensureSupabaseBucket(values) : null;
-    await saveRuntimeValues(values, Array.isArray(body.clear) ? body.clear : []);
+    await saveRuntimeValues(values, clear);
     const status = await getRuntimeConfigStatus();
     const response = ok({
       ...status,

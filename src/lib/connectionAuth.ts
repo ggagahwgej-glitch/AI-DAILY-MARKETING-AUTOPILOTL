@@ -48,30 +48,34 @@ export async function checkConnectionAccess(
   req: NextRequest,
   values: Record<string, string>,
   allowBootstrap: boolean,
-): Promise<{ allowed: boolean; bootstrap?: boolean; error?: string }> {
+): Promise<{ allowed: boolean; bootstrap?: boolean; ignoreSuppliedUrl?: boolean; error?: string }> {
   if (await hasConnectionAccess(req)) return { allowed: true };
-  if (!allowBootstrap) return { allowed: false, error: 'Owner access required. Save once with your Supabase URL and service-role/secret key.' };
-  const suppliedUrl = values.SUPABASE_URL?.trim();
-  const suppliedKey = values.SUPABASE_SERVICE_ROLE_KEY?.trim() || values.SUPABASE_SECRET_KEY?.trim();
-  if (!suppliedUrl || !suppliedKey) {
-    return { allowed: false, error: 'First owner setup needs Supabase URL and service-role/secret key in the form.' };
-  }
+  if (!allowBootstrap) return { allowed: false, error: 'Owner access required. Save once with your existing Supabase service-role/secret key.' };
+
+  // The registry URL is the trust anchor. Browser autofill can contain a stale
+  // URL from another project; never let that URL choose the project being
+  // validated. A valid service key for the existing registry is still required,
+  // so this does not turn the public Connections shell into an open bootstrap.
   const registryUrl = process.env.SUPABASE_URL?.trim();
   if (!registryUrl) return { allowed: false, error: 'The shared Supabase registry is not connected; first owner setup is unavailable.' };
+  const suppliedKey = values.SUPABASE_SERVICE_ROLE_KEY?.trim() || values.SUPABASE_SECRET_KEY?.trim();
+  if (!suppliedKey) {
+    return { allowed: false, error: 'First owner setup needs the existing Supabase service-role/secret key. The URL is already taken from Vercel.' };
+  }
+  const suppliedUrl = values.SUPABASE_URL?.trim();
+  let ignoreSuppliedUrl = false;
   try {
-    if (new URL(suppliedUrl).origin !== new URL(registryUrl).origin) {
-      return { allowed: false, error: 'First owner setup must use the same Supabase project as the shared registry.' };
-    }
+    if (suppliedUrl && new URL(suppliedUrl).origin !== new URL(registryUrl).origin) ignoreSuppliedUrl = true;
     const res = await fetch(`${registryUrl.replace(/\/+$/, '')}/storage/v1/bucket`, {
       headers: { Authorization: `Bearer ${suppliedKey}` },
       cache: 'no-store',
       signal: AbortSignal.timeout(30_000),
     });
-    if (!res.ok) return { allowed: false, error: 'Supabase rejected the owner service key. Check the URL and key.' };
+    if (!res.ok) return { allowed: false, error: 'Supabase rejected the owner service key for the existing Vercel project. No values were saved.' };
   } catch {
-    return { allowed: false, error: 'Could not validate the Supabase owner credentials.' };
+    return { allowed: false, error: 'Could not validate the Supabase owner credentials for the existing Vercel project. No values were saved.' };
   }
-  return { allowed: true, bootstrap: true };
+  return { allowed: true, bootstrap: true, ignoreSuppliedUrl };
 }
 
 /** Create a random session; only its SHA-256 hash is persisted. */
@@ -83,5 +87,7 @@ export async function createConnectionSessionCookie(): Promise<string> {
     CONNECTIONS_SESSION_EXPIRY: String(expiresAt),
   });
   const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
-  return `${CONNECTION_SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}${secure}`;
+  // Lax keeps the owner session usable after a same-site Vercel SSO redirect;
+  // Strict can drop it on the first return navigation and look like a failed save.
+  return `${CONNECTION_SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}${secure}`;
 }

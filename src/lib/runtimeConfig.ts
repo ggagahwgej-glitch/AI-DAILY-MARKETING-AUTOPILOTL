@@ -3,6 +3,7 @@ import {
   getSecrets,
   hasSharedSecretsStore,
   setSecrets,
+  sharedSecretsStoreReachable,
 } from './secretStore';
 import { getStorageConfig, normaliseBucketName } from './storage';
 import type { SupabaseStorageConfig } from './storage';
@@ -51,6 +52,14 @@ const ALLOWED_RUNTIME_KEYS = new Set<string>([
 export const RUNTIME_FIELD_KEYS = CORE_RUNTIME_KEYS.filter(
   (key): key is (typeof CORE_RUNTIME_KEYS)[number] => !['YT_CLIENT_ID', 'YT_CLIENT_SECRET', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET'].includes(key),
 );
+
+/** UI field -> every environment/store alias that can satisfy it. */
+const RUNTIME_FIELD_ALIASES: Record<string, string[]> = {
+  SUPABASE_SERVICE_ROLE_KEY: ['SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_SECRET_KEY'],
+  SUPABASE_SECRET_KEY: ['SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_SECRET_KEY'],
+  YOUTUBE_CLIENT_ID: ['YOUTUBE_CLIENT_ID', 'YT_CLIENT_ID', 'GOOGLE_CLIENT_ID', 'CLIENT_ID'],
+  YOUTUBE_CLIENT_SECRET: ['YOUTUBE_CLIENT_SECRET', 'YT_CLIENT_SECRET', 'GOOGLE_CLIENT_SECRET', 'CLIENT_SECRET'],
+};
 
 export type RuntimeValues = Record<string, string>;
 
@@ -138,9 +147,11 @@ export async function getRuntimeConfigStatus(): Promise<Record<string, unknown>>
   const stored = await getSecrets();
   const fields: Record<string, { saved: boolean; configured: boolean }> = {};
   for (const key of RUNTIME_FIELD_KEYS) {
+    const aliases = RUNTIME_FIELD_ALIASES[key] ?? [key];
+    const saved = aliases.some((alias) => Boolean(stored[alias]?.trim()));
     fields[key] = {
-      saved: Boolean(stored[key]?.trim()),
-      configured: Boolean(stored[key]?.trim() || process.env[key]?.trim()),
+      saved,
+      configured: saved || aliases.some((alias) => Boolean(process.env[alias]?.trim())),
     };
   }
   return {
@@ -151,6 +162,52 @@ export async function getRuntimeConfigStatus(): Promise<Record<string, unknown>>
     },
     bucket: stored.SUPABASE_BUCKET || process.env.SUPABASE_BUCKET || 'autopilot',
   };
+}
+
+export type RuntimeConfigHealth = {
+  environment: {
+    supabaseUrl: boolean;
+    supabaseKey: boolean;
+    youtubeClientId: boolean;
+    youtubeClientSecret: boolean;
+    machiavelliApiUrl: boolean;
+    machiavelliApiKey: boolean;
+    machiavelliWebhookSecret: boolean;
+    providerKeysConfigured: number;
+    providerKeysRequired: number;
+  };
+  registry: { configured: boolean; reachable: boolean };
+};
+
+let healthCache: { at: number; value: RuntimeConfigHealth } | null = null;
+
+/**
+ * Public, client-safe setup health. Only presence booleans and counts are
+ * returned; credentials and project URLs never leave the server.
+ */
+export async function getRuntimeConfigHealth(): Promise<RuntimeConfigHealth> {
+  if (healthCache && Date.now() - healthCache.at < 15_000) return healthCache.value;
+  const envHas = (keys: string[]) => keys.some((key) => Boolean(process.env[key]?.trim()));
+  const requiredProviders = PROVIDERS.filter((provider) => provider.requiresKey);
+  const value: RuntimeConfigHealth = {
+    environment: {
+      supabaseUrl: envHas(['SUPABASE_URL']),
+      supabaseKey: envHas(['SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_SECRET_KEY']),
+      youtubeClientId: envHas(['YOUTUBE_CLIENT_ID', 'YT_CLIENT_ID', 'GOOGLE_CLIENT_ID', 'CLIENT_ID']),
+      youtubeClientSecret: envHas(['YOUTUBE_CLIENT_SECRET', 'YT_CLIENT_SECRET', 'GOOGLE_CLIENT_SECRET', 'CLIENT_SECRET']),
+      machiavelliApiUrl: envHas(['MACHIAVELLI_API_URL']),
+      machiavelliApiKey: envHas(['MACHIAVELLI_API_KEY']),
+      machiavelliWebhookSecret: envHas(['MACHIAVELLI_WEBHOOK_SECRET']),
+      providerKeysConfigured: requiredProviders.filter((provider) => (provider.keyEnv ?? []).some((key) => envHas([key]))).length,
+      providerKeysRequired: requiredProviders.length,
+    },
+    registry: {
+      configured: hasSharedSecretsStore(),
+      reachable: hasSharedSecretsStore() ? await sharedSecretsStoreReachable(5_000) : false,
+    },
+  };
+  healthCache = { at: Date.now(), value };
+  return value;
 }
 
 export async function saveRuntimeValues(values: RuntimeValues, clear: string[] = []): Promise<void> {
