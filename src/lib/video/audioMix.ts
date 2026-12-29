@@ -6,6 +6,9 @@ export function voiceSfxFilterGraph(): string {
     '[0:a]aresample=44100,volume=1.9,alimiter=limit=0.95:level=0,aformat=sample_fmts=fltp:channel_layouts=mono,apad,asplit=2[vomix][vokey]',
     '[1:a]aresample=44100,volume=0.30,aformat=sample_fmts=fltp:channel_layouts=mono[mu]',
     '[mu][vokey]sidechaincompress=threshold=0.06:ratio=10:attack=25:release=350[mud]',
-    '[vomix][mud]amix=inputs=2:duration=first:dropout_transition=3[aout]',
+    // This FFmpeg build's amix normalizes by the active input count. Compensate
+    // for that halving, then use a bounded output stage so the voice stays
+    // audible without clipping (level_out also avoids alimiter's quiet auto-level).
+    '[vomix][mud]amix=inputs=2:duration=first:dropout_transition=3,volume=2.2,alimiter=limit=0.95:level=1:level_out=1.1[aout]',
   ].join(';');
 }

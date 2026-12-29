@@ -1175,7 +1175,11 @@ async function generatePackInner(
     p.status = complete ? 'ready' : 'failed';
     p.readyAt = complete ? new Date().toISOString() : null;
     p.progress = complete ? null : 'Video/voice file missing after generation — retry needed';
-    if (!complete) {
+    if (complete) {
+      // A successful retry supersedes earlier fatal errors. Keeping them makes
+      // a ready pack look failed in the dashboard and publish UI.
+      p.errors = [];
+    } else {
       p.errors = p.errors.filter((e) => !e.startsWith('Pack not ready:'));
       p.errors.push(`Pack not ready: ${!videoReady ? 'video' : ''}${!videoReady && !voiceReady ? ' + ' : ''}${!voiceReady ? 'voiceover' : ''} missing; retry needed.`);
       p.errors = p.errors.slice(-6);

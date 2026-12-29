@@ -684,7 +684,10 @@ export async function assembleVideo(
       `kbv1|${scene.textOverlay ?? ''}|${(scene as { highlightText?: string }).highlightText ?? ''}|${(scene as { priceText?: string }).priceText ?? ''}|${dur}|${isTitleCard}|${path.basename(imgPath ?? 'none')}|${imgPath !== null && i % 5 === 3}`,
     ).slice(0, 10);
     const clipRel = `videos/${opts.outDir}/sc_${String(i).padStart(2, '0')}_${clipKey}.mp4`;
-    const sceneOut = path.join(VIDEO_DIR, ...clipRel.split('/'));
+    // clipRel is DATA_DIR-relative (and readDataFile/persistDataFile use that
+    // same root). Do not prepend VIDEO_DIR here or checkpoints land in
+    // data/videos/videos/... and can never be resumed from shared storage.
+    const sceneOut = path.join(DATA_DIR, ...clipRel.split('/'));
     await fs.mkdir(path.dirname(sceneOut), { recursive: true });
     if (!(await fileExists(sceneOut))) {
       await readDataFile(clipRel); // pull a finished clip from shared storage
@@ -999,7 +1002,9 @@ export async function assembleVideo(
       filters.push(voiceSfxFilterGraph());
       mixParts.push('[aout]');
     } else if (hasVoice) {
-      filters.push(`[0:a]aresample=44100,volume=1.9,alimiter=limit=0.95:level=0,apad[aout]`);
+      // Keep the voice-only path at the same audible level as the mixed path;
+      // alimiter's default auto-level otherwise leaves the final MP4 too quiet.
+      filters.push(`[0:a]aresample=44100,volume=1.9,alimiter=limit=0.95:level=1:level_out=1.1,apad[aout]`);
       mixParts.push('[aout]');
     } else if (hasMusic) {
       filters.push(`[0:a]aresample=44100,volume=0.30,afade=t=out:st=${fadeStart.toFixed(2)}:d=0.3[aout]`);
