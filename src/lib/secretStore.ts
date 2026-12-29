@@ -38,20 +38,34 @@ export function hasSharedSecretsStore(): boolean {
   return Boolean(url && key);
 }
 
-/** Read-only bootstrap credential check; response bodies are never exposed. */
-export async function sharedSecretsStoreReachable(timeoutMs = TIMEOUT_MS): Promise<boolean> {
+export type SharedSecretsStoreHealth = {
+  reachable: boolean;
+  status: number | null;
+  error: 'not_configured' | 'timeout' | 'network' | 'http' | null;
+};
+
+/**
+ * Read-only bootstrap credential check. Only the HTTP status or a broad error
+ * category is returned; response bodies, URLs, and credentials stay private.
+ */
+export async function sharedSecretsStoreHealth(timeoutMs = TIMEOUT_MS): Promise<SharedSecretsStoreHealth> {
   const { url, key } = bootstrap();
-  if (!url || !key) return false;
+  if (!url || !key) return { reachable: false, status: null, error: 'not_configured' };
   try {
     const res = await fetch(`${url}/storage/v1/bucket`, {
       headers: supabaseAuthHeaders(key),
       cache: 'no-store',
       signal: AbortSignal.timeout(timeoutMs),
     });
-    return res.ok;
-  } catch {
-    return false;
+    return { reachable: res.ok, status: res.status, error: res.ok ? null : 'http' };
+  } catch (error) {
+    const timeout = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+    return { reachable: false, status: null, error: timeout ? 'timeout' : 'network' };
   }
+}
+
+export async function sharedSecretsStoreReachable(timeoutMs = TIMEOUT_MS): Promise<boolean> {
+  return (await sharedSecretsStoreHealth(timeoutMs)).reachable;
 }
 
 function localPath(): string {

@@ -3,7 +3,7 @@ import {
   getSecrets,
   hasSharedSecretsStore,
   setSecrets,
-  sharedSecretsStoreReachable,
+  sharedSecretsStoreHealth,
 } from './secretStore';
 import { getStorageConfig, normaliseBucketName } from './storage';
 import type { SupabaseStorageConfig } from './storage';
@@ -177,19 +177,29 @@ export type RuntimeConfigHealth = {
     providerKeysConfigured: number;
     providerKeysRequired: number;
   };
-  registry: { configured: boolean; reachable: boolean };
+  registry: {
+    configured: boolean;
+    reachable: boolean;
+    status: number | null;
+    error: 'not_configured' | 'timeout' | 'network' | 'http' | null;
+  };
 };
 
 let healthCache: { at: number; value: RuntimeConfigHealth } | null = null;
 
 /**
- * Public, client-safe setup health. Only presence booleans and counts are
- * returned; credentials and project URLs never leave the server.
+ * Public, client-safe setup health. Only presence booleans, counts, and
+ * non-sensitive HTTP/network status are returned; credentials, project URLs,
+ * and upstream response bodies never leave the server.
  */
 export async function getRuntimeConfigHealth(): Promise<RuntimeConfigHealth> {
   if (healthCache && Date.now() - healthCache.at < 15_000) return healthCache.value;
   const envHas = (keys: string[]) => keys.some((key) => Boolean(process.env[key]?.trim()));
   const requiredProviders = PROVIDERS.filter((provider) => provider.requiresKey);
+  const registryConfigured = hasSharedSecretsStore();
+  const registry = registryConfigured
+    ? await sharedSecretsStoreHealth(5_000)
+    : { reachable: false, status: null, error: 'not_configured' as const };
   const value: RuntimeConfigHealth = {
     environment: {
       supabaseUrl: envHas(['SUPABASE_URL']),
@@ -203,8 +213,8 @@ export async function getRuntimeConfigHealth(): Promise<RuntimeConfigHealth> {
       providerKeysRequired: requiredProviders.length,
     },
     registry: {
-      configured: hasSharedSecretsStore(),
-      reachable: hasSharedSecretsStore() ? await sharedSecretsStoreReachable(5_000) : false,
+      configured: registryConfigured,
+      ...registry,
     },
   };
   healthCache = { at: Date.now(), value };

@@ -35,7 +35,12 @@ type ConnectionHealth = {
     providerKeysConfigured: number;
     providerKeysRequired: number;
   };
-  registry: { configured: boolean; reachable: boolean };
+  registry: {
+    configured: boolean;
+    reachable: boolean;
+    status: number | null;
+    error: 'not_configured' | 'timeout' | 'network' | 'http' | null;
+  };
 };
 type ApiResult = { ok: boolean; message?: string; status?: number; [key: string]: unknown };
 
@@ -86,6 +91,15 @@ async function apiRequest(path: string, method: 'GET' | 'POST' = 'GET', body?: u
 function errorText(result: ApiResult, fallback: string): string {
   const message = result.message ?? fallback;
   return result.status ? `HTTP ${result.status} — ${message}` : message;
+}
+
+function registryHealthText(registry: ConnectionHealth['registry']): string {
+  if (!registry.configured) return 'not configured';
+  if (registry.reachable) return 'reachable';
+  if (registry.status !== null) return `not reachable (HTTP ${registry.status})`;
+  if (registry.error === 'timeout') return 'not reachable (timeout)';
+  if (registry.error === 'network') return 'not reachable (network error)';
+  return 'not reachable';
 }
 
 export default function RuntimeConnections() {
@@ -201,7 +215,7 @@ export default function RuntimeConnections() {
           YouTube OAuth {health.environment.youtubeClientId && health.environment.youtubeClientSecret ? 'present' : 'incomplete'} ·{' '}
           Machiavelli URL {health.environment.machiavelliApiUrl ? 'present' : 'missing'} ·{' '}
           Provider keys {health.environment.providerKeysConfigured}/{health.environment.providerKeysRequired} ·{' '}
-          Registry {health.registry.configured ? (health.registry.reachable ? 'reachable' : 'not reachable') : 'not configured'}
+          Registry {registryHealthText(health.registry)}
         </div>
       )}
       <form
