@@ -4,6 +4,7 @@ import {
   hasSharedSecretsStore,
   setSecrets,
   sharedSecretsStoreHealth,
+  type SharedSecretsStoreHealth,
 } from './secretStore';
 import { getStorageConfig, normaliseBucketName } from './storage';
 import type { SupabaseStorageConfig } from './storage';
@@ -177,12 +178,7 @@ export type RuntimeConfigHealth = {
     providerKeysConfigured: number;
     providerKeysRequired: number;
   };
-  registry: {
-    configured: boolean;
-    reachable: boolean;
-    status: number | null;
-    error: 'not_configured' | 'timeout' | 'network' | 'http' | null;
-  };
+  registry: { configured: boolean } & SharedSecretsStoreHealth;
 };
 
 let healthCache: { at: number; value: RuntimeConfigHealth } | null = null;
@@ -199,7 +195,7 @@ export async function getRuntimeConfigHealth(): Promise<RuntimeConfigHealth> {
   const registryConfigured = hasSharedSecretsStore();
   const registry = registryConfigured
     ? await sharedSecretsStoreHealth(5_000)
-    : { reachable: false, status: null, error: 'not_configured' as const };
+    : { reachable: false, status: null, error: 'not_configured' as const, keyFormat: null, upstreamError: null };
   const value: RuntimeConfigHealth = {
     environment: {
       supabaseUrl: envHas(['SUPABASE_URL']),

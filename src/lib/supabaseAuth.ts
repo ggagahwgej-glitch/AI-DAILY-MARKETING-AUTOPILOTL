@@ -14,3 +14,12 @@ export function supabaseAuthHeaders(key: string): Record<string, string> {
   if (!value) return {};
   return { apikey: value, Authorization: `Bearer ${value}` };
 }
+
+/** Non-sensitive key-format metadata for connection diagnostics. */
+export function supabaseKeyFormat(key: string): 'new_secret' | 'new_publishable' | 'legacy_jwt' | 'other' {
+  const value = key.trim();
+  if (value.startsWith('sb_secret_')) return 'new_secret';
+  if (value.startsWith('sb_publishable_')) return 'new_publishable';
+  if (value.startsWith('eyJ')) return 'legacy_jwt';
+  return 'other';
+}

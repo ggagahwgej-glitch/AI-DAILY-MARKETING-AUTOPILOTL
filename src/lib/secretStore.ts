@@ -15,7 +15,7 @@ import fs from 'fs/promises';
 import fsSync from 'fs';
 import os from 'os';
 import path from 'path';
-import { supabaseAuthHeaders } from './supabaseAuth';
+import { supabaseAuthHeaders, supabaseKeyFormat } from './supabaseAuth';
 
 const REGISTRY_OBJECT = 'data/secrets.json';
 const TIMEOUT_MS = 30_000;
@@ -38,29 +38,71 @@ export function hasSharedSecretsStore(): boolean {
   return Boolean(url && key);
 }
 
+export type SupabaseUpstreamError =
+  | 'missing_authorization'
+  | 'missing_apikey'
+  | 'invalid_jwt'
+  | 'invalid_api_key'
+  | 'insufficient_privileges'
+  | 'bad_request';
+
 export type SharedSecretsStoreHealth = {
   reachable: boolean;
   status: number | null;
   error: 'not_configured' | 'timeout' | 'network' | 'http' | null;
+  keyFormat: 'new_secret' | 'new_publishable' | 'legacy_jwt' | 'other' | null;
+  upstreamError: SupabaseUpstreamError | null;
 };
 
+/** Classify Supabase's error without returning its body or any request data. */
+async function classifyUpstreamError(res: Response): Promise<SupabaseUpstreamError> {
+  try {
+    const raw = await res.text();
+    if (raw.length > 8_192) return 'bad_request';
+    const body = JSON.parse(raw) as unknown;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return 'bad_request';
+    const record = body as Record<string, unknown>;
+    const text = [record.code, record.error, record.message, record.msg]
+      .filter((value): value is string => typeof value === 'string')
+      .join(' ');
+    if (/authorization/i.test(text) && /required|missing/i.test(text)) return 'missing_authorization';
+    if (/api[\s_-]*key|apikey/i.test(text) && /required|missing/i.test(text)) return 'missing_apikey';
+    if (/invalid compact jws|invalid jwt|jwt malformed|malformed jwt/i.test(text)) return 'invalid_jwt';
+    if (/api[\s_-]*key|apikey/i.test(text) && /invalid|unknown|revoked|not found/i.test(text)) return 'invalid_api_key';
+    if (/access denied|forbidden|permission|not authorized/i.test(text)) return 'insufficient_privileges';
+  } catch {
+    return 'bad_request';
+  }
+  return 'bad_request';
+}
+
 /**
- * Read-only bootstrap credential check. Only the HTTP status or a broad error
- * category is returned; response bodies, URLs, and credentials stay private.
+ * Read-only bootstrap credential check. Only the HTTP status or broad error
+ * categories are returned; response bodies, URLs, and credentials stay private.
  */
 export async function sharedSecretsStoreHealth(timeoutMs = TIMEOUT_MS): Promise<SharedSecretsStoreHealth> {
   const { url, key } = bootstrap();
-  if (!url || !key) return { reachable: false, status: null, error: 'not_configured' };
+  const keyFormat = url && key ? supabaseKeyFormat(key) : null;
+  if (!url || !key) {
+    return { reachable: false, status: null, error: 'not_configured', keyFormat: null, upstreamError: null };
+  }
   try {
     const res = await fetch(`${url}/storage/v1/bucket`, {
       headers: supabaseAuthHeaders(key),
       cache: 'no-store',
       signal: AbortSignal.timeout(timeoutMs),
     });
-    return { reachable: res.ok, status: res.status, error: res.ok ? null : 'http' };
+    if (res.ok) return { reachable: true, status: res.status, error: null, keyFormat, upstreamError: null };
+    return {
+      reachable: false,
+      status: res.status,
+      error: 'http',
+      keyFormat,
+      upstreamError: await classifyUpstreamError(res),
+    };
   } catch (error) {
     const timeout = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
-    return { reachable: false, status: null, error: timeout ? 'timeout' : 'network' };
+    return { reachable: false, status: null, error: timeout ? 'timeout' : 'network', keyFormat, upstreamError: null };
   }
 }
 
