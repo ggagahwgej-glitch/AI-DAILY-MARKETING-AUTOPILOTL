@@ -22,6 +22,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import os from 'os';
 import { getStorageConfig } from '../storage';
+import { supabaseAuthHeaders } from '../supabaseAuth';
 
 export const PIPER_VOICES: Record<string, { hfPath: string; nativeSR: number; label: string }> = {
   priyamvada: {
@@ -53,12 +54,12 @@ async function exists(p: string): Promise<boolean> {
 async function sbDownload(sb: { url: string; key: string; bucket: string }, rel: string): Promise<Buffer | null> {
   try {
     const res = await fetch(`${sb.url}/storage/v1/object/${sb.bucket}/${STORAGE_PREFIX}/${rel}`, {
-      headers: { Authorization: `Bearer ${sb.key}` },
+      headers: supabaseAuthHeaders(sb.key),
       cache: 'no-store',
     });
     if (res.ok) return Buffer.from(await res.arrayBuffer());
     const sentinel = await fetch(`${sb.url}/storage/v1/object/${sb.bucket}/${STORAGE_PREFIX}/${rel}.parts`, {
-      headers: { Authorization: `Bearer ${sb.key}` },
+      headers: supabaseAuthHeaders(sb.key),
       cache: 'no-store',
     });
     if (!sentinel.ok) return null;
@@ -67,7 +68,7 @@ async function sbDownload(sb: { url: string; key: string; bucket: string }, rel:
     const chunks: Buffer[] = [];
     for (let i = 0; i < count; i++) {
       const pr = await fetch(`${sb.url}/storage/v1/object/${sb.bucket}/${STORAGE_PREFIX}/${rel}.part${i}`, {
-        headers: { Authorization: `Bearer ${sb.key}` },
+        headers: supabaseAuthHeaders(sb.key),
         cache: 'no-store',
       });
       if (!pr.ok) return null;
@@ -83,7 +84,7 @@ async function sbUpload(sb: { url: string; key: string; bucket: string }, rel: s
   try {
     const res = await fetch(`${sb.url}/storage/v1/object/${sb.bucket}/${STORAGE_PREFIX}/${rel}`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${sb.key}`, 'Content-Type': 'application/octet-stream', 'x-upsert': 'true' },
+      headers: { ...supabaseAuthHeaders(sb.key), 'Content-Type': 'application/octet-stream', 'x-upsert': 'true' },
       body: new Uint8Array(body),
     });
     return res.ok;
@@ -96,7 +97,7 @@ async function sbHead(sb: { url: string; key: string; bucket: string }, rel: str
   try {
     const res = await fetch(`${sb.url}/storage/v1/object/${sb.bucket}/${STORAGE_PREFIX}/${rel}`, {
       method: 'HEAD',
-      headers: { Authorization: `Bearer ${sb.key}` },
+      headers: supabaseAuthHeaders(sb.key),
     });
     return res.ok;
   } catch {

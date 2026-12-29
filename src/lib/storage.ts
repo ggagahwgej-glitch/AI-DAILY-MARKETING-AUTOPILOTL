@@ -14,6 +14,7 @@
  */
 
 import { getSecrets } from './secretStore';
+import { supabaseAuthHeaders } from './supabaseAuth';
 
 export interface SupabaseStorageConfig {
   url: string;
@@ -72,7 +73,7 @@ export async function sharedStorageEnabled(): Promise<boolean> {
 }
 
 function auth(config: SupabaseStorageConfig, extra: Record<string, string> = {}): Record<string, string> {
-  return { Authorization: `Bearer ${config.key}`, ...extra };
+  return { ...supabaseAuthHeaders(config.key), ...extra };
 }
 
 /** Normalise a key like 'data/db.json' (forward slashes, no leading slash). */

@@ -59,6 +59,15 @@ export async function POST(req: NextRequest) {
     const action = body.action ?? 'save';
     const values = await readValues(body);
     if (!['save', 'test-supabase', 'ensure-bucket'].includes(action)) return fail('Unknown runtime-config action', 400);
+    const clear = Array.isArray(body.clear) ? body.clear : [];
+    const isEmptySave =
+      action === 'save' &&
+      body.createBucket !== true &&
+      Object.keys(values).length === 0 &&
+      clear.length === 0;
+    // An empty save only re-reads flags for an existing owner. It must not
+    // bootstrap a session or expose registry setup details to anonymous callers.
+    if (isEmptySave && !(await hasConnectionAccess(req))) return fail('Owner access required.', 401);
     const access = await checkConnectionAccess(req, values, action === 'save');
     if (!access.allowed) return fail(access.error ?? 'Owner access required.', 401);
     // A stale browser-autofilled URL must never replace the existing Vercel
@@ -80,8 +89,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    const clear = Array.isArray(body.clear) ? body.clear : [];
-    if (body.createBucket !== true && Object.keys(values).length === 0 && clear.length === 0) {
+    if (isEmptySave) {
       // An empty save is useful after the owner session is established: report
       // the existing Vercel fallback accurately instead of pretending that a
       // new secret was written.

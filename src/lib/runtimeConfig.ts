@@ -7,6 +7,7 @@ import {
 } from './secretStore';
 import { getStorageConfig, normaliseBucketName } from './storage';
 import type { SupabaseStorageConfig } from './storage';
+import { supabaseAuthHeaders } from './supabaseAuth';
 
 const CORE_RUNTIME_KEYS = [
   'SUPABASE_URL',
@@ -227,7 +228,7 @@ export async function ensureSupabaseBucket(overrides: RuntimeValues = {}): Promi
   const config: SupabaseStorageConfig = (await getStorageConfig(overrides))!;
   if (!config) throw new Error('Save Supabase URL and service-role/secret key first.');
   const bucketUrl = `${config.url}/storage/v1/bucket/${encodeURIComponent(config.bucket)}`;
-  const headers = { Authorization: `Bearer ${config.key}`, 'Content-Type': 'application/json' };
+  const headers = { ...supabaseAuthHeaders(config.key), 'Content-Type': 'application/json' };
   const existing = await fetch(bucketUrl, { headers, cache: 'no-store', signal: AbortSignal.timeout(30_000) });
   if (existing.status === 404) {
     const created = await fetch(`${config.url}/storage/v1/bucket`, {
@@ -264,7 +265,7 @@ export async function testSupabaseConnection(overrides: RuntimeValues = {}): Pro
   const config = await getStorageConfig(overrides);
   if (!config) throw new Error('Save Supabase URL and service-role/secret key first.');
   const res = await fetch(`${config.url}/storage/v1/bucket`, {
-    headers: { Authorization: `Bearer ${config.key}` },
+    headers: supabaseAuthHeaders(config.key),
     cache: 'no-store',
     signal: AbortSignal.timeout(30_000),
   });

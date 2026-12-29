@@ -15,6 +15,7 @@ import fs from 'fs/promises';
 import fsSync from 'fs';
 import os from 'os';
 import path from 'path';
+import { supabaseAuthHeaders } from './supabaseAuth';
 
 const REGISTRY_OBJECT = 'data/secrets.json';
 const TIMEOUT_MS = 30_000;
@@ -43,7 +44,7 @@ export async function sharedSecretsStoreReachable(timeoutMs = TIMEOUT_MS): Promi
   if (!url || !key) return false;
   try {
     const res = await fetch(`${url}/storage/v1/bucket`, {
-      headers: { Authorization: `Bearer ${key}` },
+      headers: supabaseAuthHeaders(key),
       cache: 'no-store',
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -86,7 +87,7 @@ async function readSharedRaw(): Promise<string | null> {
   if (!url || !key) return null;
   const bust = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const res = await fetch(`${url}/storage/v1/object/${encodeURIComponent(bucket)}/${REGISTRY_OBJECT}?cb=${bust}`, {
-    headers: { Authorization: `Bearer ${key}` },
+    headers: supabaseAuthHeaders(key),
     cache: 'no-store',
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
@@ -116,7 +117,7 @@ async function writeShared(raw: string): Promise<void> {
   const res = await fetch(`${url}/storage/v1/object/${encodeURIComponent(bucket)}/${REGISTRY_OBJECT}`, {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${key}`,
+      ...supabaseAuthHeaders(key),
       'Content-Type': 'application/octet-stream',
       'x-upsert': 'true',
     },

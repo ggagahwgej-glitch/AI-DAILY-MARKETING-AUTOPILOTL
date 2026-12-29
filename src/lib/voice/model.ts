@@ -18,6 +18,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import os from 'os';
 import { getStorageConfig } from '../storage';
+import { supabaseAuthHeaders } from '../supabaseAuth';
 
 export const KOKORO_STORAGE_PREFIX = 'models/kokoro';
 
@@ -58,7 +59,7 @@ async function uploadPart(sb: { url: string; key: string; bucket: string }, rel:
     const res = await fetch(`${sb.url}/storage/v1/object/${sb.bucket}/${KOKORO_STORAGE_PREFIX}/${rel}`, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${sb.key}`,
+        ...supabaseAuthHeaders(sb.key),
         'Content-Type': 'application/octet-stream',
         'x-upsert': 'true',
       },
@@ -74,7 +75,7 @@ async function headExists(sb: { url: string; key: string; bucket: string }, rel:
   try {
     const res = await fetch(`${sb.url}/storage/v1/object/${sb.bucket}/${KOKORO_STORAGE_PREFIX}/${rel}`, {
       method: 'HEAD',
-      headers: { Authorization: `Bearer ${sb.key}` },
+      headers: supabaseAuthHeaders(sb.key),
     });
     return res.ok;
   } catch {
@@ -86,13 +87,13 @@ async function downloadFromStorage(sb: { url: string; key: string; bucket: strin
   try {
     // whole file first (small files, or legacy single-object big files)
     const res = await fetch(`${sb.url}/storage/v1/object/${sb.bucket}/${KOKORO_STORAGE_PREFIX}/${rel}`, {
-      headers: { Authorization: `Bearer ${sb.key}` },
+      headers: supabaseAuthHeaders(sb.key),
       cache: 'no-store',
     });
     if (res.ok) return Buffer.from(await res.arrayBuffer());
     // chunked parts: <rel>.parts holds the part count, parts are <rel>.part0..N-1
     const sentinel = await fetch(`${sb.url}/storage/v1/object/${sb.bucket}/${KOKORO_STORAGE_PREFIX}/${rel}.parts`, {
-      headers: { Authorization: `Bearer ${sb.key}` },
+      headers: supabaseAuthHeaders(sb.key),
       cache: 'no-store',
     });
     if (!sentinel.ok) return null;
@@ -101,7 +102,7 @@ async function downloadFromStorage(sb: { url: string; key: string; bucket: strin
     const chunks: Buffer[] = [];
     for (let i = 0; i < count; i++) {
       const pr = await fetch(`${sb.url}/storage/v1/object/${sb.bucket}/${KOKORO_STORAGE_PREFIX}/${rel}.part${i}`, {
-        headers: { Authorization: `Bearer ${sb.key}` },
+        headers: supabaseAuthHeaders(sb.key),
         cache: 'no-store',
       });
       if (!pr.ok) return null;

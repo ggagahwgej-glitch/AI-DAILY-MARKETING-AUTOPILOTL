@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import type { NextRequest } from 'next/server';
 import { getSecrets, invalidateSecretCache, setSecrets } from './secretStore';
+import { supabaseAuthHeaders } from './supabaseAuth';
 
 export const CONNECTION_SESSION_COOKIE = 'connections_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -76,7 +77,7 @@ export async function checkConnectionAccess(
   const ignoreSuppliedUrl = hasDifferentSupabaseProject(values);
   try {
     const res = await fetch(`${registryUrl.replace(/\/+$/, '')}/storage/v1/bucket`, {
-      headers: { Authorization: `Bearer ${suppliedKey}` },
+      headers: supabaseAuthHeaders(suppliedKey),
       cache: 'no-store',
       signal: AbortSignal.timeout(30_000),
     });
