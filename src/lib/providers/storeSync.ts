@@ -6,8 +6,8 @@
  *
  * The feed URL resolves from:
  *   1. Explicit `storeUrl` argument (from connected `db.website.url`)
- *   2. `process.env.MACHIAVELLI_API_URL`
- *   3. Default: https://machiavelli-in.vercel.app/api/products
+ *   2. Saved `MACHIAVELLI_API_URL` from Settings → Connections
+ *   3. Environment fallback, then https://machiavelli-in.vercel.app/api/products
  *
  * Cache TTL matches Machiavelli's own 60-second cache so newly listed products
  * are detected promptly. When `force: true` is passed, we bypass the local
@@ -18,9 +18,10 @@
 import fs from 'fs/promises';
 import path from 'path';
 import type { Product } from '../types';
+import { resolveRuntimeSecret } from '../secretStore';
 
 export const DEFAULT_STORE_ORIGIN = 'https://machiavelli-in.vercel.app';
-const DEFAULT_STORE_API = process.env.MACHIAVELLI_API_URL || `${DEFAULT_STORE_ORIGIN}/api/products`;
+const DEFAULT_STORE_API = `${DEFAULT_STORE_ORIGIN}/api/products`;
 const CACHE_PATH = path.join(process.cwd(), 'data', 'cache', 'store-catalog.json');
 const CACHE_TTL_MS = 60 * 1000; // 60s — matches Machiavelli /api/products cache TTL
 
@@ -72,35 +73,35 @@ export function getStoreFetchDiag(): string | null {
 }
 
 /** Derive Machiavelli's /api/products endpoint and origin from a store URL. */
-export function resolveStoreEndpoint(storeUrl?: string | null): { apiUrl: string; storeOrigin: string } {
+export async function resolveStoreEndpoint(storeUrl?: string | null): Promise<{ apiUrl: string; storeOrigin: string; apiKey?: string }> {
+  const runtimeApiUrl = await resolveRuntimeSecret('MACHIAVELLI_API_URL');
+  const apiKey = await resolveRuntimeSecret('MACHIAVELLI_API_KEY') ?? undefined;
   const raw = (storeUrl ?? '').trim();
   if (raw) {
     try {
       const parsed = new URL(raw.startsWith('http') ? raw : `https://${raw}`);
       const origin = parsed.origin;
-      // If an explicit env override exists and points to the same host (or no
-      // custom website URL was set), honor it; otherwise derive from the
-      // connected website URL so switching domains always works.
-      if (process.env.MACHIAVELLI_API_URL) {
+      // A runtime override is honored only for the same host. Otherwise the
+      // connected website URL determines the feed, so domain changes work.
+      if (runtimeApiUrl) {
         try {
-          const envUrl = new URL(process.env.MACHIAVELLI_API_URL);
-          if (envUrl.origin === origin) {
-            return { apiUrl: process.env.MACHIAVELLI_API_URL, storeOrigin: origin };
-          }
+          const runtimeUrl = new URL(runtimeApiUrl);
+          if (runtimeUrl.origin === origin) return { apiUrl: runtimeApiUrl, storeOrigin: origin, apiKey };
         } catch {
-          /* ignore malformed env override */
+          /* ignore malformed runtime override */
         }
       }
-      return { apiUrl: `${origin}/api/products`, storeOrigin: origin };
+      return { apiUrl: `${origin}/api/products`, storeOrigin: origin, apiKey };
     } catch {
       /* fall through to defaults */
     }
   }
+  const apiUrl = runtimeApiUrl || DEFAULT_STORE_API;
   try {
-    const envParsed = new URL(DEFAULT_STORE_API);
-    return { apiUrl: DEFAULT_STORE_API, storeOrigin: envParsed.origin };
+    const parsed = new URL(apiUrl);
+    return { apiUrl, storeOrigin: parsed.origin, apiKey };
   } catch {
-    return { apiUrl: `${DEFAULT_STORE_ORIGIN}/api/products`, storeOrigin: DEFAULT_STORE_ORIGIN };
+    return { apiUrl: DEFAULT_STORE_API, storeOrigin: DEFAULT_STORE_ORIGIN, apiKey };
   }
 }
 
@@ -126,7 +127,7 @@ export async function fetchStoreCatalogMeta(opts: {
   force?: boolean;
   storeUrl?: string | null;
 } = {}): Promise<StoreCatalogMeta> {
-  const { apiUrl, storeOrigin } = resolveStoreEndpoint(opts.storeUrl);
+  const { apiUrl, storeOrigin, apiKey } = await resolveStoreEndpoint(opts.storeUrl);
   const force = Boolean(opts.force);
 
   // Check local 60s cache ONLY when not forcing a fresh check AND URL matches.
@@ -174,6 +175,7 @@ export async function fetchStoreCatalogMeta(opts: {
         headers: {
           accept: 'application/json',
           'user-agent': 'Mozilla/5.0 (compatible; AIDailyMarketingMonitor/2.0)',
+          ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
         },
       });
       if (!res.ok) {

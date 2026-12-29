@@ -3,9 +3,9 @@
  *
  * The daily pack video goes out automatically as a YouTube Short (30s, 9:16 →
  * Shorts feed + channel + search, the three surfaces the owner cares about).
- * Google Cloud client id/secret are read only from server-side Vercel
- * environment variables; the website never accepts or stores them. Each
- * channel connects through one "Sign in with Google" click (offline refresh
+ * Google Cloud client id/secret are read from the server-side runtime secret
+ * store (Settings → Connections), with environment variables as fallback.
+ * Each channel connects through one "Sign in with Google" click (offline refresh
  * token, auto-renewed on every publish). Idempotent per (date, channel) —
  * never publishes the same pack twice. Never throws; failures become records.
  *
@@ -17,8 +17,9 @@
 import crypto from 'crypto';
 import { readDB, updateDB, log } from '../store';
 import { AUDIO_SIG } from '../dailyPack';
-import { storagePublicUrl, sharedStorageEnabled } from '../storage';
-import { encryptSecret, decryptSecret } from './igAuth';
+import { storageSignedUrl, sharedStorageEnabled } from '../storage';
+import { encryptSecretAsync, decryptSecretAsync } from './igAuth';
+import { resolveRuntimeSecret, resolveRuntimeSecretAliases } from '../secretStore';
 import { generatePackMeta } from './captions';
 import type { DailyPack, YtPublishRecord, YtStoredAccount } from '../types';
 
@@ -36,12 +37,10 @@ const SCOPES = [
 ].join(' ');
 
 async function ytCredentials(): Promise<{ clientId: string; clientSecret: string } | null> {
-  // Client credentials are accepted only from server-side environment variables.
-  // Never fall back to website-saved database credentials.
-  const envId = process.env.YT_CLIENT_ID || process.env.YOUTUBE_CLIENT_ID || process.env.GOOGLE_CLIENT_ID;
-  const envSecret = process.env.YT_CLIENT_SECRET || process.env.YOUTUBE_CLIENT_SECRET || process.env.GOOGLE_CLIENT_SECRET;
-  if (!envId || !envSecret) return null;
-  return { clientId: envId, clientSecret: envSecret };
+  const clientId = await resolveRuntimeSecretAliases(['YOUTUBE_CLIENT_ID', 'YT_CLIENT_ID', 'GOOGLE_CLIENT_ID', 'CLIENT_ID']);
+  const clientSecret = await resolveRuntimeSecretAliases(['YOUTUBE_CLIENT_SECRET', 'YT_CLIENT_SECRET', 'GOOGLE_CLIENT_SECRET', 'CLIENT_SECRET']);
+  if (!clientId || !clientSecret) return null;
+  return { clientId, clientSecret };
 }
 
 export async function ytAuthReady(): Promise<boolean> {
@@ -51,12 +50,12 @@ export async function ytAuthReady(): Promise<boolean> {
 /** Build the Google sign-in URL (state stored server-side; redirect_uri = this site). */
 export async function ytAuthUrl(origin: string): Promise<{ ok: true; url: string } | { ok: false; error: string }> {
   const creds = await ytCredentials();
-  if (!creds) return { ok: false, error: 'Set YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET in Vercel first.' };
+  if (!creds) return { ok: false, error: 'Save YouTube Client ID and Client Secret in Settings → Connections first.' };
   const state = crypto.randomBytes(16).toString('hex');
   // Always use the CANONICAL production domain for the OAuth redirect: the
   // generated Vercel alias hosts change with every deploy and would break the
   // Google-registered redirect URI mid-flow. YT_REDIRECT_ORIGIN overrides.
-  const canonical = process.env.YT_REDIRECT_ORIGIN ?? 'https://ai-daily-marketing-autopilot.vercel.app';
+  const canonical = (await resolveRuntimeSecret('YT_REDIRECT_ORIGIN')) ?? 'https://ai-daily-marketing-autopilot.vercel.app';
   const redirectUri = `${canonical}/api/publish/youtube/callback`;
   await updateDB((db) => {
     const a = db.youtubeAuth ?? { at: new Date().toISOString() };
@@ -85,7 +84,8 @@ export async function handleYtCallback(code: string, state: string): Promise<{ o
   const db = await readDB();
   const auth = db.youtubeAuth;
   if (!auth?.pendingState || auth.pendingState !== state) return { ok: false, error: 'state mismatch — try Connect again' };
-  const redirectUri = (auth as { pendingRedirect?: string }).pendingRedirect ?? `${process.env.YT_REDIRECT_ORIGIN ?? ''}/api/publish/youtube/callback`;
+  const redirectOrigin = (await resolveRuntimeSecret('YT_REDIRECT_ORIGIN')) ?? 'https://ai-daily-marketing-autopilot.vercel.app';
+  const redirectUri = (auth as { pendingRedirect?: string }).pendingRedirect ?? `${redirectOrigin}/api/publish/youtube/callback`;
 
   const tokenRes = await fetch(TOKEN_ENDPOINT, {
     method: 'POST',
@@ -110,7 +110,7 @@ export async function handleYtCallback(code: string, state: string): Promise<{ o
   // Google only returns refresh_token on the FIRST consent — if the channel is
   // being re-connected, the caller should revoke access first (rare).
   const refreshToken = tok.refresh_token;
-  const enc = refreshToken ? encryptSecret(refreshToken) : null;
+  const enc = refreshToken ? await encryptSecretAsync(refreshToken) : null;
   if (!enc) return { ok: false, error: 'no refresh token returned — remove the app at myaccount.google.com/connections and Connect again' };
 
   const rec: YtStoredAccount = {
@@ -132,7 +132,7 @@ export async function handleYtCallback(code: string, state: string): Promise<{ o
 /** Fresh access token for a channel (offline refresh token, renewed just-in-time). */
 async function accessTokenFor(acct: YtStoredAccount): Promise<string | null> {
   const creds = await ytCredentials();
-  const refreshToken = decryptSecret(acct.encRefreshToken);
+  const refreshToken = await decryptSecretAsync(acct.encRefreshToken);
   if (!creds || !refreshToken) return null;
   const res = await fetch(TOKEN_ENDPOINT, {
     method: 'POST',
@@ -246,23 +246,23 @@ async function uploadVideo(accessToken: string, videoBytes: Buffer, meta: { titl
  * (e.g. the channel was connected later) is never lost.
  */
 export async function publishDailyPackToYoutube(opts: { force?: boolean } = {}): Promise<{ skipped?: string; results: YtPublishRecord[] }> {
-  // Optional emergency kill-switch via env var (YOUTUBE_AUTO_PUBLISH=false).
+  // Optional emergency kill-switch via saved runtime value or env fallback.
   // Setting YOUTUBE_AUTO_PUBLISH=true also overrides a stale DB toggle.
-  const envAuto = process.env.YOUTUBE_AUTO_PUBLISH?.trim().toLowerCase();
-  if (envAuto === 'false' && !opts.force) {
+  const runtimeAuto = (await resolveRuntimeSecret('YOUTUBE_AUTO_PUBLISH'))?.toLowerCase();
+  if (runtimeAuto === 'false' && !opts.force) {
     return { skipped: 'auto-publish is paused via YOUTUBE_AUTO_PUBLISH=false', results: [] };
   }
   const db = await readDB();
   // Respect an explicit DB off switch (e.g. withdrawPublished) unless forced
   // or overridden by YOUTUBE_AUTO_PUBLISH=true. Default is ON (auto-publish
   // enabled by owner request).
-  const autoEnabled = envAuto === 'true' ? true : db.settings.youtube?.enabled !== false;
+  const autoEnabled = runtimeAuto === 'true' ? true : db.settings.youtube?.enabled !== false;
   if (!autoEnabled && !opts.force) {
     return { skipped: 'auto-publish is OFF (Settings → YouTube toggle) — nothing will publish until you enable it', results: [] };
   }
   const accounts = db.youtubeAccounts ?? [];
   if (accounts.length === 0) return { skipped: 'no YouTube channel connected yet', results: [] };
-  if (!sharedStorageEnabled) return { skipped: 'shared storage not connected — the video needs a public URL', results: [] };
+  if (!(await sharedStorageEnabled())) return { skipped: 'shared storage not connected — save Supabase in Settings → Connections', results: [] };
 
   // Ready videos awaiting publish: last 7 days, current audio policy only
   // (a stale-sig video must never ship), oldest first.
@@ -304,8 +304,8 @@ export async function publishDailyPackToYoutube(opts: { force?: boolean } = {}):
 
       const rec: YtPublishRecord = { date: pack.date, channel: account.name, status: 'error', at: new Date().toISOString() };
       try {
-        const videoUrl = storagePublicUrl(pack.videoRelPath!);
-        if (!videoUrl) throw new Error('no public video URL');
+        const videoUrl = await storageSignedUrl(pack.videoRelPath!);
+        if (!videoUrl) throw new Error('no signed video URL');
         if (!videoBytes) {
           const res = await fetch(videoUrl, { cache: 'no-store' });
           if (!res.ok) throw new Error(`video not reachable (${res.status})`);

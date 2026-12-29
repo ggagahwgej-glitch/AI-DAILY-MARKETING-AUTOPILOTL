@@ -20,13 +20,13 @@
 import crypto from 'crypto';
 import { readDB, updateDB, log } from '../store';
 import { AUDIO_SIG } from '../dailyPack';
-import { storagePublicUrl, sharedStorageEnabled } from '../storage';
+import { storageSignedUrl, sharedStorageEnabled } from '../storage';
 import {
   hostFor,
   igFetch,
   exchangeToken,
   tokenForAccount,
-  encryptSecret,
+  encryptSecretAsync,
   publicAccount,
   type StoredIgAccount,
 } from './igAuth';
@@ -92,8 +92,8 @@ export async function igAccounts(): Promise<IgAccount[]> {
   return out;
 }
 
-export function instagramConfigured(): boolean {
-  return sharedStorageEnabled && (process.env.IG_ACCOUNTS || process.env.IG_USER_ID || process.env.IG_ACCESS_TOKEN) !== undefined;
+export async function instagramConfigured(): Promise<boolean> {
+  return (await sharedStorageEnabled()) && (process.env.IG_ACCOUNTS || process.env.IG_USER_ID || process.env.IG_ACCESS_TOKEN) !== undefined;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -183,7 +183,7 @@ export async function connectIgAccount(token: string, name: string): Promise<{ o
   const probe: IgAccount = { name: name || 'Instagram', userId: 'me', token: exchanged.token, host: hostFor(clean) };
   const me = await checkIgConnection(probe);
   if (!me.ok) return { ok: false, error: me.error ?? 'token rejected by Instagram' };
-  const enc = encryptSecret(exchanged.token);
+  const enc = await encryptSecretAsync(exchanged.token);
   if (!enc) return { ok: false, error: 'encryption key missing (set SUPABASE_SERVICE_ROLE_KEY or IG_TOKENS_KEY)' };
   const rec: StoredIgAccount = {
     id: crypto.randomUUID(),
@@ -251,7 +251,7 @@ export async function publishDailyPack(opts: { force?: boolean } = {}): Promise<
 
   const accounts = await igAccounts();
   if (accounts.length === 0) return { skipped: 'no IG accounts connected yet', results: [] };
-  if (!sharedStorageEnabled) return { skipped: 'shared storage not connected — the video needs a public URL', results: [] };
+  if (!(await sharedStorageEnabled())) return { skipped: 'shared storage not connected — save Supabase in Settings → Connections', results: [] };
 
   const pack = db.packs.find((p) => p.date === new Date().toISOString().slice(0, 10)) ?? db.packs.find((p) => p.status === 'ready');
   if (!pack || pack.status !== 'ready' || !pack.videoRelPath) return { skipped: "today's pack is not ready yet", results: [] };
@@ -259,7 +259,7 @@ export async function publishDailyPack(opts: { force?: boolean } = {}): Promise<
     return { skipped: 'video predates the no-music audio policy — it is being rebuilt', results: [] };
   }
 
-  const videoUrl = storagePublicUrl(pack.videoRelPath);
+  const videoUrl = await storageSignedUrl(pack.videoRelPath);
   if (!videoUrl) return { skipped: 'no public video URL', results: [] };
 
   // Meta must be able to fetch the video — check before burning publish quota.

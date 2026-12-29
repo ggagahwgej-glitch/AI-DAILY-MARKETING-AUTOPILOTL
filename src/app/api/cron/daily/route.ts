@@ -5,6 +5,7 @@ import { updateDB, log } from '@/lib/store';
 import { pruneStorage } from '@/lib/storage';
 import { ok, fail } from '@/lib/api';
 import { after } from 'next/server';
+import { resolveRuntimeSecret } from '@/lib/secretStore';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -18,8 +19,8 @@ export const maxDuration = 300;
  */
 export async function GET(req: Request) {
   const url = new URL(req.url);
-  const cronSecret = process.env.CRON_SECRET;
-  const automationSecret = process.env.AUTOMATION_SECRET;
+  const cronSecret = await resolveRuntimeSecret('CRON_SECRET');
+  const automationSecret = await resolveRuntimeSecret('AUTOMATION_SECRET');
   const bearer = req.headers.get('authorization');
   const querySecret = url.searchParams.get('secret');
 
@@ -30,7 +31,7 @@ export async function GET(req: Request) {
 
   if (!authorized) {
     await log('cron', 'Unauthorized daily-cron attempt', 'warn');
-    return fail('Unauthorized — set CRON_SECRET (Vercel) or pass ?secret=<AUTOMATION_SECRET>', 401);
+    return fail('Unauthorized — save CRON_SECRET/AUTOMATION_SECRET in Settings → Connections or pass the configured secret.', 401);
   }
 
   try {

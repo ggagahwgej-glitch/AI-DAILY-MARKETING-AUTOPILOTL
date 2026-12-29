@@ -21,6 +21,7 @@
 import fs from 'fs/promises';
 import path from 'path';
 import os from 'os';
+import { getStorageConfig } from '../storage';
 
 export const PIPER_VOICES: Record<string, { hfPath: string; nativeSR: number; label: string }> = {
   priyamvada: {
@@ -39,13 +40,6 @@ interface PiperConfig {
 
 const STORAGE_PREFIX = 'models/piper';
 const CHUNK_SIZE = 19 * 1024 * 1024;
-
-function supabaseBase(): { url: string; key: string; bucket: string } | null {
-  const url = process.env.SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  const bucket = process.env.SUPABASE_BUCKET || 'autopilot';
-  return url && key ? { url: url.replace(/\/$/, ''), key, bucket } : null;
-}
 
 async function exists(p: string): Promise<boolean> {
   try {
@@ -158,7 +152,7 @@ export async function ensurePiperModel(voiceName = 'priyamvada'): Promise<{ dir:
     ensurePromise = (async () => {
       const dir = piperDir();
       await fs.mkdir(dir, { recursive: true });
-      const sb = supabaseBase();
+      const sb = await getStorageConfig();
       const base = path.basename(spec.hfPath); // hi_IN-priyamvada-medium
       const files: { rel: string; hf: string }[] = [
         { rel: `${base}.onnx.json`, hf: `${spec.hfPath}.onnx.json` },

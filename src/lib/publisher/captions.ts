@@ -50,7 +50,7 @@ function facts(
 async function chatOnce(label: string, system: string, user: string, keyEnv: string[], baseUrl: string, model: string): Promise<string> {
   let key: string | null = null;
   for (const env of keyEnv) {
-    key = process.env[env] ?? (await resolveSecret(env));
+    key = await resolveSecret(env);
     if (key) break;
   }
   if (!key) throw new Error(`${keyEnv[0]} not configured`);

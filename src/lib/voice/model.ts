@@ -17,6 +17,7 @@
 import fs from 'fs/promises';
 import path from 'path';
 import os from 'os';
+import { getStorageConfig } from '../storage';
 
 export const KOKORO_STORAGE_PREFIX = 'models/kokoro';
 
@@ -32,13 +33,6 @@ const MODEL_FILES = [
 ] as const;
 
 const HF_BASE = 'https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main';
-
-function supabaseBase(): { url: string; key: string; bucket: string } | null {
-  const url = process.env.SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  const bucket = process.env.SUPABASE_BUCKET || 'autopilot';
-  return url && key ? { url: url.replace(/\/$/, ''), key, bucket } : null;
-}
 
 function localDir(): string {
   return process.env.MIA_MODEL_DIR || path.join(os.tmpdir(), 'mia-kokoro');
@@ -189,7 +183,7 @@ async function mirrorToStorage(sb: { url: string; key: string; bucket: string },
  */
 export async function ensureKokoroModel(): Promise<string> {
   const dir = localDir();
-  const sb = supabaseBase();
+  const sb = await getStorageConfig();
 
   if (!(await modelComplete(dir))) {
     await fs.mkdir(path.join(dir, 'onnx'), { recursive: true });
@@ -218,8 +212,8 @@ export async function ensureKokoroModel(): Promise<string> {
 }
 
 /** Dashboard/diagnostics: where the weights currently come from + last mirror run. */
-export function modelSourceLabel(): string {
-  return supabaseBase() ? 'Supabase storage (ours) + cache' : 'HuggingFace bootstrap';
+export async function modelSourceLabel(): Promise<string> {
+  return (await getStorageConfig()) ? 'Supabase storage (ours) + cache' : 'HuggingFace bootstrap';
 }
 
 export async function modelDiagnostics(): Promise<{ source: string; tmp: Record<string, number>; mirror: MirrorReport[]; deployment: string }> {
@@ -233,5 +227,5 @@ export async function modelDiagnostics(): Promise<{ source: string; tmp: Record<
       tmp[f] = -1;
     }
   }
-  return { source: modelSourceLabel(), tmp, mirror: lastMirrorReport, deployment: process.env.VERCEL_DEPLOYMENT_ID || 'local' };
+  return { source: await modelSourceLabel(), tmp, mirror: lastMirrorReport, deployment: process.env.VERCEL_DEPLOYMENT_ID || 'local' };
 }

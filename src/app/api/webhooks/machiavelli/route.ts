@@ -4,16 +4,13 @@ import { runStoreMonitor } from '@/lib/monitor';
 import { ensureDailyPack } from '@/lib/dailyPack';
 import { log } from '@/lib/store';
 import { ok, fail } from '@/lib/api';
+import { resolveRuntimeSecretAliases } from '@/lib/secretStore';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
 
-function isAuthorized(req: NextRequest): { allowed: boolean; misconfigured: boolean } {
-  const expected =
-    process.env.MACHIAVELLI_WEBHOOK_SECRET ||
-    process.env.CRON_SECRET ||
-    process.env.AUTOMATION_SECRET ||
-    '';
+async function isAuthorized(req: NextRequest): Promise<{ allowed: boolean; misconfigured: boolean }> {
+  const expected = await resolveRuntimeSecretAliases(['MACHIAVELLI_WEBHOOK_SECRET', 'CRON_SECRET', 'AUTOMATION_SECRET']) ?? '';
   if (!expected) {
     // Allow unauthenticated webhook testing only in local development.
     return { allowed: process.env.NODE_ENV === 'development', misconfigured: process.env.NODE_ENV !== 'development' };
@@ -45,9 +42,9 @@ function isAuthorized(req: NextRequest): { allowed: boolean; misconfigured: bool
  * `x-machiavelli-secret: <secret>` (also accepts CRON_SECRET / AUTOMATION_SECRET).
  */
 export async function POST(req: NextRequest) {
-  const auth = isAuthorized(req);
+  const auth = await isAuthorized(req);
   if (auth.misconfigured) {
-    return fail('Set MACHIAVELLI_WEBHOOK_SECRET (or CRON_SECRET) in Vercel environment variables first.', 503);
+    return fail('Save MACHIAVELLI_WEBHOOK_SECRET in Settings → Connections first.', 503);
   }
   if (!auth.allowed) {
     await log('webhook', 'Unauthorized Machiavelli webhook attempt', 'warn');
@@ -88,9 +85,9 @@ export async function POST(req: NextRequest) {
 }
 
 export async function GET(req: NextRequest) {
-  const auth = isAuthorized(req);
+  const auth = await isAuthorized(req);
   if (auth.misconfigured) {
-    return fail('Set MACHIAVELLI_WEBHOOK_SECRET (or CRON_SECRET) in Vercel environment variables first.', 503);
+    return fail('Save MACHIAVELLI_WEBHOOK_SECRET in Settings → Connections first.', 503);
   }
   if (!auth.allowed) {
     return fail('Unauthorized webhook request.', 401);

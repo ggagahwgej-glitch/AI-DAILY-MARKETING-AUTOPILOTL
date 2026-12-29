@@ -11,7 +11,7 @@ export const dynamic = 'force-dynamic';
 export async function GET(req: NextRequest) {
   const code = req.nextUrl.searchParams.get('code');
   const state = req.nextUrl.searchParams.get('state');
-  const settings = `${req.nextUrl.origin}/settings`;
+  const settings = `${req.nextUrl.origin}/connections`;
   if (!code || !state) return NextResponse.redirect(`${settings}?yt=error`);
   const r = await handleYtCallback(code, state);
   return NextResponse.redirect(`${settings}?yt=${r.ok ? 'connected' : 'error'}`);

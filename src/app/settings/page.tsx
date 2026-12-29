@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { useAppState, api, Card, Field, Toggle, Spinner, StatusPill } from '@/components/ui';
+import RuntimeConnections from '@/components/runtimeConnections';
 
 const AUTO_ITEMS = [
   { key: 'websiteScan', label: 'Daily website product scan', desc: 'Discover new products automatically' },
@@ -99,6 +100,8 @@ export default function SettingsPage() {
       </div>
 
       {toast && <div className="card border-accent/40 bg-accent/10 px-4 py-3 text-sm text-white">{toast}</div>}
+
+      <RuntimeConnections />
 
       <Card title="Default Workflow" subtitle="Website Scan → Product Selection → User Approval → Content Generation → Creative Review → Download & Publish → Performance Tracking">
         <div className="flex flex-wrap items-center gap-2">
@@ -237,7 +240,7 @@ export default function SettingsPage() {
               (saans jaisi pauses) → studio polish (EQ + compression + broadcast loudness).
               <div className="mt-2 text-[11px] text-gray-500">
                 Robot/male fallback hamesha ke liye BAND — engine na mile to video bina voice ke banta hai, lekin robot kabhi nahi.
-                {vp?.engine?.includes('Gemini') ? '' : ' (Aur premium chahiye? Vercel me GEMINI_API_KEY daalte hi Gemini TTS activate ho jaata hai.)'}
+                {vp?.engine?.includes('Gemini') ? '' : ' (Aur premium chahiye? Connections card mein GEMINI_API_KEY paste karke save karein.)'}
               </div>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -370,11 +373,10 @@ export default function SettingsPage() {
             <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-3">
               <div className="flex items-center justify-between">
                 <div className="text-sm font-medium text-white">① Google Client</div>
-                <StatusPill kind={yt?.credentialsSaved ? 'ok' : 'idle'}>{yt?.credentialsSaved ? 'Vercel env ✓' : 'Vercel env required'}</StatusPill>
+                <StatusPill kind={yt?.credentialsSaved ? 'ok' : 'idle'}>{yt?.credentialsSaved ? 'Saved on server ✓' : 'Add in Connections'}</StatusPill>
               </div>
               <p className="mt-2 text-xs leading-relaxed text-gray-400">
-                Client ID aur Client Secret website me save nahi kiye jaate. Inhe Vercel → Settings → Environment Variables me privately set karein:
-                <code className="text-mint"> YOUTUBE_CLIENT_ID</code> aur <code className="text-mint">YOUTUBE_CLIENT_SECRET</code>.
+                Upar <strong>Connections</strong> card mein Client ID aur Client Secret paste karein. Values server-side secure store mein jayengi aur dobara browser mein nahi dikhengi.
               </p>
             </div>
 
@@ -429,7 +431,7 @@ export default function SettingsPage() {
                 </li>
                 <li><strong>OAuth consent screen</strong> → External → bas naam daalein → <strong>Publish</strong> (Testing me refresh token 7 din me marta hai — isliye Publish zaroor)</li>
                 <li><strong>Credentials → Create → OAuth client ID → Web application</strong> → Authorized redirect URI me yeh daalein: <code className="text-mint">https://ai-daily-marketing-autopilot.vercel.app/api/publish/youtube/callback</code></li>
-                <li>Vercel me <strong>YOUTUBE_CLIENT_ID</strong> + <strong>YOUTUBE_CLIENT_SECRET</strong> privately set karein — website me paste nahi karein</li>
+                <li>Upar <strong>Connections</strong> card mein <strong>YOUTUBE_CLIENT_ID</strong> + <strong>YOUTUBE_CLIENT_SECRET</strong> paste karke Save all connections karein</li>
                 <li><strong>“Sign in with Google”</strong> dabayein — apne channel wale account se. Bas! 🎉</li>
               </ol>
             </div>

@@ -38,7 +38,6 @@ export const VIDEO_DIR = path.join(DATA_DIR, 'videos');
 export const AUDIO_DIR = path.join(DATA_DIR, 'audio');
 export const EXPORT_DIR = path.join(DATA_DIR, 'exports');
 const DB_PATH = path.join(DATA_DIR, 'db.json');
-const SECRETS_PATH = path.join(DATA_DIR, 'secrets.json');
 
 export function emptyContent(): Database['promotions'][number]['content'] {
   return {
@@ -167,7 +166,7 @@ async function writeDBFile(db: Database, opts: { upload?: boolean } = {}) {
   // Shared storage gets content writes ONLY (updateDB). Seeds and telemetry
   // flushes must never upload: a cold instance would clobber the real db with
   // its empty/stale snapshot.
-  if (sharedStorageEnabled && opts.upload !== false) {
+  if ((await sharedStorageEnabled()) && opts.upload !== false) {
     try {
       await storagePut('data/db.json', Buffer.from(raw));
     } catch (err) {
@@ -209,7 +208,8 @@ async function loadDBFromDisk(): Promise<Database> {
   // 1) Shared storage is the source of truth when configured — any instance
   //    sees the same products/packs/progress no matter which lambda it lands on.
   let storageEmpty = false;
-  if (sharedStorageEnabled) {
+  const shared = await sharedStorageEnabled();
+  if (shared) {
     try {
       const buf = await storageGet('data/db.json');
       if (buf) {
@@ -235,7 +235,7 @@ async function loadDBFromDisk(): Promise<Database> {
   // 2) Local disk is a cache only in serverless shared-storage mode. If the
   //    shared object is genuinely absent, start from defaults rather than
   //    resurrecting an old per-instance db.json.
-  if (!sharedStorageEnabled || !EPHEMERAL_MODE || !storageEmpty) {
+  if (!shared || !EPHEMERAL_MODE || !storageEmpty) {
     try {
       const raw = await fs.readFile(DB_PATH, 'utf-8');
       return mergeDB(JSON.parse(raw) as Partial<Database>);
@@ -260,7 +260,7 @@ async function loadDBFromDisk(): Promise<Database> {
 async function getDB(): Promise<Database> {
   // Shared-storage mode reads through every time: instance-local caching goes
   // stale as soon as another instance writes the pack state.
-  if (sharedStorageEnabled) {
+  if (await sharedStorageEnabled()) {
     dbCache = await loadDBFromDisk();
     return dbCache;
   }
@@ -337,7 +337,7 @@ export async function readDataFile(rel: string): Promise<Buffer | null> {
   } catch {
     /* fall through to shared storage */
   }
-  if (!sharedStorageEnabled) return null;
+  if (!(await sharedStorageEnabled())) return null;
   try {
     const buf = await storageGet(`data/${rel.replace(/\\/g, '/')}`);
     if (buf) {
@@ -363,9 +363,9 @@ export async function readDataFile(rel: string): Promise<Buffer | null> {
  * failure must fail the generation instead of silently losing the deliverable.
  */
 export async function persistDataFile(rel: string, opts: { required?: boolean } = {}): Promise<void> {
-  if (!sharedStorageEnabled) {
+  if (!(await sharedStorageEnabled())) {
     if (opts.required && EPHEMERAL_MODE) {
-      throw new Error('Shared storage is not configured. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in Vercel, then redeploy.');
+      throw new Error('Shared storage is not configured. Save Supabase URL and service-role/secret key in Settings → Connections.');
     }
     return;
   }
@@ -417,58 +417,16 @@ export async function log(scope: string, message: string, level: LogEntry['level
 
 // ── Secrets (server-side only; never returned in full to the client) ─────────
 
-// Secrets live in SHARED storage (our Supabase) so every lambda sees keys
-// saved from the Providers dashboard — a plain local file on Vercel's per-
-// instance /tmp never reaches the other lambdas ("key configured" showed in
-// the UI while the voice engine could not see it). The local file is only a
-// write-through mirror. Short TTL cache keeps the check cheap.
-
-let secretsCache: { at: number; data: Record<string, string> } | null = null;
-const SECRETS_REL = 'secrets.json';
-
-async function readSecretsFresh(): Promise<Record<string, string>> {
-  if (sharedStorageEnabled) {
-    try {
-      const buf = await storageGet(`data/${SECRETS_REL}`);
-      if (buf) {
-        const data = JSON.parse(buf.toString('utf-8')) as Record<string, string>;
-        secretsCache = { at: Date.now(), data };
-        return data;
-      }
-    } catch {
-      /* fall back to the local mirror */
-    }
-  }
-  try {
-    const data = JSON.parse(await fs.readFile(SECRETS_PATH, 'utf-8')) as Record<string, string>;
-    secretsCache = { at: Date.now(), data };
-    return data;
-  } catch {
-    return secretsCache?.data ?? {};
-  }
-}
+// Secrets are implemented in secretStore.ts. It is separate from this module
+// so storage bootstrapping and secret persistence cannot recurse into each other.
 
 export async function getSecrets(): Promise<Record<string, string>> {
-  if (secretsCache && Date.now() - secretsCache.at < 20_000) return secretsCache.data;
-  return readSecretsFresh();
+  return import('./secretStore').then((m) => m.getSecrets());
 }
 
-export async function setSecret(key: string, value: string) {
-  await ensureDirs();
-  const secrets = await readSecretsFresh(); // always merge on the shared truth
-  if (value.trim() === '') delete secrets[key];
-  else secrets[key] = value.trim();
-  const raw = JSON.stringify(secrets);
-  try {
-    await fs.writeFile(SECRETS_PATH, raw, { encoding: 'utf-8', mode: 0o600 });
-    await fs.chmod(SECRETS_PATH, 0o600).catch(() => undefined);
-  } catch {
-    /* read-only fs — shared storage is the source of truth */
-  }
-  if (sharedStorageEnabled) {
-    await storagePut(`data/${SECRETS_REL}`, Buffer.from(raw)); // blocking — durable
-  }
-  secretsCache = { at: Date.now(), data: secrets };
+export async function setSecret(key: string, value: string): Promise<void> {
+  const { setSecret: writeSecret } = await import('./secretStore');
+  return writeSecret(key, value);
 }
 
 export function maskKey(key: string | undefined | null): string | null {
@@ -477,12 +435,9 @@ export function maskKey(key: string | undefined | null): string | null {
   return `${key.slice(0, 3)}••••••${key.slice(-4)}`;
 }
 
-/** Resolve a secret: process.env first, then the local secrets file. */
+/** Resolve a secret: saved dashboard value first, environment fallback second. */
 export async function resolveSecret(envName: string): Promise<string | null> {
-  const fromEnv = process.env[envName];
-  if (fromEnv && fromEnv.trim()) return fromEnv.trim();
-  const secrets = await getSecrets();
-  return secrets[envName]?.trim() || null;
+  return import('./secretStore').then((m) => m.resolveSecret(envName));
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────

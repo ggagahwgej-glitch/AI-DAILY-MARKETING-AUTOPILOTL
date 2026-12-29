@@ -3,17 +3,17 @@
  *
  * The WHOLE Meta setup lives in the dashboard form (Settings → Instagram):
  * the app id/secret and each account's token are pasted once, ENCRYPTED
- * (AES-256-GCM) before they touch the database (the db sits in a public
- * bucket — plaintext secrets must never reach it), exchanged for long-lived
+ * (AES-256-GCM) before they touch the database (the db sits in private
+ * storage — plaintext secrets must never reach it), exchanged for long-lived
  * tokens where possible, and refreshed automatically before they expire.
  *
- * The encryption key is derived from SUPABASE_SERVICE_ROLE_KEY (or a
- * dedicated IG_TOKENS_KEY) — both already live in Vercel env, so the owner
- * never has to configure anything new.
+ * The encryption key is derived from the saved runtime Supabase service key
+ * (or a dedicated IG_TOKENS_KEY), with environment variables as fallback.
  */
 
 import crypto from 'crypto';
 import { readDB, updateDB } from '../store';
+import { resolveRuntimeSecretAliases } from '../secretStore';
 import type { IgStoredAccount } from '../types';
 
 export type IgHost = 'instagram' | 'facebook';
@@ -25,8 +25,7 @@ function encKey(): Buffer | null {
   return crypto.createHash('sha256').update(`ig-tokens-v1:${secret}`).digest();
 }
 
-export function encryptSecret(plain: string): string | null {
-  const key = encKey();
+function encryptWithKey(plain: string, key: Buffer | null): string | null {
   if (!key || !plain) return null;
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
@@ -35,8 +34,7 @@ export function encryptSecret(plain: string): string | null {
   return `v1.${iv.toString('base64')}.${tag.toString('base64')}.${ct.toString('base64')}`;
 }
 
-export function decryptSecret(enc: string): string | null {
-  const key = encKey();
+function decryptWithKey(enc: string, key: Buffer | null): string | null {
   if (!key || !enc.startsWith('v1.')) return null;
   try {
     const [, ivB, tagB, ctB] = enc.split('.');
@@ -46,6 +44,31 @@ export function decryptSecret(enc: string): string | null {
   } catch {
     return null;
   }
+}
+
+export function encryptSecret(plain: string): string | null {
+  return encryptWithKey(plain, encKey());
+}
+
+export function decryptSecret(enc: string): string | null {
+  return decryptWithKey(enc, encKey());
+}
+
+async function runtimeEncKey(): Promise<Buffer | null> {
+  const secret = await resolveRuntimeSecretAliases(['IG_TOKENS_KEY', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_SECRET_KEY']);
+  return secret ? crypto.createHash('sha256').update(`ig-tokens-v1:${secret}`).digest() : null;
+}
+
+/** Async variants used by publishers whose key can come from Settings. */
+export async function encryptSecretAsync(plain: string): Promise<string | null> {
+  return encryptWithKey(plain, await runtimeEncKey());
+}
+
+/** Try the legacy environment key first, then the saved runtime key. */
+export async function decryptSecretAsync(enc: string): Promise<string | null> {
+  const legacy = decryptSecret(enc);
+  if (legacy) return legacy;
+  return decryptWithKey(enc, await runtimeEncKey());
 }
 
 /** IG user tokens start with IGQV/IGA — everything else is a Facebook token. */
@@ -73,8 +96,8 @@ export async function igFetch(host: IgHost, pathAndQuery: string, init?: Request
 // ── App credentials (dashboard-pasted, encrypted at rest) ──────────────────
 
 export async function saveAppCredentials(appId: string, appSecret: string): Promise<boolean> {
-  const encId = encryptSecret(appId.trim());
-  const encSecret = encryptSecret(appSecret.trim());
+  const encId = await encryptSecretAsync(appId.trim());
+  const encSecret = await encryptSecretAsync(appSecret.trim());
   if (!encId || !encSecret) return false;
   await updateDB((db) => {
     db.publisherAuth = { encAppId: encId, encAppSecret: encSecret, at: new Date().toISOString() };
@@ -84,14 +107,14 @@ export async function saveAppCredentials(appId: string, appSecret: string): Prom
 }
 
 export async function appCredentials(): Promise<{ appId: string; appSecret: string } | null> {
-  const envId = process.env.IG_APP_ID;
-  const envSecret = process.env.IG_APP_SECRET;
-  if (envId && envSecret) return { appId: envId, appSecret: envSecret };
+  const runtimeId = await resolveRuntimeSecretAliases(['IG_APP_ID']);
+  const runtimeSecret = await resolveRuntimeSecretAliases(['IG_APP_SECRET']);
+  if (runtimeId && runtimeSecret) return { appId: runtimeId, appSecret: runtimeSecret };
   const db = await readDB();
   const auth = db.publisherAuth;
   if (!auth) return null;
-  const appId = decryptSecret(auth.encAppId);
-  const appSecret = decryptSecret(auth.encAppSecret);
+  const appId = await decryptSecretAsync(auth.encAppId);
+  const appSecret = await decryptSecretAsync(auth.encAppSecret);
   return appId && appSecret ? { appId, appSecret } : null;
 }
 
@@ -148,13 +171,13 @@ export async function refreshStoredToken(acct: StoredIgAccount, token: string): 
 
 /** Decrypt a stored account's token, refreshing it if it expires within 7 days. */
 export async function tokenForAccount(acct: StoredIgAccount): Promise<string | null> {
-  let token = decryptSecret(acct.encToken);
+  let token = await decryptSecretAsync(acct.encToken);
   if (!token) return null;
   const needsRefresh = acct.expiresAt !== null && Date.now() > acct.expiresAt - 7 * 24 * 3600 * 1000;
   if (needsRefresh) {
     const fresh = await refreshStoredToken(acct, token);
     if (fresh) {
-      const enc = encryptSecret(fresh.token);
+      const enc = await encryptSecretAsync(fresh.token);
       if (enc) {
         await updateDB((db) => {
           const rec = (db.instagramAccounts ?? []).find((a) => a.id === acct.id);

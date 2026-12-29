@@ -10,6 +10,8 @@ import {
   deleteYoutubeVideos,
 } from '@/lib/publisher/youtube';
 import { readDB } from '@/lib/store';
+import { saveRuntimeValues, validateRuntimeValues } from '@/lib/runtimeConfig';
+import { hasConnectionAccess } from '@/lib/connectionAuth';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -21,13 +23,14 @@ export const maxDuration = 300;
  *      switch auto-publish OFF (owner said publish nahi karna tha).
  * POST /api/publish/youtube — one of:
  *   { action: 'connect' }   → { url } the Google sign-in URL for this site
- * Google client credentials are environment-only; website saving is disabled.
+ * Google client credentials are saved server-side from Settings → Connections.
  *   { action: 'disconnect', id }
  *   { action: 'check' }     verify every channel's token
  *   { action: 'publish-now' }
  */
 export async function GET(req: NextRequest) {
   try {
+    if (!(await hasConnectionAccess(req))) return fail('Owner access required.', 401);
     const db = await readDB();
 
     if (new URL(req.url).searchParams.get('withdraw') === '1') {
@@ -79,14 +82,27 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    if (!(await hasConnectionAccess(req))) return fail('Owner access required.', 401);
     const body = (await req.json().catch(() => ({}))) as {
       action?: string;
       id?: string;
+      clientId?: string;
+      clientSecret?: string;
+      redirectOrigin?: string;
     };
     const action = body.action ?? 'publish-now';
 
     if (action === 'save-auth') {
-      return fail('Website credential saving is disabled. Set YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET in Vercel.', 403);
+      const clientId = body.clientId?.trim() ?? '';
+      const clientSecret = body.clientSecret?.trim() ?? '';
+      if (!clientId || !clientSecret) return fail('YouTube Client ID and Client Secret are required.', 400);
+      const values = validateRuntimeValues({
+        YOUTUBE_CLIENT_ID: clientId,
+        YOUTUBE_CLIENT_SECRET: clientSecret,
+        ...(body.redirectOrigin?.trim() ? { YT_REDIRECT_ORIGIN: body.redirectOrigin.trim() } : {}),
+      });
+      await saveRuntimeValues(values);
+      return ok({ credentialsSaved: true, message: 'YouTube credentials saved on the server. They will not be shown again.' });
     }
 
     if (action === 'connect') {

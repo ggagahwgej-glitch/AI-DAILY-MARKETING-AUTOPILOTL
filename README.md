@@ -42,7 +42,7 @@ An AI-powered **daily marketing automation platform** for product listing websit
   CTA end card; `bin/ffmpeg` locally, `FFMPEG_PATH`, `ffmpeg-static`, or PATH)
 - **File-backed JSON store** (`data/db.json`) behind a small adapter — swap in
   Supabase/Postgres later without touching route handlers or domain logic
-- Existing in-app secret storage is **plaintext** (`data/secrets.json`) and key-save APIs lack app-level auth. Do not enter keys on a publicly reachable site; use private server environment variables. See [PORTABILITY.md](PORTABILITY.md).
+- Owner-only `/connections` saves runtime values in the private server-side secret registry (`data/secrets.json`). The first save uses the same Supabase project as the existing shared registry and issues an HttpOnly owner session; secret values are never returned to the browser. Environment variables remain optional fallbacks. See [PORTABILITY.md](PORTABILITY.md).
 
 ## Quick start
 
@@ -59,6 +59,13 @@ npm run build && npm run start
 4. **Creative Studio / Video Studio / Voice Studio** → generate & download.
 5. **Publishing Checklist** → copy captions, download the ZIP, publish manually,
    *Mark as published*.
+
+For website-based credentials, open **`/connections`**. The first save must use
+the same Supabase project as the app's existing shared secret registry; that
+registry needs its bootstrap URL and service-role/secret key to be reachable.
+Individual Supabase, YouTube, Machiavelli-in and provider values can then be
+pasted and changed in the website without adding new Vercel variables. If the
+registry is unavailable, saves fail closed rather than becoming instance-local.
 
 ### Testing without a public site
 
@@ -86,6 +93,7 @@ cd demo-site && python3 -m http.server 8090
 | Publishing Checklist | Daily checklist, asset downloads, ZIP bundle, tracked links, mark-as-published |
 | Analytics | UTM builder, short-link click tracking, manual metrics, GA4/GSC config, AI insights |
 | Settings | Automation toggles, no-repeat window, generation defaults, cron endpoint |
+| Connections | Owner-only Supabase, YouTube/Google, Machiavelli-in and provider runtime values; bulk `KEY=value` paste and private-bucket ensure |
 
 ## Multi-provider AI architecture
 
@@ -102,8 +110,8 @@ resolution limits, commercial-use terms and rate limits.
 | Video | Google Veo → PixVerse → Kling → Vidu → Runway (manual) → **FFmpeg Slideshow (offline)** |
 | Voice | ElevenLabs → TTSMaker → Azure Speech → Piper/open-source TTS (manual) → **Script + manual recording upload** |
 
-Configure keys in **AI Providers** (stored server-side only, shown masked) or in
-`.env.local` (see `.env.example`). If a service has no accessible API, the UI
+Configure keys in **Connections** or **AI Providers** (stored server-side only,
+shown masked), or in `.env.local` as a fallback (see `.env.example`). If a service has no accessible API, the UI
 offers a button to open its official website and upload the generated result.
 
 ## AI Brain & Agents (CMIA)

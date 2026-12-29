@@ -263,6 +263,7 @@ export default function PackPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <a className="btn-ghost btn-sm" href="/connections">⚙ Connections</a>
           {pack && <StatusPill kind={ready ? 'ok' : pack.status === 'failed' ? 'err' : 'info'}>{ready ? 'ready' : pack.status}</StatusPill>}
           {newQueue.length > 0 && (
             <button className="btn-primary btn-sm" disabled={busy} onClick={() => void ensure('make-new-video')}>

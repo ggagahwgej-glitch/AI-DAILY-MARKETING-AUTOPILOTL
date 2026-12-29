@@ -1,0 +1,98 @@
+import { NextRequest } from 'next/server';
+import { fail, ok } from '@/lib/api';
+import { checkConnectionAccess, createConnectionSessionCookie, hasConnectionAccess } from '@/lib/connectionAuth';
+import { sharedSecretsStoreReachable } from '@/lib/secretStore';
+import {
+  ensureSupabaseBucket,
+  getRuntimeConfigStatus,
+  parseBulkRuntimeValues,
+  saveRuntimeValues,
+  testSupabaseConnection,
+  validateRuntimeValues,
+  type RuntimeValues,
+} from '@/lib/runtimeConfig';
+
+export const dynamic = 'force-dynamic';
+
+interface ConfigRequestBody {
+  action?: 'save' | 'test-supabase' | 'ensure-bucket';
+  values?: Record<string, unknown>;
+  bulk?: string;
+  clear?: string[];
+  createBucket?: boolean;
+}
+
+async function readValues(body: ConfigRequestBody): Promise<RuntimeValues> {
+  const values = validateRuntimeValues(body.values ?? {});
+  if (body.bulk?.trim()) Object.assign(values, parseBulkRuntimeValues(body.bulk));
+  return values;
+}
+
+/** GET returns configured/saved flags only; secret values never leave the server. */
+export async function GET(req: NextRequest) {
+  try {
+    if (!(await hasConnectionAccess(req))) return fail('Owner access required.', 401);
+    return ok(await getRuntimeConfigStatus());
+  } catch (err) {
+    return fail((err as Error).message, 500);
+  }
+}
+
+/**
+ * POST /api/runtime-config
+ *   { values: { KEY: 'value' }, createBucket?: boolean }
+ *   { bulk: 'KEY=value\nOTHER_KEY=value' }
+ *   { action: 'test-supabase', values }       — read-only credential check
+ *   { action: 'ensure-bucket', values }       — explicit private bucket ensure
+ *
+ * The route is protected by the same owner-only middleware as /settings.
+ * Blank individual form fields are not sent as values, so they do not erase
+ * existing configuration. Clearing requires an explicit `clear` key list.
+ */
+export async function POST(req: NextRequest) {
+  try {
+    const body = (await req.json().catch(() => ({}))) as ConfigRequestBody;
+    const action = body.action ?? 'save';
+    const values = await readValues(body);
+    if (!['save', 'test-supabase', 'ensure-bucket'].includes(action)) return fail('Unknown runtime-config action', 400);
+    const access = await checkConnectionAccess(req, values, action === 'save');
+    if (!access.allowed) return fail(access.error ?? 'Owner access required.', 401);
+
+    if (action === 'test-supabase') {
+      const result = await testSupabaseConnection(values);
+      return ok({ ...result, message: 'Supabase connection accepted. No bucket or object was changed.' });
+    }
+
+    if (action === 'ensure-bucket') {
+      const result = await ensureSupabaseBucket(values);
+      return ok({
+        ...result,
+        message: result.warning ?? (result.created
+          ? `Private bucket ${result.bucket} created.`
+          : `Bucket ${result.bucket} is ready; visibility was not changed.`),
+      });
+    }
+
+    // Do not create a bucket and then fail the registry save halfway through.
+    if (body.createBucket === true && !(await sharedSecretsStoreReachable())) {
+      return fail('Shared secret registry is not connected; no bucket was created and no values were saved.', 503);
+    }
+    // Validate/create before saving when the owner explicitly asked for a
+    // bucket. This prevents a typo in a newly pasted Supabase key from being
+    // persisted as though it were a working configuration.
+    const bucketResult = body.createBucket === true ? await ensureSupabaseBucket(values) : null;
+    await saveRuntimeValues(values, Array.isArray(body.clear) ? body.clear : []);
+    const status = await getRuntimeConfigStatus();
+    const response = ok({
+      ...status,
+      bucketResult,
+      message: bucketResult
+        ? `Connections saved. ${bucketResult.warning ?? (bucketResult.created ? 'Private bucket created.' : 'Bucket is ready; visibility was not changed.')}`
+        : 'Connections saved securely on the server. Secrets will not be shown again.',
+    });
+    if (access.bootstrap) response.headers.append('Set-Cookie', await createConnectionSessionCookie());
+    return response;
+  } catch (err) {
+    return fail((err as Error).message, 400);
+  }
+}

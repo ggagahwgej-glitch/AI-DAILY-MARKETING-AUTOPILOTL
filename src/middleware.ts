@@ -16,15 +16,27 @@ import { NextResponse, type NextRequest } from 'next/server';
  * matching `x-owner-key` header (or `owner_key` HttpOnly cookie) can still
  * reach the hidden pages/APIs inside the website. When unset or shorter than
  * 16 chars, hidden routes always return 404 (fail closed).
+ *
+ * `/connections` is a deliberate public shell exception. Its API performs
+ * independent owner/session authorization and never returns secret values.
  */
 
 const EXACT_ALLOWED = new Set([
   '/',
   '/pack',
+  // Public shell only; /api/runtime-config performs its own owner/session
+  // authorization before returning status or accepting values.
+  '/connections',
+  '/api/runtime-config',
+  // YouTube route performs the same owner/session check in its handler.
+  '/api/publish/youtube',
   '/api/pack',
   '/api/pack/file',
   '/api/monitor',
   '/api/cron/daily',
+  // OAuth callback is public by necessity; handleYtCallback verifies a
+  // random server-side state value before exchanging the code.
+  '/api/publish/youtube/callback',
   '/api/webhooks/machiavelli',
   '/favicon.ico',
   '/robots.txt',
