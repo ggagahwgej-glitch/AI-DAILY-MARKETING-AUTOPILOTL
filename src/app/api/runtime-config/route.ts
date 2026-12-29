@@ -58,8 +58,8 @@ export async function POST(req: NextRequest) {
     const access = await checkConnectionAccess(req, values, action === 'save');
     if (!access.allowed) return fail(access.error ?? 'Owner access required.', 401);
     // A stale browser-autofilled URL must never replace the existing Vercel
-    // project after its service key has been validated against that project.
-    if (access.bootstrap && access.ignoreSuppliedUrl) delete values.SUPABASE_URL;
+    // project; retain the registry/environment URL as the trust anchor.
+    if (access.ignoreSuppliedUrl) delete values.SUPABASE_URL;
 
     if (action === 'test-supabase') {
       const result = await testSupabaseConnection(values);

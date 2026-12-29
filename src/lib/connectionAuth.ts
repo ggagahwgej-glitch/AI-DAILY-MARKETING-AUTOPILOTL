@@ -44,12 +44,23 @@ export async function hasConnectionAccess(req: NextRequest): Promise<boolean> {
  * shared registry. This prevents anyone from claiming setup with their own
  * unrelated Supabase project.
  */
+function hasDifferentSupabaseProject(values: Record<string, string>): boolean {
+  const registryUrl = process.env.SUPABASE_URL?.trim();
+  const suppliedUrl = values.SUPABASE_URL?.trim();
+  if (!registryUrl || !suppliedUrl) return false;
+  try {
+    return new URL(suppliedUrl).origin !== new URL(registryUrl).origin;
+  } catch {
+    return false;
+  }
+}
+
 export async function checkConnectionAccess(
   req: NextRequest,
   values: Record<string, string>,
   allowBootstrap: boolean,
 ): Promise<{ allowed: boolean; bootstrap?: boolean; ignoreSuppliedUrl?: boolean; error?: string }> {
-  if (await hasConnectionAccess(req)) return { allowed: true };
+  if (await hasConnectionAccess(req)) return { allowed: true, ignoreSuppliedUrl: hasDifferentSupabaseProject(values) };
   if (!allowBootstrap) return { allowed: false, error: 'Owner access required. Save once with your existing Supabase service-role/secret key.' };
 
   // The registry URL is the trust anchor. Browser autofill can contain a stale
@@ -62,10 +73,8 @@ export async function checkConnectionAccess(
   if (!suppliedKey) {
     return { allowed: false, error: 'First owner setup needs the existing Supabase service-role/secret key. The URL is already taken from Vercel.' };
   }
-  const suppliedUrl = values.SUPABASE_URL?.trim();
-  let ignoreSuppliedUrl = false;
+  const ignoreSuppliedUrl = hasDifferentSupabaseProject(values);
   try {
-    if (suppliedUrl && new URL(suppliedUrl).origin !== new URL(registryUrl).origin) ignoreSuppliedUrl = true;
     const res = await fetch(`${registryUrl.replace(/\/+$/, '')}/storage/v1/bucket`, {
       headers: { Authorization: `Bearer ${suppliedKey}` },
       cache: 'no-store',
