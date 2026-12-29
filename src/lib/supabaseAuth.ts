@@ -1,10 +1,10 @@
 /**
  * Header construction for Supabase Storage requests.
  *
- * The current official supabase-js Storage client sends both `apikey` and
- * `Authorization: Bearer <key>`, including for new `sb_secret_...` keys. Only
- * Edge Functions omit the Bearer fallback for new API keys; these helpers are
- * used exclusively for Storage, registry, and owner-credential checks.
+ * New publishable/secret API keys are opaque values, not JWTs. Send them only
+ * in `apikey`; sending them as a Bearer token makes Supabase reject the request
+ * with `Invalid Compact JWS`. Legacy JWT keys use both `apikey` and Bearer, as
+ * the official Supabase client does.
  *
  * Keep this module dependency-free: secretStore.ts and storage.ts both import
  * it, and storage.ts already imports secretStore.ts.
@@ -12,6 +12,7 @@
 export function supabaseAuthHeaders(key: string): Record<string, string> {
   const value = key.trim();
   if (!value) return {};
+  if (value.startsWith('sb_secret_') || value.startsWith('sb_publishable_')) return { apikey: value };
   return { apikey: value, Authorization: `Bearer ${value}` };
 }
 
