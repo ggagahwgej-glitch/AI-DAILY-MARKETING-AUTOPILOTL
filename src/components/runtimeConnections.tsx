@@ -23,6 +23,20 @@ type ConfigStatus = {
   registry?: { shared: boolean; durable: boolean };
   bucket?: string;
 };
+type ConnectionHealth = {
+  environment: {
+    supabaseUrl: boolean;
+    supabaseKey: boolean;
+    youtubeClientId: boolean;
+    youtubeClientSecret: boolean;
+    machiavelliApiUrl: boolean;
+    machiavelliApiKey: boolean;
+    machiavelliWebhookSecret: boolean;
+    providerKeysConfigured: number;
+    providerKeysRequired: number;
+  };
+  registry: { configured: boolean; reachable: boolean };
+};
 type ApiResult = { ok: boolean; message?: string; status?: number; [key: string]: unknown };
 
 const GROUPS = [
@@ -77,6 +91,7 @@ function errorText(result: ApiResult, fallback: string): string {
 export default function RuntimeConnections() {
   const formRef = useRef<HTMLFormElement>(null);
   const [status, setStatus] = useState<ConfigStatus | null>(null);
+  const [health, setHealth] = useState<ConnectionHealth | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -95,13 +110,23 @@ export default function RuntimeConnections() {
     }
   }, []);
 
+  const loadHealth = useCallback(async () => {
+    try {
+      const result = await apiRequest('/api/runtime-config?health=1', 'GET');
+      if (result.ok) setHealth(result as unknown as ConnectionHealth);
+    } catch {
+      // Owner status has its own visible error; health is best-effort only.
+    }
+  }, []);
+
   useEffect(() => {
     void loadStatus();
+    void loadHealth();
     const ytResult = new URLSearchParams(window.location.search).get('yt');
     if (ytResult === 'connected') setMessage('YouTube channel connected successfully.');
     if (ytResult === 'error') setError('YouTube connection failed. Check the OAuth settings and try again.');
     if (ytResult) window.history.replaceState({}, '', window.location.pathname);
-  }, [loadStatus]);
+  }, [loadStatus, loadHealth]);
 
   const request = async (body: Record<string, unknown>, mode: 'save' | 'test' | 'bucket') => {
     setBusy(mode);
@@ -169,6 +194,16 @@ export default function RuntimeConnections() {
       subtitle="Supabase, YouTube/Google, Machiavelli-in aur provider values. Secrets browser response mein wapas nahi dikhte; blank fields existing Vercel fallback retain karte hain."
       actions={<StatusPill kind={status?.registry?.shared ? 'ok' : 'warn'}>{status ? (status.registry?.shared ? 'registry configured' : 'registry check required') : 'checking…'}</StatusPill>}
     >
+      {health && (
+        <div className="mb-4 rounded-xl border border-white/[0.07] bg-white/[0.02] p-3 text-xs text-gray-400">
+          <strong className="text-gray-200">Existing Vercel environment:</strong>{' '}
+          Supabase URL/key {health.environment.supabaseUrl && health.environment.supabaseKey ? 'present' : 'incomplete'} ·{' '}
+          YouTube OAuth {health.environment.youtubeClientId && health.environment.youtubeClientSecret ? 'present' : 'incomplete'} ·{' '}
+          Machiavelli URL {health.environment.machiavelliApiUrl ? 'present' : 'missing'} ·{' '}
+          Provider keys {health.environment.providerKeysConfigured}/{health.environment.providerKeysRequired} ·{' '}
+          Registry {health.registry.configured ? (health.registry.reachable ? 'reachable' : 'not reachable') : 'not configured'}
+        </div>
+      )}
       <form
         ref={formRef}
         onSubmit={(event) => {

@@ -4,6 +4,7 @@ import { checkConnectionAccess, createConnectionSessionCookie, hasConnectionAcce
 import { sharedSecretsStoreReachable } from '@/lib/secretStore';
 import {
   ensureSupabaseBucket,
+  getRuntimeConfigHealth,
   getRuntimeConfigStatus,
   parseBulkRuntimeValues,
   saveRuntimeValues,
@@ -31,6 +32,9 @@ async function readValues(body: ConfigRequestBody): Promise<RuntimeValues> {
 /** GET returns configured/saved flags only; secret values never leave the server. */
 export async function GET(req: NextRequest) {
   try {
+    // Presence-only health is safe on the public shell and uses this existing
+    // dynamic route, so it does not add another Hobby serverless function.
+    if (new URL(req.url).searchParams.get('health') === '1') return ok(await getRuntimeConfigHealth());
     if (!(await hasConnectionAccess(req))) return fail('Owner access required.', 401);
     return ok(await getRuntimeConfigStatus());
   } catch (err) {
