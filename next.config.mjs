@@ -39,6 +39,16 @@ const nextConfig = {
       './node_modules/@ffmpeg-installer/**',
       './node_modules/@expo-google-fonts/**',
     ],
+    // Voice Studio backend (restored) — mp3 mastering + ffmpeg diagnostics run
+    // inside this lambda, so the ffmpeg binaries must be traced with it.
+    '/api/voice': [
+      './node_modules/ffmpeg-static/**',
+      './node_modules/@ffmpeg-installer/**',
+    ],
+    '/api/tts': [
+      './node_modules/ffmpeg-static/**',
+      './node_modules/@ffmpeg-installer/**',
+    ],
   },
   experimental: {
     serverActions: { bodySizeLimit: '8mb' },
